@@ -83,10 +83,10 @@ The program's entry, `bobMain`, is the caller of `main`. Two blocks in one messa
 | `set of:` an enum | `set<Suit>` | `clubs \| hearts (0x5)` in `dx` | |
 | `int32?` | `optional<int32>` | `6` or `nil` | the value |
 | `slice of: uint8` | `slice<uint8>` | `{count = 4}` | the elements |
-| `{ int64 -> int64 }` | `block<int64(int64)>` | the function it runs, `[] in main` | `[environment]` |
+| `block { int64 -> int64 }` | `block<int64(int64)>` | the function it runs, `[] in main` | `[environment]` |
 | record | `Size` | `(w = 3, h = 4)`, up to six fields | the fields |
-| `[int32, string]` | `tuple<int32, string>` | `(1, "two")` | `_0`, `_1` |
-| `[low: int32, high: int32]` | `tuple<int32 low, int32 high>` | `(low = 1, high = 9)` | the fields |
+| `tuple [int32, string]` | `tuple<int32, string>` | `(1, "two")` | `_0`, `_1` |
+| `tuple [low: int32, high: int32]` | `tuple<int32 low, int32 high>` | `(low = 1, high = 9)` | the fields |
 | enum | `Suit` | its names | |
 | enum with payloads | `Form` | `circle: (radius = 2.5)`, `point` | the payload |
 | class | `Shape*` | its own class: `Circle` | its fields, `[refs]` (the reference count), `[class]` |

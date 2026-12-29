@@ -3,10 +3,10 @@
 # runs a `{ width: int32, height: int32 -> int32 }`.
 program blockLabels, 0.1.0
 {
-    type Area := { width: int32, height: int32 -> int32 };
+    type Area := block { width: int32, height: int32 -> int32 };
 
     class Shape {
-        public { measure: { side: int32 -> int32 }; }
+        public { measure: block { side: int32 -> int32 }; }
     }
 
     msg measure: (area: Area) -> int32 {
@@ -21,11 +21,11 @@ program blockLabels, 0.1.0
         check that: (self measure: { [a, b] return a + b; }) = 7;
         check that: (self measure: area) = 12;
 
-        plain: { int32, int32 -> int32 } := area;
+        plain: block { int32, int32 -> int32 } := area;
         check that: (plain run: [1, 1]) = 1;
 
         offset := 100;
-        square: { side: int32 -> int32 } := { [s] return s * s + offset; };
+        square: block { side: int32 -> int32 } := { [s] return s * s + offset; };
         check that: (square side: 9) = 181;
 
         shape := Shape measure: square;

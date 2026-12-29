@@ -840,7 +840,7 @@ private:
     {
         const Node* decl = valueOf(model_->nameDeclarations, message->receiver);
         auto block = nodeCast<GenericDecl>(decl != nullptr ? decl->parent : nullptr);
-        auto list = nodeCast<TupleType>(block != nullptr && block->params.size() > 1 && message->selector == "of:" ? message->arguments[0] : nullptr);
+        auto list = nodeCast<TupleType>(block != nullptr && message->selector == "of:" ? message->arguments[0] : nullptr);
         for (const Node* node : list != nullptr ? list->elements : std::vector<Node*>{}) {
             auto element = static_cast<const TupleTypeElement*>(node);
             const Node* blank = blankNamed(block, element->name);

@@ -75,7 +75,7 @@ program genericRecords, 0.1.0
         extends Span of: T { msg isOrdered -> bool { return (to < from) isFalse; } }
     }
     generic [T: type, R: type] {
-        extends Found of: T { msg map: (change: { T -> R }) -> array of: R {
+        extends Found of: T { msg map: (change: block { T -> R }) -> array of: R {
             r: array of: R;
             (self at) ifNotNil: { [value] r add: (change run: value); };
             return r;

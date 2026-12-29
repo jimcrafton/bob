@@ -8,7 +8,7 @@ program trapExecutorClassBlock
 
     msg main -> int32
     {
-        read: { -> string }?;
+        read: block { -> string }?;
         ui run: {
             label := Label title: "a";
             read := { return label title; };

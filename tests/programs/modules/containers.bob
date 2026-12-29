@@ -23,7 +23,7 @@ use marks;
                 }
                 msg count -> int64 { return items count; }
                 msg at: (index: int64) -> T { return items at: index; }
-                msg countWhere: (matches: { T -> bool }) -> int64 {
+                msg countWhere: (matches: block { T -> bool }) -> int64 {
                     found := 0;
                     for item in items { if matches run: item { found := found + 1; } }
                     return found;

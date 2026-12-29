@@ -140,9 +140,8 @@ private:
     {
         type = canonical(type);
         std::string text = spellBare(type);
-        bool typeMessage = text.find(": ") != std::string::npos && text.front() != '{' && text.front() != '[' && text.front() != '@' &&
-                           text.rfind("cFunction", 0) != 0;
-        bool needsGroup = typeMessage && !isTuple(type);
+        const bool isEnclosed = isTuple(type) || type->kind == TypeKind::block || type->kind == TypeKind::cFunction || type->kind == TypeKind::optional;
+        const bool needsGroup = text.find(": ") != std::string::npos && !isEnclosed;
         return grouped && needsGroup ? "[" + text + "]" : text;
     }
 
@@ -165,7 +164,7 @@ private:
         switch (type->kind) {
         case TypeKind::record:
             if (type->record->isTuple) {
-                std::string out = "[";
+                std::string out = "tuple [";
                 for (const FieldInfo& field : type->record->fields) {
                     out += (field.index == 0 ? "" : ", ") + (type->record->labelled ? field.name + ": " : std::string()) + spell(field.type, false);
                 }
@@ -220,7 +219,7 @@ private:
             return std::to_string(type->low) + " to: " + std::to_string(type->high);
         case TypeKind::block:
         case TypeKind::cFunction: {
-            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : type->noalloc ? "@[noalloc] {" : "{";
+            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : type->noalloc ? "@[noalloc] block {" : "block {";
             for (size_t i = 0; i < type->params.size(); ++i) {
                 std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
                 text += (i == 0 ? " " : ", ") + label + spell(type->params[i], false);

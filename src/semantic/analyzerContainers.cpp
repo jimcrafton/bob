@@ -223,7 +223,7 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
             }
         }
         std::string tupleHint = site->kind == NodeKind::arrayLiteral
-                                    ? ". For a tuple, declare its type ('t: [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
+                                    ? ". For a tuple, declare its type ('t: tuple [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
                                     : "";
         error(site, "sema.mixedElementTypes",
               "these elements have no common type (" + names +

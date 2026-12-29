@@ -6,7 +6,7 @@ module geometry, 1.4.11
         enum Quadrant { first; second; third; fourth; }
 
         type Percent := 0 to: 100;
-        type Scale := { int32 -> int32 };
+        type Scale := block { int32 -> int32 };
 
         @[protocol] class Shape {
             msg area -> int32;
@@ -25,7 +25,7 @@ module geometry, 1.4.11
         class Watcher {
             public {
                 @[weak] target: Square?;
-                onChange: { int32 -> int32 };
+                onChange: block { int32 -> int32 };
             }
             msg fire: (n: int32) -> int32 { return onChange run: n; }
         }
@@ -57,7 +57,7 @@ module geometry, 1.4.11
         }
 
         # Keeps the block: the importer's literal must become a heap closure.
-        msg watch: (s: Square) with: (f: { int32 -> int32 }) -> Watcher {
+        msg watch: (s: Square) with: (f: block { int32 -> int32 }) -> Watcher {
             return Watcher target: s onChange: f;
         }
 

@@ -380,6 +380,8 @@ bool isPointee(const Type* type);
 bool isValueType(const Type* type);
 bool sameBlockShape(const Type* a, const Type* b);
 std::string blockTypeName(const Type* type);
+// Its name as another type's part: `[array of: int32]`. Only a type message needs the brackets.
+std::string groupedTypeName(const Type* type);
 // Subranges behave as their base type in arithmetic and comparisons.
 const Type* decay(const Type* type);
 

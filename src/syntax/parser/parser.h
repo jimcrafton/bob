@@ -188,7 +188,8 @@ private:
     ast::Node* parseTypeArguments(ast::Node* receiver, uint32_t begin);
     ast::Node* parseBracketType(bool allowConstants = false);
     void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
-    ast::Node* parseBlockType();
+    // From its `{`. `needsWord`: nothing says it's a type, which is an error.
+    ast::Node* parseBlockType(bool needsWord = false);
     ast::Node* parseOldResultType(const char* example);
     ast::Node* parseOptionalSuffix(ast::Node* inner, uint32_t begin);
     std::string_view sourceText(SourceRange range) const;
@@ -216,6 +217,8 @@ private:
     bool typeArgument_ = false;
     // The type being read is what `of:` fills in, so a bracketed list may hold constants.
     bool ofArgument_ = false;
+    // And it's a generic type's `of:`, where bare brackets hold an item for each blank.
+    bool listArgument_ = false;
     // Reading an `extends` target or a class's superclass, which the word `implements` ends.
     bool headerType_ = false;
     bool caseLabelMode_ = false;

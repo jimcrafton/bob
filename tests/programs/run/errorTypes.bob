@@ -121,7 +121,7 @@ program errorTypes, 0.1.0
         }
 
         # A defer sees the same error, and a block can keep the entry's `e`.
-        msg deferred: (n: int32) -> { -> string } {
+        msg deferred: (n: int32) -> block { -> string } {
             defer ifFailed { [e]
                 case e of {
                     LoadError: { log := log + "L"; }

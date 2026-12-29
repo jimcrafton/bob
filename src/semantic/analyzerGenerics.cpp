@@ -442,8 +442,8 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
     return type;
 }
 
-// What `of:` gives each parameter, in the parameters' order. One parameter takes what follows
-// whole, a tuple too; several take a list in order, or by name.
+// What `of:` gives each parameter, in the parameters' order: a list in order, or by name. One parameter
+// takes what follows, or a list that names it.
 bool Analyzer::givenArguments(const TypeMessage* use, const GenericType& generic, std::vector<const Node*>& given)
 {
     const std::vector<Node*>& params = generic.block->params;
@@ -451,6 +451,30 @@ bool Analyzer::givenArguments(const TypeMessage* use, const GenericType& generic
     given.assign(params.size(), nullptr);
     if (params.size() == 1) {
         given[0] = use->arguments[0];
+        auto list = nodeCast<TupleType>(given[0]);
+        if (list != nullptr && list->isList) {
+            auto only = static_cast<const TupleTypeElement*>(list->elements[0]);
+            if (list->elements.size() > 1 || only->name != paramName(0)) {
+                if (static_cast<const GenericParam*>(params[0])->valueType != nullptr) {
+                    error(list, "sema.genericArguments", "'" + generic.name + "' has one blank, the value '" + paramName(0) + "', and this is a list");
+                    return false;
+                }
+                std::string written;
+                for (const Node* node : list->elements) {
+                    auto element = static_cast<const TupleTypeElement*>(node);
+                    const Type* type = resolveType(element->type);
+                    if (type == types_.error()) {
+                        return false;
+                    }
+                    written += (written.empty() ? "" : ", ") + (element->name.empty() ? "" : element->name + ": ") + typeName(type);
+                }
+                const uint32_t begin = list->range.begin;
+                error(list->range, "sema.genericArguments", "'" + generic.name + "' has one blank; to fill it with a tuple, write 'tuple [" + written + "]'",
+                      {FixIt{{begin, begin}, "tuple "}});
+                return false;
+            }
+            given[0] = only->type;
+        }
     }
     else {
         std::string blanks;
@@ -459,9 +483,9 @@ bool Analyzer::givenArguments(const TypeMessage* use, const GenericType& generic
         }
         const std::string takes = "'" + generic.name + "' has " + std::to_string(params.size()) + " blanks to fill in (" + blanks + ")";
         auto list = nodeCast<TupleType>(use->arguments[0]);
-        if (list == nullptr || list->elements.size() != params.size()) {
+        if (list == nullptr || !list->isList || list->elements.size() != params.size()) {
             error(use->arguments[0], "sema.genericArguments",
-                  takes + ", and this gives " + std::to_string(list != nullptr ? list->elements.size() : 1) + "; write '" + generic.name + " of: [" + blanks + "]'");
+                  takes + ", and this gives " + std::to_string(list != nullptr && list->isList ? list->elements.size() : 1) + "; write '" + generic.name + " of: [" + blanks + "]'");
             return false;
         }
         const bool named = !static_cast<const TupleTypeElement*>(list->elements[0])->name.empty();
@@ -505,7 +529,7 @@ bool Analyzer::genericArguments(const TypeMessage* use, const GenericType& gener
         if (type != types_.error() && (!isValueType(type) || type->pending || type->kind == TypeKind::blockToInfer || type->kind == TypeKind::reflector)) {
             error(given[i], "sema.genericArguments",
                   "'" + typeName(type) + "' can't fill in '" + paramName(i) + "'" +
-                      (type->pending ? "; write it in full, such as 'array of: int32' or '{ int32 -> bool }'" : ""));
+                      (type->pending ? "; write it in full, such as 'array of: int32' or 'block { int32 -> bool }'" : ""));
             type = types_.error();
         }
         ok = ok && type != types_.error();

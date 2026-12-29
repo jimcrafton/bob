@@ -164,12 +164,12 @@ public:
     void describeForTools();
 
 private:
-    void error(SourceRange range, const char* code, const std::string& message)
+    void error(SourceRange range, const char* code, const std::string& message, std::vector<FixIt> fixes = {})
     {
         if (range.copy == 0 && lookupCopy_ != nullptr) {
             range.copy = lookupCopy_->number;   // a range made from parts of the copy's
         }
-        diagnostics_.error(range, code, message);
+        diagnostics_.error(range, code, message, std::move(fixes));
     }
     void error(const Node* node, const char* code, const std::string& message) { error(node->range, code, message); }
     void unsupported(const Node* node, const std::string& what, const char* when)

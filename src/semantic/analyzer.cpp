@@ -2440,7 +2440,7 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         auto receiver = nodeCast<TypeName>(message->receiver);
         if (receiver != nullptr && receiver->name == "block") {
             error(message, "sema.invalidBlockType",
-                  "block types are written in braces: '{ int32, int32 -> bool }' (parameters, then the result after '->')");
+                  "block types are written in braces: 'block { int32, int32 -> bool }' (parameters, then the result after '->')");
             return types_.error();
         }
         return resolveTypeMessage(message, "");
@@ -2452,7 +2452,7 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
     return types_.error();
 }
 
-// `[int32, string]`, `[count: int32, name: string]` (design §3.6, D1).
+// `tuple [int32, string]`, `tuple [count: int32, name: string]` (design §3.6, D1).
 const Type* Analyzer::resolveTupleType(const TupleType* tuple)
 {
     std::vector<TupleElement> elements;
@@ -2460,7 +2460,7 @@ const Type* Analyzer::resolveTupleType(const TupleType* tuple)
     for (size_t i = 0; i < tuple->elements.size(); ++i) {
         auto element = static_cast<const TupleTypeElement*>(tuple->elements[i]);
         if (element->name.empty() != static_cast<const TupleTypeElement*>(tuple->elements[0])->name.empty()) {
-            error(element, "sema.invalidTuple", "a tuple's elements are all named or all unnamed: '[count: int32, name: string]' or '[int32, string]'");
+            error(element, "sema.invalidTuple", "a tuple's elements are all named or all unnamed: 'tuple [count: int32, name: string]' or 'tuple [int32, string]'");
             failed = true;
             continue;
         }
@@ -2765,7 +2765,7 @@ bool Analyzer::rejectBareBlock(const Node* node, const Type* type, const char* w
 {
     if (type->kind == TypeKind::blockToInfer) {
         error(node, "sema.cannotInferBlock",
-              std::string("a bare 'block' can't be ") + where + "; write its type, such as '{ int32 -> bool }'");
+              std::string("a bare 'block' can't be ") + where + "; write its type, such as 'block { int32 -> bool }'");
         return true;
     }
     return false;
@@ -2950,7 +2950,7 @@ void Analyzer::finalizeInferredBlocks(MessageInfo* message)
         if (!complete) {
             error(static_cast<const MessageParam*>(param->decl)->nameRange, "sema.cannotInferBlock",
                   "the type of block parameter '" + param->name +
-                      "' can't be inferred from how it's used; write it as '" + param->name + ":{ T -> R }'");
+                      "' can't be inferred from how it's used; write it as '" + param->name + ": block { T -> R }'");
             param->type = types_.error();
             continue;
         }
@@ -3049,7 +3049,7 @@ void Analyzer::checkStatement(const Node* statement)
         if (type->kind == TypeKind::blockToInfer) {
             if (decl->initializer == nullptr) {
                 error(decl->type, "sema.cannotInferBlock",
-                      "a bare 'block' variable needs an initializer to take its type from, or write its type, such as '{ T -> R }'");
+                      "a bare 'block' variable needs an initializer to take its type from, or write its type, such as 'block { T -> R }'");
                 type = types_.error();
             }
             else {
@@ -5158,7 +5158,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
                 if (isBlock(parameterType) && parameterType->pending) {
                     error(arguments[i], "sema.cannotInferBlock",
                           "the block parameter '" + target->params[i]->name + "' of '" + target->selector +
-                              "' is still being inferred (the messages call each other); write its type, such as '{ T -> R }'");
+                              "' is still being inferred (the messages call each other); write its type, such as 'block { T -> R }'");
                     check(arguments[i], nullptr);
                     continue;
                 }
@@ -5434,7 +5434,7 @@ bool Analyzer::unify(const Type* pendingType, const Type* concrete, const Node* 
 {
     Type* pending = const_cast<Type*>(pendingType);
     if (concrete->pending) {
-        error(site, "sema.cannotInferBlock", "two inferred blocks meet here; write the type of one, such as '{ T -> R }'");
+        error(site, "sema.cannotInferBlock", "two inferred blocks meet here; write the type of one, such as 'block { T -> R }'");
         return false;
     }
     if (pending->arityKnown && pending->params.size() != concrete->params.size()) {

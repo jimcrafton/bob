@@ -27,7 +27,7 @@ program blockFunctions, 0.1.0
 
     class Bag {
         public { items: array of: int32; }
-        msg do: (action: { int32 -> bool }) {
+        msg do: (action: block { int32 -> bool }) {
             for x in items {
                 if (action run: x) isFalse {
                     return;

@@ -6,7 +6,7 @@ program blockReturn, 0.1.0
     class Finder {
         public { names: array of: string; }
         # A stored, escaping block that returns early from a loop.
-        msg matcher -> { string -> int64 } {
+        msg matcher -> block { string -> int64 } {
             return { [wanted: string]
                 for i in 0 to: names count - 1 {
                     if (names at: i) = wanted {
@@ -18,7 +18,7 @@ program blockReturn, 0.1.0
         }
     }
 
-    msg apply: (f: { int32 -> string }) to: (n: int32) -> string { return f run: n; }
+    msg apply: (f: block { int32 -> string }) to: (n: int32) -> string { return f run: n; }
 
     # The inlined block's return leaves the message; the block function's doesn't.
     msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 {

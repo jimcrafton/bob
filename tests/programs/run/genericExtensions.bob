@@ -33,7 +33,7 @@ program genericExtensions, 1.0.0
         extends array of: T {
             msg toVector -> Vector of: T { v: Vector of: T; for e in self { v push: e; } return v; }
             msg second -> T? { if self count < 2 { return nil; } return self at: 1; }
-            msg countWhere: (test: { T -> bool }) -> int64 { n := 0 asInt64; for e in self { if test run: e { n := n + 1; } } return n; }
+            msg countWhere: (test: block { T -> bool }) -> int64 { n := 0 asInt64; for e in self { if test run: e { n := n + 1; } } return n; }
             @[mutating] msg swapEnds { if self count > 1 { a := self at: 0; b := self at: self count - 1; self at: 0 put: b; self at: self count - 1 put: a; } }
             msg nested -> array of: [array of: T] { r: array of: [array of: T]; r add: self; return r; }
         }

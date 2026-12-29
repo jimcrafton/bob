@@ -49,7 +49,7 @@ inline const char* const kShapes = R"bob(module shapes, 1.0.0
         }
         class Row {
             private { items: array of: int32; }
-            msg do: (body: { int32 -> bool }) {
+            msg do: (body: block { int32 -> bool }) {
                 for i in items { if (body run: i) isFalse { return; } }
             }
         }

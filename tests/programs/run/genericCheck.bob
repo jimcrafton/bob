@@ -19,7 +19,7 @@ program genericCheck, 0.1.0
             msg add: (value: T) { items add: value; }
             msg at: (i: int64) -> T { return items at: i; }
             msg count -> int64 { return items count; }
-            msg do: (body: { T -> bool }) {
+            msg do: (body: block { T -> bool }) {
                 for item in items { if (body run: item) isFalse { return; } }
             }
         }
@@ -50,8 +50,8 @@ program genericCheck, 0.1.0
 
     generic [T: type] {
         class Event {
-            private { handlers: array of: { T }; }
-            msg add: (handler: { T }) { handlers add: handler; }
+            private { handlers: array of: block { T }; }
+            msg add: (handler: block { T }) { handlers add: handler; }
             msg send: (value: T) { for handler in handlers { handler run: value; } }
         }
     }
@@ -130,8 +130,8 @@ program genericCheck, 0.1.0
         if total <> 7 { return 3; }
 
         # A tuple is the one parameter, whole.
-        moved: Event of: [x: int32, y: int32];
-        moved add: { [to: [x: int32, y: int32]] total := to.x * 10 + to.y; };
+        moved: Event of: tuple [x: int32, y: int32];
+        moved add: { [to: tuple [x: int32, y: int32]] total := to.x * 10 + to.y; };
         moved send: [x: 5, y: 6];
         if total <> 56 { return 4; }
 

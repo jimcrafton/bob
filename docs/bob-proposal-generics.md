@@ -2,7 +2,7 @@
 
 Written 2026-12-26 against `a1969e4`. **All 11 steps are built and on `main`** (`14b74b3`, 2026-12-28), and so are GN9 and generic records and enums (2026-12-28). The list of filled-in classes with their sizes (§3.5 rule 3) is `bobc --explain-generics`. GN10–GN13 aren't built yet. The repo's `semantics.md`, "Generics", has the exact rules as built. Reviews: `bob-generics-branch-review-2026-12-27.md` (steps 1–3) and `bob-generics-branch-review-2026-12-28.md` (steps 4–10, and the merge in §5). In §4, array bounds from constants and extending built-in containers now work on the branch. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
 
-Block types are written `block { … }` here and tuple types `tuple [ … ]`, as decided in `bob-proposal-block-types.md`. Bob doesn't accept either spelling yet.
+Block types are written `block { … }` here and tuple types `tuple [ … ]`, as decided in `bob-proposal-block-types.md` and built 2026-12-28.
 
 ## 1. In one example
 ```
@@ -67,7 +67,7 @@ c: Cache of: [Key: string, Value: int32];         # or by name: all or none
 onMoved: Event of: tuple [x: int32, y: int32];    # one parameter, filled with a tuple
 ```
 1. `of:` fills in all the block's parameters.
-2. **Brackets after `of:` are always a list, one item for each parameter.** To fill a parameter with a tuple, write `tuple [ … ]`. (Changed by the user 2026-12-28. As built, a one-parameter generic still takes a bare list whole.)
+2. **Brackets after `of:` are always a list, one item for each parameter.** To fill a parameter with a tuple, write `tuple [ … ]`. (Changed by the user, and built, 2026-12-28.)
 3. Values must be compile-time constants of the parameter's type.
 4. `type DateList := SortedList of: Date;` names one.
 5. Inside the block, the class's bare name means "with the same blanks".

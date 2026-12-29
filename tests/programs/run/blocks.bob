@@ -18,7 +18,7 @@ program blocks, 0.1.0
         return self apply: f to: (self apply: f to: x);
     }
 
-    msg combine: (a: int32) with: (b: int32) using: (f: { int32, int32 -> int32 }) -> int32 {
+    msg combine: (a: int32) with: (b: int32) using: (f: block { int32, int32 -> int32 }) -> int32 {
         return f run: [a, b];
     }
 

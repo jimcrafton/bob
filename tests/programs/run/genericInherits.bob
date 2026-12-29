@@ -29,7 +29,7 @@ program genericInherits, 0.1.0
             msg at: (i: int64) -> T { return items at: i; }
             msg count -> int64 { return items count; }
             msg first -> T? { if items count = 0 { return nil; } return items at: 0; }
-            msg do: (body: { T -> bool }) {
+            msg do: (body: block { T -> bool }) {
                 for item in items { if (body run: item) isFalse { return; } }
             }
         }

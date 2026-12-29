@@ -634,7 +634,7 @@ TEST(Semantic, BareBlockParameterIsInferredFromTheBody)
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::LocalInfo* f = localNamed(*a, "f");
     ASSERT_NE(f, nullptr);
-    EXPECT_EQ(f->type->name, "{ int32 -> int32 }");
+    EXPECT_EQ(f->type->name, "block { int32 -> int32 }");
     const bob::sema::LocalInfo* n = localNamed(*a, "n");
     ASSERT_NE(n, nullptr);
     EXPECT_EQ(n->type->name, "int32");
@@ -656,20 +656,20 @@ TEST(Semantic, ReturnInABlockLeavesTheBlock)
 {
     auto a = analyzeMain("b := { return 1; };\n"
                          "c := { [n: int32] for i in 0 to: n { if i * i > n { return i; } } return n; };\n"
-                         "d: { int32 -> int32 } := { [n] if n > 0 { return 1; } else { return 2; } };\n"
+                         "d: block { int32 -> int32 } := { [n] if n > 0 { return 1; } else { return 2; } };\n"
                          "x := 1;\nif x > 0 { return 2; }\nreturn b run + (c run: 10) + (d run: 3);");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::LocalInfo* b = localNamed(*a, "b");
     ASSERT_NE(b, nullptr);
-    EXPECT_EQ(b->type->name, "{ -> int32 }");
+    EXPECT_EQ(b->type->name, "block { -> int32 }");
     const bob::sema::LocalInfo* c = localNamed(*a, "c");
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->type->name, "{ int32 -> int32 }");
+    EXPECT_EQ(c->type->name, "block { int32 -> int32 }");
 }
 
 TEST(Semantic, BlockReturnsMustMatchTheBlock)
 {
-    auto a = analyzeMain("e: { int32 } := { [n] return n; };\nreturn 0;");
+    auto a = analyzeMain("e: block { int32 } := { [n] return n; };\nreturn 0;");
     EXPECT_TRUE(a->hasCode("sema.unexpectedReturnValue")) << a->text();
     EXPECT_NE(a->text().find("leaves the block, not 'main:'"), std::string::npos) << a->text();
     auto b = analyzeMain("f := { [n: int32] if n > 0 { return 1; } };\nreturn 0;");
@@ -678,7 +678,7 @@ TEST(Semantic, BlockReturnsMustMatchTheBlock)
     EXPECT_TRUE(c->hasCode("sema.missingReturnValue")) << c->text();
     auto d = analyzeMain("h := { [n: int32] if n > 0 { return 'x'; } return 2; };\nreturn 0;");
     EXPECT_TRUE(d->hasCode("sema.typeMismatch")) << d->text();
-    auto e = analyzeMain("k: { int32 -> int32 } := { [n] if n > 0 { return 1; } };\nreturn 0;");
+    auto e = analyzeMain("k: block { int32 -> int32 } := { [n] if n > 0 { return 1; } };\nreturn 0;");
     EXPECT_TRUE(e->hasCode("sema.missingBlockValue")) << e->text();
 }
 
@@ -691,13 +691,13 @@ TEST(Semantic, BreakDoesNotCrossABlockFunction)
 
 TEST(Semantic, BlockTypesInFieldsAndResults)
 {
-    auto a = analyzeMain("e: { } := { };\nreturn 0;",
-                         "msg make -> { int32 -> int32 } { return { [x] return x; }; }\n"
+    auto a = analyzeMain("e: block { } := { };\nreturn 0;",
+                         "msg make -> block { int32 -> int32 } { return { [x] return x; }; }\n"
                          "msg bare -> block { return { return 1; }; }\n"
                          "msg old: (f: block takes: int32) { }",
-                         "record Holder { f: { -> int32 }; }\n"
-                         "class Button { public { onPress: { -> int32 }; onHover: block?; } }\n"
-                         "class Hidden { private { run: { -> int32 }; } }\n"
+                         "record Holder { f: block { -> int32 }; }\n"
+                         "class Button { public { onPress: block { -> int32 }; onHover: block?; } }\n"
+                         "class Hidden { private { run: block { -> int32 }; } }\n"
                          "class Bare { public { f: block; } }");
     EXPECT_TRUE(a->hasCode("sema.referenceInRecord")) << a->text();
     EXPECT_NE(a->text().find("a bare 'block' can't be the type of a field"), std::string::npos) << a->text();
@@ -706,7 +706,7 @@ TEST(Semantic, BlockTypesInFieldsAndResults)
     EXPECT_NE(a->text().find("private field 'run' needs an initializer"), std::string::npos) << a->text();
     EXPECT_NE(a->text().find("block types are written in braces"), std::string::npos) << a->text();
     EXPECT_EQ(a->diagnostics.errorCount(), 6u) << a->text();
-    EXPECT_EQ(localNamed(*a, "e")->type->name, "{ }");
+    EXPECT_EQ(localNamed(*a, "e")->type->name, "block { }");
 }
 
 namespace {
@@ -738,14 +738,14 @@ bool isBoxed(const Analyzed& analyzed, const std::string& name)
 
 TEST(Semantic, NamedBlockTypesNameTheShape)
 {
-    auto a = analyzeMain("f: Transform := { [x: int32] return x * 2; };\ng: { int32 -> int32 } := f;\nh: Handler := nil;\nreturn f run: 1;", "",
-                         "type Transform := { int32 -> int32 };\n"
-                         "type Handler := { -> int32 }?;\n"
+    auto a = analyzeMain("f: Transform := { [x: int32] return x * 2; };\ng: block { int32 -> int32 } := f;\nh: Handler := nil;\nreturn f run: 1;", "",
+                         "type Transform := block { int32 -> int32 };\n"
+                         "type Handler := block { -> int32 }?;\n"
                          "type Bare := block;");
     EXPECT_NE(a->text().find("a bare 'block' can't be a named type"), std::string::npos) << a->text();
     EXPECT_EQ(a->diagnostics.errorCount(), 1u) << a->text(); // Transform and its shape are the same type
     EXPECT_TRUE(bob::sema::sameBlockShape(localNamed(*a, "f")->type, localNamed(*a, "g")->type));
-    EXPECT_EQ(localNamed(*a, "f")->type->name, "{ int32 -> int32 }");
+    EXPECT_EQ(localNamed(*a, "f")->type->name, "block { int32 -> int32 }");
     EXPECT_TRUE(a->model.namedType("Transform")->isAlias);
 }
 
@@ -753,11 +753,11 @@ TEST(Semantic, EscapingBlocksBecomeHeapClosures)
 {
     auto a = analyzeMain("k := 1;\nf := { return k + 1; };\nf run;\n"
                          "j := 2;\ng := self keep: { return j; };\n"
-                         "q := 3;\nh: { -> int32 }?;\nloop { h := { return q; }; break; }\n"
+                         "q := 3;\nh: block { -> int32 }?;\nloop { h := { return q; }; break; }\n"
                          "return 0;",
-                         "msg make -> { -> int32 } { n := 0; return { n := n + 1; return n; }; }\n"
-                         "msg keep: (f: { -> int32 }) -> { -> int32 } { return f; }\n"
-                         "msg adder: (p: int32) -> { int32 -> int32 } { return { [x: int32] return x + p; }; }");
+                         "msg make -> block { -> int32 } { n := 0; return { n := n + 1; return n; }; }\n"
+                         "msg keep: (f: block { -> int32 }) -> block { -> int32 } { return f; }\n"
+                         "msg adder: (p: int32) -> block { int32 -> int32 } { return { [x: int32] return x + p; }; }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_TRUE(isStackBlock(*a, "k"));
     EXPECT_FALSE(isBoxed(*a, "k"));
@@ -794,7 +794,7 @@ TEST(Semantic, WeakAndUnownedReferences)
 TEST(Semantic, CapturedObjectsLeaveTheStack)
 {
     auto a = analyzeMain("local: Box;\nf := { return local size; };\nf run;\nreturn 0;",
-                         "msg make -> { -> int32 } { kept: Box; return { return kept size; }; }",
+                         "msg make -> block { -> int32 } { kept: Box; return { return kept size; }; }",
                          "class Box { public { size: int32 := 4; } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     bool localOnStack = false;
@@ -809,7 +809,7 @@ TEST(Semantic, CapturedObjectsLeaveTheStack)
 
 TEST(Semantic, BlockArityMismatch)
 {
-    auto a = analyzeMain("return self apply: { [a, b] a } to: 1;", "msg apply: (f: { int32 -> int32 }) to: (x: int32) -> int32 { return f run: x; }");
+    auto a = analyzeMain("return self apply: { [a, b] a } to: 1;", "msg apply: (f: block { int32 -> int32 }) to: (x: int32) -> int32 { return f run: x; }");
     EXPECT_TRUE(a->hasCode("sema.blockArity")) << a->text();
 }
 
@@ -1012,18 +1012,18 @@ TEST(Semantic, Defer)
 
 TEST(Semantic, Tuples)
 {
-    const char* extra = "msg pair -> [count: int32, name: string] { return [count: 1, name: \"a\"]; }\n"
-                        "msg pos -> [int32, int32] { return [3, 4]; }\n";
-    auto good = analyzeMain("pr := self pair;\n[count: c, name: _] := pr;\nu: [int32, string] := pr;\n[x, y] := self pos;\n"
-                            "[x, y] := [y, x];\nq: [count: int32, name: string] := [2, \"b\"];\n"
+    const char* extra = "msg pair -> tuple [count: int32, name: string] { return [count: 1, name: \"a\"]; }\n"
+                        "msg pos -> tuple [int32, int32] { return [3, 4]; }\n";
+    auto good = analyzeMain("pr := self pair;\n[count: c, name: _] := pr;\nu: tuple [int32, string] := pr;\n[x, y] := self pos;\n"
+                            "[x, y] := [y, x];\nq: tuple [count: int32, name: string] := [2, \"b\"];\n"
                             "check that: pr = q and pr.count = c and x + y = 7;\nreturn 0;",
                             extra);
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
     const bob::sema::LocalInfo* p = localNamed(*good, "pr");
     ASSERT_NE(p, nullptr);
     EXPECT_TRUE(bob::sema::isTuple(p->type));
-    EXPECT_EQ(bob::sema::typeName(p->type), "[count: int32, name: string]");
-    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "u")->type), "[int32, string]");
+    EXPECT_EQ(bob::sema::typeName(p->type), "tuple [count: int32, name: string]");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "u")->type), "tuple [int32, string]");
     // The same elements make the same type, wherever they're written.
     EXPECT_EQ(bob::sema::canonical(p->type), bob::sema::canonical(localNamed(*good, "q")->type));
 
@@ -1035,30 +1035,30 @@ TEST(Semantic, Tuples)
     };
     const Case cases[] = {
         {"t := [1, \"a\"];\nreturn 0;", "sema.mixedElementTypes", "For a tuple, declare its type"},
-        {"t: [int32, string] := [1, \"a\", 2];\nreturn 0;", "sema.wrongElementCount", ""},
+        {"t: tuple [int32, string] := [1, \"a\", 2];\nreturn 0;", "sema.wrongElementCount", ""},
         {"[a, b, c] := self pos;\nreturn 0;", "sema.wrongElementCount", "'_'"},
         {"[name: n, count: c] := self pair;\nreturn 0;", "sema.typeMismatch", "count, name"},
-        {"t: [name: string, count: int32] := self pair;\nreturn 0;", "sema.typeMismatch", ""},
-        {"u: [int32, string] := self pair;\nt: [count: int32, name: string] := u;\nreturn 0;", "sema.typeMismatch", ""},
+        {"t: tuple [name: string, count: int32] := self pair;\nreturn 0;", "sema.typeMismatch", ""},
+        {"u: tuple [int32, string] := self pair;\nt: tuple [count: int32, name: string] := u;\nreturn 0;", "sema.typeMismatch", ""},
         {"n := (self pos).count;\nreturn 0;", "sema.unknownField", "take it apart"},
         {"n := (self pair).size;\nreturn 0;", "sema.unknownField", "'size'"},
         {"[a, b] := 3;\nreturn 0;", "sema.notATuple", ""},
         {"[x, x] := self pos;\nreturn 0;", "sema.redeclared", ""},
-        {"ps: array of: [int32, int32] := [];\nfor [k, k] in ps { }\nreturn 0;", "sema.redeclared", ""},
-        {"t: [a: int32, int32] := self pos;\nreturn 0;", "sema.invalidTuple", ""},
-        {"t: [a: int32, a: int32];\nreturn 0;", "sema.invalidTuple", ""},
+        {"ps: array of: tuple [int32, int32] := [];\nfor [k, k] in ps { }\nreturn 0;", "sema.redeclared", ""},
+        {"t: tuple [a: int32, int32] := self pos;\nreturn 0;", "sema.invalidTuple", ""},
+        {"t: tuple [a: int32, a: int32];\nreturn 0;", "sema.invalidTuple", ""},
         {"check that: (self pos) < (self pos);\nreturn 0;", "sema.unknownMessage", "no ordering"},
         {"return 0;", "sema.severalResults", "'return [a, b];'", "msg two -> int32 { return 1, 2; }\n"},
-        {"return 0;", "sema.notCType", "declare a record", "@[extern: \"C\"] msg cTuple: (t: [int32, int32]) -> int32;\n"},
+        {"return 0;", "sema.notCType", "declare a record", "@[extern: \"C\"] msg cTuple: (t: tuple [int32, int32]) -> int32;\n"},
     };
     // A tuple of plain values is built in place: no allocation, so @[noalloc] code may use one.
     auto plain = analyzeMain("return 0;", "",
                              "class K {\n"
-                             "    @[noalloc] msg flip: (a: int32) -> [int32, int32] { [x, y] := [a, a + 1]; return [y, x]; }\n"
-                             "    @[noalloc] msg sum: (t: [low: int32, high: int32]) -> int32 { return t.low + t.high; }\n"
+                             "    @[noalloc] msg flip: (a: int32) -> tuple [int32, int32] { [x, y] := [a, a + 1]; return [y, x]; }\n"
+                             "    @[noalloc] msg sum: (t: tuple [low: int32, high: int32]) -> int32 { return t.low + t.high; }\n"
                              "}\n");
     EXPECT_EQ(plain->diagnostics.errorCount(), 0u) << plain->text();
-    auto holds = analyzeMain("return 0;", "", "class K { @[noalloc] msg tag: (n: int32) -> [string, int32] { return [n printString, n]; } }\n");
+    auto holds = analyzeMain("return 0;", "", "class K { @[noalloc] msg tag: (n: int32) -> tuple [string, int32] { return [n printString, n]; } }\n");
     EXPECT_TRUE(holds->hasCode("sema.noalloc.allocates")) << holds->text();
     EXPECT_NE(holds->text().find("tag: returns a reference"), std::string::npos) << holds->text();
 
@@ -1201,7 +1201,7 @@ TEST(Semantic, SupportsNarrows)
         "msg f: (a: Animal?) -> int32 { if a <> nil and (a supports: Dog) { return a bark; } return 0; }",
         "msg f: (a: Animal) -> int32 { if a supports: Dog { b := a; return b bark; } return 0; }",
         "msg f: (a: Animal) -> Dog? { if a supports: Dog { return a; } return nil; }",
-        "msg f: (a: Animal) -> { -> int32 } { if a supports: Dog { return { return a bark; }; } return { return 0; }; }",
+        "msg f: (a: Animal) -> block { -> int32 } { if a supports: Dog { return { return a bark; }; } return { return 0; }; }",
         "@[noalloc] msg f: (a: Animal) -> int32 { if a supports: Dog { return a quiet; } return 0; }",
     };
     for (const char* message : accepted) {
@@ -1410,7 +1410,7 @@ TEST(Semantic, ReadableFields)
         "class Dog inherits Animal { @[override] msg age -> int32 { return 7; } }",
         // Its setter isn't Animal's to override: this is a message of Dog.
         "class Dog inherits Animal { msg age := (n: int32) { age := n; } } msg f: (d: Dog) { d age := 3; d age incr; }",
-        "class Form { readable { check: { int32 -> bool }; } } msg f { b := Form check: { [n] return n > 0; }; }",
+        "class Form { readable { check: block { int32 -> bool }; } } msg f { b := Form check: { [n] return n > 0; }; }",
         "class Odd { readable { readable: int32; } msg readable: (readable: int32) { } }",
     };
     for (const char* item : allowed) {
@@ -1457,12 +1457,12 @@ TEST(Semantic, ArraysAndTuplesOfObjectsNeedAFirstValue)
                                "@[shareable] class Safe { private { k: int32; } }\n";
     const char* allowed[] = {
         "msg f { a: array of: string by: [0 to: 3]; b: array of: int32 by: [0 to: 3]; c: array of: Spot by: [0 to: 3]; d: array of: [array of: Car] by: [0 to: 3]; }",
-        "msg f { t: [string, array of: Car, int32, Spot]; u: [Car?, [Named?, int32]]; }",
-        "msg f { a: array of: Car? by: [0 to: 3]; b: array of: Class? by: [0 to: 3]; c: array of: [Car, int32]; d: [Car, int32]?; }",
-        "msg f { c: Car; a: array of: Car by: [0 to: 1] := [c, c]; t: [Car, int32] := [c, 1]; }",
+        "msg f { t: tuple [string, array of: Car, int32, Spot]; u: tuple [Car?, tuple [Named?, int32]]; }",
+        "msg f { a: array of: Car? by: [0 to: 3]; b: array of: Class? by: [0 to: 3]; c: array of: tuple [Car, int32]; d: tuple [Car, int32]?; }",
+        "msg f { c: Car; a: array of: Car by: [0 to: 1] := [c, c]; t: tuple [Car, int32] := [c, 1]; }",
         "class H { public { a: array of: Car by: [0 to: 1]; } } msg f: (g: array of: Car by: [0 to: 1]) { h := H a: g; }",
-        "class H { private { t: [Car, int32] := [Car size: 1, 2]; o: [Car?, int32]; } } msg f { h: H; }",
-        "@[threadLocal] t: [string, Safe?];",
+        "class H { private { t: tuple [Car, int32] := [Car size: 1, 2]; o: tuple [Car?, int32]; } } msg f { h: H; }",
+        "@[threadLocal] t: tuple [string, Safe?];",
         "msg f { t: [Task of: int32]?; s: Semaphore?; w: TaskPool?; q := TaskPool threads: 1; u: Task := q start: { }; u wait; a: array of: Task; }",
         "class H { public { s: Semaphore; } private { p: TaskPool? ; q: TaskPool := TaskPool threads: 1; } } msg f: (g: Semaphore) { h := H s: g; }",
     };
@@ -1480,23 +1480,23 @@ TEST(Semantic, ArraysAndTuplesOfObjectsNeedAFirstValue)
         {"msg f { a: array of: Named by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Named? by: [0 to: 3]'"},
         {"msg f { a: array of: Shape by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Shape? by: [0 to: 3]'"},
         {"msg f { a: array of: Class by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Class? by: [0 to: 3]'"},
-        {"msg f { t: [Car, int32]; }", "sema.missingInitializer", "declare it '[Car?, int32]'"},
-        {"msg f { t: [car: Named, k: int32]; }", "sema.missingInitializer", "declare it '[car: Named?, k: int32]'"},
-        {"msg f { t: [Late, int32]; }", "sema.missingInitializer", "declare it '[Late?, int32]'"},
-        {"msg f { t: [{ int32 -> int32 }, int32]; }", "sema.missingInitializer", "declare it '[[{ int32 -> int32 }]?, int32]'"},
-        {"msg f { t: [Task of: int32, int32]; }", "sema.missingInitializer", "declare it '[[Task of: int32]?, int32]'"},
+        {"msg f { t: tuple [Car, int32]; }", "sema.missingInitializer", "declare it 'tuple [Car?, int32]'"},
+        {"msg f { t: tuple [car: Named, k: int32]; }", "sema.missingInitializer", "declare it 'tuple [car: Named?, k: int32]'"},
+        {"msg f { t: tuple [Late, int32]; }", "sema.missingInitializer", "declare it 'tuple [Late?, int32]'"},
+        {"msg f { t: tuple [block { int32 -> int32 }, int32]; }", "sema.missingInitializer", "declare it 'tuple [block { int32 -> int32 }?, int32]'"},
+        {"msg f { t: tuple [Task of: int32, int32]; }", "sema.missingInitializer", "declare it 'tuple [[Task of: int32]?, int32]'"},
         {"msg f { a: array of: [array of: Car by: [0 to: 1]] by: [0 to: 3]; }", "sema.missingInitializer", "nothing makes the 'Car'"},
-        {"msg f { a: array of: [int32, Car] by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: [int32, Car?] by: [0 to: 3]'"},
-        {"msg f { t: [int32, [Car, int32], Named]; }", "sema.missingInitializer", "declare it '[int32, [Car?, int32], Named?]'"},
+        {"msg f { a: array of: tuple [int32, Car] by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: tuple [int32, Car?] by: [0 to: 3]'"},
+        {"msg f { t: tuple [int32, tuple [Car, int32], Named]; }", "sema.missingInitializer", "declare it 'tuple [int32, tuple [Car?, int32], Named?]'"},
         {"@[alias] type Cars := array of: Car by: [0 to: 3]; msg f { a: Cars; }", "sema.missingInitializer", "Car? by: [0 to: 3]'"},
         {"@[threadLocal] a: array of: Safe by: [0 to: 3];", "sema.missingInitializer", "declare it 'array of: Safe? by: [0 to: 3]'"},
-        {"@[threadLocal] t: [Safe, int32];", "sema.missingInitializer", "declare it '[Safe?, int32]'"},
+        {"@[threadLocal] t: tuple [Safe, int32];", "sema.missingInitializer", "declare it 'tuple [Safe?, int32]'"},
         {"@[compiletime] msg z -> int32 { a: array of: Car by: [0 to: 3]; return (a at: 0) size; } @[constant] K := self z;", "sema.missingInitializer", "'a' needs a value"},
         {"class H { public { a: array of: Car by: [0 to: 3]; } } msg f { h: H; }", "sema.uninitializedReference", "a: …"},
-        {"class H { public { a: [Car, int32]; n: int32; } } msg f { h := H n: 1; }", "sema.missingConstructorArgument", "a:"},
-        {"class H { public { a: [Car, int32]; } } class I { private { h: H; } }", "sema.uninitializedReference", "'H' can't be built"},
+        {"class H { public { a: tuple [Car, int32]; n: int32; } } msg f { h := H n: 1; }", "sema.missingConstructorArgument", "a:"},
+        {"class H { public { a: tuple [Car, int32]; } } class I { private { h: H; } }", "sema.uninitializedReference", "'H' can't be built"},
         {"class H { private { a: array of: Car by: [0 to: 3]; } }", "sema.missingInitializer", "declare it 'array of: Car? by: [0 to: 3]'"},
-        {"class H { private { t: [Named, int32]; } }", "sema.missingInitializer", "declare it '[Named?, int32]'"},
+        {"class H { private { t: tuple [Named, int32]; } }", "sema.missingInitializer", "declare it 'tuple [Named?, int32]'"},
         {"msg f { t: Task of: int32; }", "sema.missingInitializer", "declare it '[Task of: int32]?'"},
         {"msg f { t: Task; }", "sema.missingInitializer", "declare it 'Task?'"},
         {"msg f { s: Semaphore; }", "sema.missingInitializer", "declare it 'Semaphore?'"},
@@ -1505,7 +1505,7 @@ TEST(Semantic, ArraysAndTuplesOfObjectsNeedAFirstValue)
         {"class H { public { t: Task of: int32; } } msg f { h: H; }", "sema.uninitializedReference", "t: …"},
         {"class H { public { s: Semaphore; n: int32; } } msg f { h := H n: 1; }", "sema.missingConstructorArgument", "s:"},
         {"class H { private { p: TaskPool; } }", "sema.missingInitializer", "declare it 'TaskPool?'"},
-        {"enum E { pair: [Car, int32]; none; } msg f { e: E; }", "sema.missingInitializer", "put a payload-less member first"},
+        {"enum E { pair: tuple [Car, int32]; none; } msg f { e: E; }", "sema.missingInitializer", "put a payload-less member first"},
     };
     for (const Case& c : refused) {
         auto a = analyzeMain("return 0;", "", shared + c.item);
@@ -1829,7 +1829,7 @@ TEST(Semantic, ExecutorClasses)
         {"", "", "@[runsOn: ui] class V { msg f { { self g; } start; } msg g { } }", "sema.wrongExecutor", "send it 'g' plainly"},
         {"", "", "@[runsOn: ui] class V { public { n: int64; } msg f { { x := n; } start; } }", "sema.wrongExecutor", "use its field 'n'"},
         {"", "", "extends Window { msg big { self show; } }\nmsg h: (w: Window) { w big; }", "sema.wrongExecutor", "send it 'big' plainly"},
-        {"", "", "@[runsOn: ui] class L { msg do: (b: { int64 -> bool }) { b run: 1; } }\nmsg h: (l: L) { for x in l { } }", "sema.wrongExecutor",
+        {"", "", "@[runsOn: ui] class L { msg do: (b: block { int64 -> bool }) { b run: 1; } }\nmsg h: (l: L) { for x in l { } }", "sema.wrongExecutor",
          "send it 'do:' plainly"},
         // Declarations.
         {"", "", "@[runsOn: files] class V inherits Window { }", "sema.invalidRunsOn", "'V' runs on 'ui', as 'Window' does, so not on 'files'"},
@@ -2220,7 +2220,7 @@ TEST(Semantic, PayloadEnumsAreMatchedAndQueried)
 TEST(Semantic, PayloadEnumsHoldManagedValues)
 {
     const std::string items = "class Socket { public { port: int32; } }\n"
-                              "enum Conn { idle; connected: Socket; named: string; queued: array of: int32; run: { int32 -> int32 }; }\n"
+                              "enum Conn { idle; connected: Socket; named: string; queued: array of: int32; run: block { int32 -> int32 }; }\n"
                               "enum Plain { none; at: int64; }\n"
                               "enum Late { connected: Socket; idle; }\n"
                               "enum RawFirst { at: pointer to: int32; none; }\n";
@@ -2266,7 +2266,7 @@ TEST(Semantic, PayloadEnumsCompareAndPrint)
                               "enum Shown2 { none; at: real64; }\n"
                               "record Span { start: int32; }\n"
                               "enum Spanned { none; span: Span; }\n"
-                              "enum Blocky { none; run: { -> int32 }; }\n";
+                              "enum Blocky { none; run: block { -> int32 }; }\n";
     auto clean = analyzeMain("t := Token number: 42;\neq := t = (Token number: 42);\nne := t <> Token open;\n"
                              "s := (Shown word: \"x\") printString;\ni := \"got \\(Shown none)\";\nn := t name;\nm := (Spanned none) name;\nreturn 0;",
                              "", items);
@@ -2615,17 +2615,17 @@ TEST(Semantic, InvokeLevelReflectionIsCheckedOnANamedClass)
 
 TEST(Semantic, ContainersOfBlocks)
 {
-    auto a = analyzeMain("f := { [x: int32] x };\nops: array of: { int32 -> int32 };\nops add: { [x] x + 1 };\nops add: f;\n"
-                         "same: array of: { int32 -> int32 } := ops;\n"
-                         "table: dictionary of: { int32 -> int32 };\nhit := table at: \"a\";\n"
+    auto a = analyzeMain("f := { [x: int32] x };\nops: array of: block { int32 -> int32 };\nops add: { [x] x + 1 };\nops add: f;\n"
+                         "same: array of: block { int32 -> int32 } := ops;\n"
+                         "table: dictionary of: block { int32 -> int32 };\nhit := table at: \"a\";\n"
                          "bad := ops includes: f;\n"
                          "later: array;\nlater add: { [x] x };\n"
-                         "fixed: array of: { int32 -> int32 } by: Slot;\n"
-                         "keyed: hashtable keys: { int32 -> int32 } values: int32;\n"
+                         "fixed: array of: block { int32 -> int32 } by: Slot;\n"
+                         "keyed: hashtable keys: block { int32 -> int32 } values: int32;\n"
                          "loose: array of: block;\nreturn 0;",
                          "", "enum Slot { a; b; }");
     EXPECT_EQ(localNamed(*a, "same")->type, localNamed(*a, "ops")->type); // one array type per block shape
-    EXPECT_EQ(localNamed(*a, "hit")->type->name, "[{ int32 -> int32 }]?");
+    EXPECT_EQ(localNamed(*a, "hit")->type->name, "block { int32 -> int32 }?");
     EXPECT_NE(a->text().find("'includes:' needs elements that '=' can compare"), std::string::npos) << a->text();
     EXPECT_NE(a->text().find("the type of block parameter 'x' can't be inferred here"), std::string::npos) << a->text();
     EXPECT_NE(a->text().find("a block has no default"), std::string::npos) << a->text();
@@ -2669,7 +2669,7 @@ TEST(Semantic, PointersToLocalsCantOutliveTheFrame)
                          "unsafe msg derived -> pointer to: int32 { x: int32 := 1; px := x address; return px advancedBy: 0; }\n"
                          "unsafe msg keeper: (p: pointer to: int32) { all: array of: [pointer to: int32]; all add: p; }\n"
                          "unsafe msg passes { x: int32 := 1; self keeper: x address; }\n"
-                         "unsafe msg capture -> { -> int32 } { x: int32 := 1; px := x address; return { return px contents; }; }\n"
+                         "unsafe msg capture -> block { -> int32 } { x: int32 := 1; px := x address; return { return px contents; }; }\n"
                          "unsafe msg reader: (p: pointer to: int32) -> int32 { return p contents; }\n"
                          "unsafe msg fine -> int32 { x: int32 := 4; return self reader: x address; }\n"
                          "unsafe msg fromMemory: (m: pointer to: [pointer to: int32]) -> pointer to: int32 { return m contents; }",
@@ -2709,7 +2709,7 @@ TEST(Semantic, AlignmentRules)
     EXPECT_EQ(localNamed(*a, "page")->align, 4096u);
 
     // A variable a heap closure keeps a copy of can't need more than 16 bytes.
-    auto captured = analyzeMain("return 0;", "msg keep -> { -> uint8 } { line: Line; return { return line.a; }; }", "@[align: 64] record Line { a: uint8; }");
+    auto captured = analyzeMain("return 0;", "msg keep -> block { -> uint8 } { line: Line; return { return line.a; }; }", "@[align: 64] record Line { a: uint8; }");
     EXPECT_TRUE(captured->hasCode("sema.alignTooLarge")) << captured->text();
 }
 
@@ -2843,7 +2843,7 @@ TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
     // Plain data, pointers, reals, Cpu instructions, @[noalloc] C imports, static calls of clean code,
     // string literals, stack objects and stack blocks are all fine (a handler is @[noalloc]).
     auto clean = analyzeHandler("rip := frame.rip; half: real64 := rip asReal64 / 2.0; Port poke: (K twice: rip) + half asUInt64; Cpu pause; "
-                                "s := \"hello\"; c: C; f: { int32 -> int32 } := { [x] return x + 1; }; n := f run: 3;",
+                                "s := \"hello\"; c: C; f: block { int32 -> int32 } := { [x] return x + 1; }; n := f run: 3;",
                                 "@[static] msg twice: (v: uint64) -> uint64 { return v * 2; }");
     EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     EXPECT_TRUE(clean->model.classNamed("K")->classMethods.at("tick:")->noalloc);
@@ -2859,7 +2859,7 @@ TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
          "tick: → log: → format: makes a string"},
         {"b: Big;", "", "tick: creates a 'Big' on the heap"},
         {"xs: array of: int32; xs add: 1;", "", "tick: changes the size of a container"},
-        {"f := K make;", "@[static] msg make -> { int32 -> int32 } { return { [x] return x + 1; }; }", "tick: sends 'make', which answers a reference"},
+        {"f := K make;", "@[static] msg make -> block { int32 -> int32 } { return { [x] return x + 1; }; }", "tick: sends 'make', which answers a reference"},
         {"Port peek;", "", "tick: calls the C function 'peek', which isn't declared @[noalloc]"},
     };
     for (const Case& c : cases) {
@@ -2874,11 +2874,11 @@ TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
 // parameters and @[noalloc] block types.
 TEST(Semantic, Noalloc)
 {
-    const std::string items = "@[noalloc] type ByteHandler := { uint8 };\n"
+    const std::string items = "@[noalloc] type ByteHandler := block { uint8 };\n"
                               "class Ring {\n"
                               "    public { count: int32; name: string; }\n"
-                              "    @[noalloc] msg each: (f: { int32 }) { 1 to: count do: { [i] f run: i; }; }\n"
-                              "    @[noalloc] msg forward: (f: { int32 }) { self each: f; }\n"
+                              "    @[noalloc] msg each: (f: block { int32 }) { 1 to: count do: { [i] f run: i; }; }\n"
+                              "    @[noalloc] msg forward: (f: block { int32 }) { self each: f; }\n"
                               "    @[noalloc] msg sum -> int32 { total := 0; self each: { [x] total := total + x; }; return total; }\n"
                               "    @[noalloc] msg label -> int64 { n := name; return n bytes count; }\n"
                               "    msg plain -> int32 { return count * 2; }\n"
@@ -2888,7 +2888,7 @@ TEST(Semantic, Noalloc)
                               "    @[noalloc] msg receive: (b: uint8) { onByte run: b; }\n"
                               "}\n";
     auto clean = analyzeMain("r: Ring; t := r sum; names: array of: string; r each: { [x] names add: x printString; };\n"
-                             "d: Device; d onByte := { [b] t := t + b asInt32; }; plain: { uint8 } := d onByte; return t;",
+                             "d: Device; d onByte := { [b] t := t + b asInt32; }; plain: block { uint8 } := d onByte; return t;",
                              "", items);
     EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     const bob::sema::ClassInfo* ring = clean->model.classNamed("Ring");
@@ -2912,9 +2912,9 @@ TEST(Semantic, Noalloc)
          "'C go' is @[noalloc] but may allocate: go makes a string"},
         {"class Big { public { data: array of: uint8 by: [0 to: 4999]; } }\nclass C { @[noalloc] msg go { b: Big; } }", "sema.noalloc.heapObject",
          "go creates a 'Big' on the heap"},
-        {"class C { public { f: { int32 } := { [x] }; } @[noalloc] msg go { f run: 1; } }", "sema.noalloc.unknownTarget",
+        {"class C { public { f: block { int32 } := { [x] }; } @[noalloc] msg go { f run: 1; } }", "sema.noalloc.unknownTarget",
          "go runs a block whose code isn't known here"},
-        {items + "class C { public { f: { int32 } := { [x] }; r: Ring; } @[noalloc] msg go { r each: f; } }", "sema.noalloc.unknownTarget",
+        {items + "class C { public { f: block { int32 } := { [x] }; r: Ring; } @[noalloc] msg go { r each: f; } }", "sema.noalloc.unknownTarget",
          "go passes a block that may allocate to 'each:', which runs it"},
         {items + "class C { public { r: Ring; } @[noalloc] msg go { r each: { [x] t := x printString; }; } }", "sema.noalloc.allocates",
          "go makes a string"},
@@ -2939,9 +2939,9 @@ TEST(Semantic, Noalloc)
         {"class C { @[interrupt, static, allocates] msg tick: (frame: pointer to: InterruptFrame) { } }", "sema.invalidAttribute",
          "an interrupt handler is always @[noalloc]"},
         {"class C { @[noalloc, allocates] msg go { } }", "sema.invalidAttribute", "@[noalloc] or @[allocates], not both"},
-        {"class C { msg go { h: @[noalloc] { int32 } := { [x] t := x printString; }; } }", "sema.noalloc.allocates",
+        {"class C { msg go { h: @[noalloc] block { int32 } := { [x] t := x printString; }; } }", "sema.noalloc.allocates",
          "this block is @[noalloc] but may allocate: makes a string"},
-        {"class C { msg go { g: { int32 } := { [x] }; h: @[noalloc] { int32 } := g; } }", "sema.typeMismatch", "@[noalloc] { int32 }"},
+        {"class C { msg go { g: block { int32 } := { [x] }; h: @[noalloc] block { int32 } := g; } }", "sema.typeMismatch", "@[noalloc] block { int32 }"},
         {"@[noalloc] type Count := int32;", "sema.invalidAttribute", "'@[noalloc]' on a type applies to a block type"},
     };
     for (const Case& c : cases) {
@@ -3429,7 +3429,7 @@ TEST(Semantic, AsyncMarksExactlyTheAsyncSends)
 TEST(Semantic, IfFailedSelectorIsAnOrdinaryMessage)
 {
     auto a = analyzeMain("b := { return 2; }; return self load: 1 ifFailed: b;",
-                         "msg load: (n: int32) ifFailed: (b: { -> int32 }) -> int32 { return n + b run; }");
+                         "msg load: (n: int32) ifFailed: (b: block { -> int32 }) -> int32 { return n + b run; }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
 }
 
@@ -3727,10 +3727,10 @@ TEST(Semantic, MutatingMessages)
          "type Base := opaque;\ntype Derived := opaque inherits Base;\nextends Base { @[mutating] msg swap { self := self; } }", "sema.notAssignable",
          "it changes a 'Base', and this holds a 'Derived'"},
         // A block that outlives the message.
-        {"return 0;", "class Keeper { public { f: { } := { }; } msg keep: (g: { }) { f := g; } }\n"
+        {"return 0;", "class Keeper { public { f: block { } := { }; } msg keep: (g: block { }) { f := g; } }\n"
                       "extends int32 { @[mutating] msg hold: (k: Keeper) { k keep: { self := 1; }; } }",
          "sema.mutatingSelfEscapes", "copy what the block needs"},
-        {"return 0;", "class Keeper { public { f: { } := { }; } msg keep: (g: { }) { f := g; } }\n"
+        {"return 0;", "class Keeper { public { f: block { } := { }; } msg keep: (g: block { }) { f := g; } }\n"
                       "extends Point { @[mutating] msg hold: (k: Keeper) { k keep: { n := x; }; } }",
          "sema.mutatingSelfEscapes", "may run after the @[mutating] message has ended"},
         // Tasks work on copies.
@@ -3992,8 +3992,8 @@ TEST(Semantic, InheritedClassSideMessages)
     EXPECT_EQ(tables, std::multiset<std::string>{"kind"});
 
     const char* fine[] = {
-        "class Dog inherits Animal { public { breed: { -> int32 }; } }",   // nothing sends it `named:`
-        "class Dog inherits Animal { public { breed: { -> int32 }; } @[static, override] msg named: (n: string) -> Self { return self name: n breed: { return 1; }; } }\n"
+        "class Dog inherits Animal { public { breed: block { -> int32 }; } }",   // nothing sends it `named:`
+        "class Dog inherits Animal { public { breed: block { -> int32 }; } @[static, override] msg named: (n: string) -> Self { return self name: n breed: { return 1; }; } }\n"
         "msg f { d := Dog named: \"a\"; e := Dog pair: \"b\"; }",
         "class Dog inherits Animal { @[static] msg any: (n: string) -> Self { return if n = \"\" { self name: \"x\" } else { super named: n }; } }",
         "class Dog inherits Animal { @[static] msg any: (n: string) -> Self? { if n = \"\" { return nil; } return self named: n; } "
@@ -4023,11 +4023,11 @@ TEST(Semantic, InheritedClassSideMessages)
         const char* expected;
     };
     const Case cases[] = {
-        {"class Dog inherits Animal { public { breed: { -> int32 }; } } msg f { d := Dog named: \"a\"; }", "sema.missingConstructorArgument",
+        {"class Dog inherits Animal { public { breed: block { -> int32 }; } } msg f { d := Dog named: \"a\"; }", "sema.missingConstructorArgument",
          "'Dog named:' can't build a 'Dog': 'named:' comes from 'Animal' and doesn't give 'breed'"},
-        {"class Dog inherits Animal { public { breed: { -> int32 }; } } class Puppy inherits Dog { } msg f { d := Puppy pair: \"a\"; }",
+        {"class Dog inherits Animal { public { breed: block { -> int32 }; } } class Puppy inherits Dog { } msg f { d := Puppy pair: \"a\"; }",
          "sema.missingConstructorArgument", "'Puppy pair:' can't build a 'Puppy'"},
-        {"class Dog inherits Animal { public { breed: { -> int32 }; } @[static] msg any: (n: string) -> Self { return super named: n; } } msg f { d := Dog any: \"a\"; }",
+        {"class Dog inherits Animal { public { breed: block { -> int32 }; } @[static] msg any: (n: string) -> Self { return super named: n; } } msg f { d := Dog any: \"a\"; }",
          "sema.missingConstructorArgument", "doesn't give 'breed'"},
         // Only a message that inherited code sends to `self` has to keep its signature.
         {"class Dog inherits Animal { @[static] msg kind -> int64 { return 1; } }", "sema.overrideMismatch",
@@ -4103,7 +4103,7 @@ TEST(Semantic, ClassValues)
                                "    @[static] msg make: (n: int32) -> int32 { return n; }\n"
                                "    @[static] msg risky -> int32 { return 1; }\n"
                                "    @[static, extern: \"C\"] msg cfun: (n: int32) -> int32 { return n; } }\n"
-                               "class Dog inherits Animal { public { breed: { -> int32 }; } @[static, override] msg risky -> int32 { fail 3; } }\n"
+                               "class Dog inherits Animal { public { breed: block { -> int32 }; } @[static, override] msg risky -> int32 { fail 3; } }\n"
                                "class Cat inherits Animal { @[static] msg make: (n: string) -> int32 { return 1; } }\n";
     struct Case {
         const char* body;
@@ -4605,7 +4605,7 @@ TEST(Semantic, ProtocolContracts)
 // `for x in obj` over a class's bool-answering `do:` (D19, P19-09).
 TEST(Semantic, ForOverDoChecksTheBlockAndTheBody)
 {
-    const std::string bag = "class Bag { msg do: (f: { int32 -> bool }) { f run: 1; } }\n";
+    const std::string bag = "class Bag { msg do: (f: block { int32 -> bool }) { f run: 1; } }\n";
     struct Case {
         const char* items;
         const char* body;
@@ -4614,12 +4614,12 @@ TEST(Semantic, ForOverDoChecksTheBlockAndTheBody)
         const char* expected;
     };
     const Case cases[] = {
-        {"class Bag { msg do: (f: { int32 -> int32 }) { f run: 1; } }\n", "b: Bag;\nfor v in b { }\nreturn 0;", "", "sema.notIterable",
+        {"class Bag { msg do: (f: block { int32 -> int32 }) { f run: 1; } }\n", "b: Bag;\nfor v in b { }\nreturn 0;", "", "sema.notIterable",
          "answers 'bool'"},
         {"", "b: Bag;\nfor v: int64 in b { }\nreturn 0;", "", "sema.typeMismatch", "but this 'do:' gives 'int32'"},
         // A plain `block` is inferred from `f value: 1` as answering nothing, so it can't drive a loop.
         {"class Bag { msg do: (f: block) { f run: 1; } }\n", "b: Bag;\nfor v: int32 in b { }\nreturn 0;", "", "sema.notIterable",
-         "not '{ int32 }'"},
+         "not 'block { int32 }'"},
         {"", "b: Bag;\nfor [x, y] in b { }\nreturn 0;", "", "sema.notIterable", "binds one name"},
         {"", "b: Bag;\nfor v in b { fail 1; }\nreturn 0;", "", "sema.failInBlock", ""},
         {"", "b: Bag;\nfor v in b { n := self risky; }\nreturn 0;", "msg risky -> int32 { fail 1; }\n", "sema.unhandledFailure", ""},
@@ -4636,7 +4636,7 @@ TEST(Semantic, ForOverDoChecksTheBlockAndTheBody)
 TEST(Semantic, ForOverDoKeepsItsTypeChild)
 {
     auto a = analyzeMain("b: Bag;\nfor v: int32 in b { }\nreturn 0;", "",
-                         "class Bag { msg do: (f: { int32 -> bool }) { f run: 1; } }\n");
+                         "class Bag { msg do: (f: block { int32 -> bool }) { f run: 1; } }\n");
     ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     std::vector<bob::ast::Node*> pending{a->parsed.unit};
     const bob::ast::ForStmt* loop = nullptr;
@@ -4665,7 +4665,7 @@ TEST(Semantic, ForOverDoKeepsItsTypeChild)
 TEST(Semantic, BlocksRunWithRun)
 {
     auto good = analyzeMain("add := { [a: int32, b: int32] return a + b; };\ntwice := { [x: int32] return x * 2; };\n"
-                            "seven := { return 7; };\nfirst := { [pt: [x: int32, y: int32]] return pt.x; };\n"
+                            "seven := { return 7; };\nfirst := { [pt: tuple [x: int32, y: int32]] return pt.x; };\n"
                             "return (add run: [1, 2]) + (twice run: 4) + seven run + (first run: [x: 1, y: 2]) + (self use: add);",
                             "msg use: (f: block) -> int32 { return f run: [3, 4]; }\n");
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
@@ -4772,7 +4772,7 @@ TEST(Semantic, OldIfTrueMigration)
     EXPECT_TRUE(hand->hasCode("sema.oldIfTrue")) << hand->text();
     EXPECT_NE(hand->text().find("an arm with statements needs the 'if' statement"), std::string::npos) << hand->text();
     // A class's own ifTrue: is an ordinary message.
-    auto own = analyzeMain("f: Flag;\nreturn f ifTrue: { return 1; };", "", "class Flag { msg ifTrue: (b: { -> int32 }) -> int32 { return b run; } }");
+    auto own = analyzeMain("f: Flag;\nreturn f ifTrue: { return 1; };", "", "class Flag { msg ifTrue: (b: block { -> int32 }) -> int32 { return b run; } }");
     EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
 }
 
@@ -4882,15 +4882,15 @@ TEST(Semantic, IfNilDefault)
 // D18 (P19-08b): labelled block types, the shorthand send and the D1 label rules.
 TEST(Semantic, LabelledBlocks)
 {
-    const std::string area = "type Area := { width: int32, height: int32 -> int32 };\n";
+    const std::string area = "type Area := block { width: int32, height: int32 -> int32 };\n";
     auto good = analyzeMain("a: Area := { [w, h] return w * h; };\n"
-                            "plain: { int32, int32 -> int32 } := a;\n"
-                            "one: { side: int32 -> int32 } := { [s] return s * s; };\n"
+                            "plain: block { int32, int32 -> int32 } := a;\n"
+                            "one: block { side: int32 -> int32 } := { [s] return s * s; };\n"
                             "return (a width: 2 height: 5) + (a run: [width: 1, height: 1]) + (a run: [2, 2]) + (plain run: [1, 1]) + "
                             "(one side: 3) + (self measure: { [x, y] return x + y; });",
                             "msg measure: (f: Area) -> int32 { return f width: 3 height: 4; }\n", area);
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
-    EXPECT_EQ(localNamed(*good, "a")->type->name, "{ width: int32, height: int32 -> int32 }");
+    EXPECT_EQ(localNamed(*good, "a")->type->name, "block { width: int32, height: int32 -> int32 }");
 
     struct Case {
         const char* body;
@@ -4898,10 +4898,10 @@ TEST(Semantic, LabelledBlocks)
         const char* expected;
     };
     const Case cases[] = {
-        {"plain: { int32, int32 -> int32 } := { [x, y] return x; };\na: Area := plain;\nreturn 0;", "sema.typeMismatch", "as '{ width: int32, height: int32 -> int32 }'"},
+        {"plain: block { int32, int32 -> int32 } := { [x, y] return x; };\na: Area := plain;\nreturn 0;", "sema.typeMismatch", "as 'block { width: int32, height: int32 -> int32 }'"},
         {"a: Area := { [w, h] return w; };\nreturn a run: [height: 1, width: 2];", "sema.typeMismatch", "labels must be those, in order"},
-        {"b: { run: int32 } := { [x] };\nreturn 0;", "sema.blockLabel", "'run' can't label"},
-        {"b: { a: int32, a: int32 } := { [x, y] };\nreturn 0;", "sema.blockLabel", "already has a parameter labelled 'a'"},
+        {"b: block { run: int32 } := { [x] };\nreturn 0;", "sema.blockLabel", "'run' can't label"},
+        {"b: block { a: int32, a: int32 } := { [x, y] };\nreturn 0;", "sema.blockLabel", "already has a parameter labelled 'a'"},
         {"c: cFunction { a: int32 } := { [x] };\nreturn 0;", "sema.blockLabel", "have no labels"},
         {"a: Area := { [w, h] return w; };\nreturn a height: 1 width: 2;", "sema.unknownMessage", ""},
     };
@@ -4916,7 +4916,7 @@ TEST(Semantic, LabelledBlocks)
 TEST(Semantic, BlockContextEntries)
 {
     auto good = analyzeMain("n := 1;\ntick := { count := count + n; return count; } context: [count: 10];\n"
-                            "same: { -> int32 } := { return k; } context: [k: 3];\nreturn tick run + same run;");
+                            "same: block { -> int32 } := { return k; } context: [k: 3];\nreturn tick run + same run;");
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
     const bob::sema::LocalInfo* count = nullptr;
     for (const auto& local : good->model.locals) {
@@ -4969,7 +4969,7 @@ TEST(Semantic, BlockMetaQueries)
     };
     const Case cases[] = {
         {"b := { return 1; };\nb := { return 2; };\nr := b meta escapes;\nreturn 0;", "", "needs to know which block this is"},
-        {"r := self pick: { return 1; };\nreturn 0;", "msg pick: (f: { -> int32 }) -> string { return f meta representation; }",
+        {"r := self pick: { return 1; };\nreturn 0;", "msg pick: (f: block { -> int32 }) -> string { return f meta representation; }",
          "needs to know which block this is"},
         {"b := { return 1; };\nr := b meta size2;\nreturn 0;", "", "for a block parameters, resultType, context"},
     };
@@ -5198,7 +5198,7 @@ TEST(Semantic, NoResultAnswersTheInstance)
     EXPECT_EQ(localNamed(*good, "cls")->type->name, "Class of: C");
     EXPECT_EQ(localNamed(*good, "same")->type, localNamed(*good, "add")->type);
     EXPECT_EQ(localNamed(*good, "ys")->type->name, "array of: int32");
-    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "inner")->type), "{ -> C }");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "inner")->type), "block { -> C }");
     EXPECT_EQ(localNamed(*good, "t")->type->name, "Task");
 
     // Only a send whose value is used answers; a statement stays as it was.
@@ -5288,8 +5288,6 @@ TEST(Semantic, GenericClassesInDeclarations)
     EXPECT_TRUE(spaced->hasCode("sema.invalidNamespace")) << spaced->text();
 
     // `of:` with a list on something that isn't generic.
-    auto list = analyzeMain("a: array of: [int32, 64]; return 0;");
-    EXPECT_TRUE(list->hasCode("sema.expectedType")) << list->text();
     auto unknown = analyzeMain("a: Nothing of: [int32, 64]; return 0;");
     EXPECT_TRUE(unknown->hasCode("sema.expectedType")) << unknown->text();
 }
@@ -5345,6 +5343,60 @@ TEST(Semantic, GenericExtensions)
                              "generic [T: type] { class V { public { v: T?; } } class S inherits V of: T { } extends array of: T { msg s -> S of: T { r: S of: T; return r; } } }\n"
                              "@[alias] type Name := S of: int32;");
     EXPECT_EQ(named->diagnostics.errorCount(), 0u) << named->text();
+}
+
+// Brackets after `of:` are a list with one item for each blank; a tuple says so.
+TEST(Semantic, GenericListsAndTuples)
+{
+    const char* const items = "generic [T: type] { class Delegate { public { last: T?; } } }\ngeneric [K: type, V: type] { class Cache { public { k: K?; v: V?; } } }";
+    auto fine = analyzeMain("a: Delegate of: tuple [x: int32, y: string]; b: Cache of: [tuple [int32, int32], block { int32 -> bool }]; c: Cache of: [K: int32, V: string]; "
+                            "d: Delegate of: [T: int32]; e: Delegate of: int32 := d; f: Delegate of: block { int32 }; return 0;", "", items);
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
+    for (const char* name : {"Delegate of: tuple [x: int32, y: string]", "Cache of: [tuple [int32, int32], block { int32 -> bool }]", "Delegate of: block { int32 }"}) {
+        EXPECT_NE(fine->model.classNamed(name), nullptr) << name;
+    }
+
+    struct Case {
+        const char* body;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"a: Delegate of: [sender: string, at: int32]; return 0;",
+         "'Delegate' has one blank; to fill it with a tuple, write 'tuple [sender: string, at: int32]' [sema.genericArguments]"},
+        {"a: Delegate of: [int32, string]; return 0;", "'Delegate' has one blank; to fill it with a tuple, write 'tuple [int32, string]' [sema.genericArguments]"},
+        {"a: Delegate of: [x: int32]; return 0;", "'Delegate' has one blank; to fill it with a tuple, write 'tuple [x: int32]' [sema.genericArguments]"},
+        {"a: Cache of: tuple [int32, string]; return 0;", "'Cache' has 2 blanks to fill in (K, V), and this gives 1; write 'Cache of: [K, V]' [sema.genericArguments]"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+        const auto& fixes = a->diagnostics.diagnostics().front().fixIts;
+        ASSERT_EQ(fixes.size(), std::string(c.body).rfind("a: Cache", 0) == 0 ? 0u : 1u) << c.body;
+        if (!fixes.empty()) {
+            EXPECT_EQ(fixes.front().replacement, "tuple ");
+            EXPECT_EQ(fixes.front().range.begin, a->source.find("of: [", a->source.find("a: Delegate")) + 4);
+        }
+    }
+
+    // Printed as they're written, with brackets only around a type message.
+    const std::pair<const char*, const char*> printed[] = {
+        {"block { int32 -> bool }", "block { int32 -> bool }"},
+        {"block { int32 }?", "block { int32 }?"},
+        {"array of: block { int32 }", "array of: block { int32 }"},
+        {"array of: [array of: tuple [int32, string]]", "array of: [array of: tuple [int32, string]]"},
+        {"hashtable keys: tuple [a: int32, b: string] values: int32", "hashtable keys: tuple [a: int32, b: string] values: int32"},
+        {"tuple [int32, block { }]?", "tuple [int32, block { }]?"},
+        {"[array of: int32]?", "[array of: int32]?"},
+        {"cFunction { int32 -> int32 }?", "cFunction { int32 -> int32 }?"},
+        {"block { @[noalloc] block { uint8 } }", "block { @[noalloc] block { uint8 } }"},
+    };
+    for (const auto& [written, name] : printed) {
+        auto a = analyzeMain("return 0;", std::string("msg take: (value: ") + written + ") { x := value; }");
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << written << "\n" << a->text();
+        ASSERT_NE(localNamed(*a, "value"), nullptr);
+        EXPECT_EQ(bob::sema::typeName(localNamed(*a, "value")->type), name);
+    }
 }
 
 // GN9: in a generic block a blank's name means the blank, and nothing else.
@@ -5413,7 +5465,7 @@ TEST(Semantic, GenericBlankNames)
     // Sending another type's message is fine, and so are the parts of a tuple and naming blanks in `of:`.
     auto sends = analyzeMain("r: Reader of: [T: int32, size: 4]; return r f - 4;", "",
                              "class Buffer { msg at: (i: int32) size: (n: int32) -> int32 { return i + n; } msg size -> int32 { return 0; } }\n"
-                             "generic [T: type, size: int32] { class Reader { msg f -> int32 { b: Buffer; t: [size: int32, n: int32] := [size: 1, n: 2];\n"
+                             "generic [T: type, size: int32] { class Reader { msg f -> int32 { b: Buffer; t: tuple [size: int32, n: int32] := [size: 1, n: 2];\n"
                              "    return (b at: 0 size: size) + b size + t.size - 1; } } }");
     EXPECT_EQ(sends->diagnostics.errorCount(), 0u) << sends->text();
 }
@@ -5488,8 +5540,8 @@ TEST(Semantic, GenericRecordsAndEnums)
 // Step 9: an argument fills in the blanks the receiver doesn't.
 TEST(Semantic, GenericBlanksFromArguments)
 {
-    const std::string map = "record Packet { x: int32; } generic [T: type, R: type] { extends array of: T { msg map: (change: { T -> R }) -> array of: R { r: array of: R; return r; }\n"
-                            "msg zip: (other: array of: R) -> R? { return nil; } msg both: (a: R) and2: (b: R) { } msg conv: (c: { R -> T }) -> R? { return nil; } } }\n";
+    const std::string map = "record Packet { x: int32; } generic [T: type, R: type] { extends array of: T { msg map: (change: block { T -> R }) -> array of: R { r: array of: R; return r; }\n"
+                            "msg zip: (other: array of: R) -> R? { return nil; } msg both: (a: R) and2: (b: R) { } msg conv: (c: block { R -> T }) -> R? { return nil; } } }\n";
     struct Case {
         const char* items;   // null for `map`
         const char* body;
@@ -5507,7 +5559,7 @@ TEST(Semantic, GenericBlanksFromArguments)
         {nullptr, "a := [1]; a both: nil and2: 2;", "sema.typeMismatch", "'nil'"},
         {nullptr, "a := [1]; a both: 1 and2: \"x\";", "sema.typeMismatch", "can't pass a value of type 'int32' as 'string'"},
         {nullptr, "a := [1]; a conv: { [x] return 1; };", "sema.cannotInferBlock", "the type of block parameter 'x' can't be inferred here"},
-        {"record Packet { x: int32; } generic [T: type, K: type] { requires K { msg rank -> int32; } extends array of: T { msg by: (k: { T -> K }) { } } }",
+        {"record Packet { x: int32; } generic [T: type, K: type] { requires K { msg rank -> int32; } extends array of: T { msg by: (k: block { T -> K }) { } } }",
          "a := [1]; a by: { [x] return Packet x: x; }; a by: { [x] return Packet x: x; };", "sema.genericRequirement", "'by:' needs 'rank', and 'Packet' doesn't have it"},
         {"generic [T: type, R: type] { extends array of: T { msg foo: (r: R) { } msg size2 -> int64 { return 1; } } }", "a := [1]; a foo: 2;", "sema.genericArguments",
          "nothing can fill in 'R' when 'size2' is sent"},
@@ -5566,7 +5618,7 @@ TEST(Semantic, GenericClassesAreCopied)
         {"v := Vector new; return 0;", "", "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},
         {"v: Vector of: 5; return 0;", "", "expected a type [sema.expectedType]"},
         {"v: Vector of: Nope; return 0;", "", "unknown type 'Nope' [sema.unknownType]"},
-        {"v: Vector of: array; return 0;", "", "'array' can't fill in 'T'; write it in full, such as 'array of: int32' or '{ int32 -> bool }' [sema.genericArguments]"},
+        {"v: Vector of: array; return 0;", "", "'array' can't fill in 'T'; write it in full, such as 'array of: int32' or 'block { int32 -> bool }' [sema.genericArguments]"},
         {"q: Pair of: int32; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V), and this gives 1; write 'Pair of: [K, V]' [sema.genericArguments]"},
         {"q: Pair of: [int32, int32, int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V), and this gives 3; write 'Pair of: [K, V]' [sema.genericArguments]"},
         {"q: Pair of: [K: int32, X: int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V); there's no 'X' [sema.genericArguments]"},
@@ -5592,7 +5644,7 @@ TEST(Semantic, GenericClassesAreCopied)
          "[sema.genericTooDeep]"},
         {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { a: [Loop of: [array of: T]]?; b: [Loop of: [dictionary of: T]]?; } } }",
          "'Loop' never stops needing more classes: 'Loop of: int32' needs 'Loop of: "},
-        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: [T, T]]?; } } }",
+        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: tuple [T, T]]?; } } }",
          "'Loop of: int32' can't be made: it needs another 'Loop', and there this type takes more than 10000 characters to write out; make part of it a record or a class "
          "[sema.typeTooLarge]"},
     };
@@ -5698,7 +5750,7 @@ TEST(Semantic, GenericRequirementsAreMet)
         {"", "requires T { msg a { } }", "'requires' only says which messages 'T' must have; end this one with ';' [sema.invalidRequirement]"},
         {"", "requires T { @[static] msg a; }", "a required message is a plain one, with no attributes and not 'unsafe' [sema.invalidRequirement]"},
         {"", "requires T { msg a: (x: Nope); }", "unknown type 'Nope' [sema.unknownType]"},
-        {"", "requires T { msg a: (x: array); }", "write the type out in full, such as 'array of: int32' or '{ int32 -> bool }' [sema.invalidRequirement]"},
+        {"", "requires T { msg a: (x: array); }", "write the type out in full, such as 'array of: int32' or 'block { int32 -> bool }' [sema.invalidRequirement]"},
     };
     for (const Case& c : declarations) {
         // Two classes, and a use: still one error.
@@ -5744,10 +5796,10 @@ TEST(Semantic, GenericBlocksAreCheckedOnTheirOwn)
     // What a block may do, and nothing of the check left in the model.
     auto a = analyzeMain("return 0;", "",
                          "generic [T: type, U: type] { requires T { msg name -> string; msg name := (v: string); msg joined: (o: T) with: (n: int32) -> U; }\n"
-                         "class Box { public { first: T; } private { rest: array of: T; last: T?; named: dictionary of: T; pair: [T, U]?; }\n"
+                         "class Box { public { first: T; } private { rest: array of: T; last: T?; named: dictionary of: T; pair: tuple [T, U]?; }\n"
                          "msg a: (v: T) also: (u: U) -> U { v name := v name + \"a\"; rest add: v; last := v; first := v; named at: \"x\" put: v; pair := [v, u];\n"
                          "kept := last; if kept <> nil { rest add: kept; } copy := Box first: v; other: Box? := copy; return v joined: first with: 3; }\n"
-                         "msg each: (body: { T -> U }) -> array of: U { r: array of: U; for x in rest { r add: (body run: x); } return r; } } }");
+                         "msg each: (body: block { T -> U }) -> array of: U { r: array of: U; for x in rest { r add: (body run: x); } return r; } } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_TRUE(a->model.genericCopies.empty());
     EXPECT_TRUE(a->model.classes.empty());
@@ -5907,18 +5959,18 @@ TEST(Semantic, GenericClassesAreSharedByTypes)
                               "generic [T: type] { class Node { public { next: Node?; } } class List { public { head: Node?; } } class Unused { public { list: List; } } }\n";
     auto same = analyzeMain("a: Box of: int32; b: Box of: int32 := a; c: Box of: Word; d: Box of: string := c;\n"
                             "e: Pair of: [int32, string]; f: Pair of: [V: Word, K: int32] := e;\n"
-                            "g: Box of: { int32 -> bool }; h: Box of: { int32 -> bool } := g;\n"
-                            "i: Box of: [f: { int32 -> bool }, x: int32]; j: Box of: [f: { int32 -> bool }, x: int32] := i; return 0;",
+                            "g: Box of: block { int32 -> bool }; h: Box of: block { int32 -> bool } := g;\n"
+                            "i: Box of: tuple [f: block { int32 -> bool }, x: int32]; j: Box of: tuple [f: block { int32 -> bool }, x: int32] := i; return 0;",
                             "", items);
     EXPECT_EQ(same->diagnostics.errorCount(), 0u) << same->text();
-    EXPECT_EQ(names(*same), (Names{"Box of: [f: { int32 -> bool }, x: int32]", "Box of: int32", "Box of: string", "Box of: { int32 -> bool }",
+    EXPECT_EQ(names(*same), (Names{"Box of: block { int32 -> bool }", "Box of: int32", "Box of: string", "Box of: tuple [f: block { int32 -> bool }, x: int32]",
                                    "Pair of: [int32, string]"}));
 
-    auto different = analyzeMain("a: Box of: Date; b: Box of: n.Date; c: Box of: n.Id; d: Box of: [x: int32, y: int32]; e: Box of: [int32, int32]; \n"
+    auto different = analyzeMain("a: Box of: Date; b: Box of: n.Date; c: Box of: n.Id; d: Box of: tuple [x: int32, y: int32]; e: Box of: tuple [int32, int32]; \n"
                                  "g: Box of: [array of: n.Date]; h: List2 of: string?; return 0;", "", items);
     EXPECT_EQ(different->diagnostics.errorCount(), 0u) << different->text();
-    EXPECT_EQ(names(*different), (Names{"Box of: Date", "Box of: [array of: n.Date]", "Box of: [int32, int32]", "Box of: [x: int32, y: int32]",
-                                        "Box of: n.Date", "Box of: n.Id", "List2 of: string?"}));
+    EXPECT_EQ(names(*different), (Names{"Box of: Date", "Box of: [array of: n.Date]", "Box of: n.Date", "Box of: n.Id",
+                                        "Box of: tuple [int32, int32]", "Box of: tuple [x: int32, y: int32]", "List2 of: string?"}));
 
     // The bare names of one block's classes, and only the ones used.
     auto block = analyzeMain("l: List of: int32; return 0;", "", items);
@@ -5952,7 +6004,7 @@ TEST(Semantic, NodeIdsOfOneAnalysisAreDisjoint)
     }
     Analyzed a;
     a.source = "program p, 1.0.0\n" + imports +
-               "{\n generic [T: type] { class Box { public { held: T; } msg do: (f: { T -> bool }) { f run: held; } } }\n"
+               "{\n generic [T: type] { class Box { public { held: T; } msg do: (f: block { T -> bool }) { f run: held; } } }\n"
                "msg main: (args: array) -> int32 { b: Box of: R99; for r in b { x := r.x; } return 0; }\n}\n";
     a.parsed = bob::parser::parseSource(a.source, a.diagnostics);
     bob::sema::analyze(a.parsed.unit, a.model, a.diagnostics, options);

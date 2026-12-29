@@ -947,8 +947,8 @@ TEST_F(Modules, ProgramWithAModuleAndAStaticLibrary)
     EXPECT_EQ(bobi.find("return "), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[weak] target: geometry.Square?;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[reflect: introspect] class Square implements"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("onChange: { int32 -> int32 };"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[alias] type Scale := { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("onChange: block { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[alias] type Scale := block { int32 -> int32 };"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[constant] SQUARES: array of: int32 := [1, 4, 9, 16, 25];"), std::string::npos) << bobi;
 
     // Changing only implementation code keeps the interface, so dependents stay valid.
@@ -1308,7 +1308,7 @@ TEST_F(Modules, ClassSideInheritanceCrossesModules)
                      "            @[static] msg maybe: (n: string) -> Self? { return self named: n ifFailed { [e] fail e; }; }\n"
                      "            msg say -> string { return name; } }\n"
                      "        class Dog inherits Animal { @[static, override] msg start -> int32 { return super start + 1; } @[override] msg say -> string { return \"dog \" + name; } }\n"
-                     "        class Tagged inherits Animal { public { tag: { -> int32 }; } }\n"
+                     "        class Tagged inherits Animal { public { tag: block { -> int32 }; } }\n"
                      "    }\n    implementation { class Hidden inherits Dog { @[static, override] msg start -> int32 { fail 3; } } }\n}\n");
     write("app.bob", "program app, 1.0.0\nimport zoo;\n{\n"
                      "    msg main: (args: array) -> int32 {\n"
@@ -1379,7 +1379,7 @@ TEST_F(Modules, PrivateSubclassesAreReached)
             @[override] msg hold: (k: Keeper) { self.k := k; }
         }
         class Lion inherits Cat { @[override] msg speak -> int32 { return 4; } }
-        class Needy inherits Need { public { f: { -> int32 }; } }
+        class Needy inherits Need { public { f: block { -> int32 }; } }
     }
 }
 )bob");
@@ -1603,12 +1603,12 @@ TEST_F(Modules, NoallocCrossModules)
         return driver.run(options);
     };
     write("sensors.bob", "lib sensors, 1.0.0\n{\n    interface {\n"
-                         "        @[noalloc] type Tick := { int64 };\n"
+                         "        @[noalloc] type Tick := block { int64 };\n"
                          "        @[protocol] class Sink { @[noalloc] msg put: (v: int64); }\n"
                          "        class Counter {\n"
                          "            public { total: int64; }\n"
                          "            @[noalloc] msg add: (v: int64) { total := total + v; }\n"
-                         "            @[noalloc] msg each: (f: { int64 }) { f run: total; }\n"
+                         "            @[noalloc] msg each: (f: block { int64 }) { f run: total; }\n"
                          "            msg count -> int64 { return total; }\n"
                          "        }\n"
                          "        @[noalloc] msg twice: (v: int64) -> int64 { return v * 2; }\n"
@@ -1641,7 +1641,7 @@ TEST_F(Modules, NoallocCrossModules)
         ASSERT_TRUE(static_cast<bool>(written));
         std::string interface = std::string((*written)->getBuffer());
         EXPECT_NE(interface.find("@[noalloc] msg add: (v: int64);"), std::string::npos) << interface;
-        EXPECT_NE(interface.find("@[noalloc] { int64 }"), std::string::npos) << interface;
+        EXPECT_NE(interface.find("@[noalloc] block { int64 }"), std::string::npos) << interface;
         EXPECT_EQ(interface.find("@[noalloc] msg count"), std::string::npos) << interface;
         ASSERT_EQ(buildWith("probe.bob", false, output), 0) << output;
         RunResult run = runExe(workPath("probe.exe"));
@@ -1734,14 +1734,14 @@ TEST_F(Modules, TuplesCrossModules)
         write("shapes.bob", std::string(bobDll ? "lib" : "module") +
                                 " shapes, 1.0.0\n{\n    interface {\n"
                                 "        class Tag { public { label: string := \"t\"; } }\n"
-                                "        class Store { public { last: [count: int32, name: string] := [count: 0, name: \"\"]; } }\n"
-                                "        enum Reading { none; sample: [at: int64, value: real64]; }\n"
+                                "        class Store { public { last: tuple [count: int32, name: string] := [count: 0, name: \"\"]; } }\n"
+                                "        enum Reading { none; sample: tuple [at: int64, value: real64]; }\n"
                                 "        @[constant] ORIGIN := [x: 1, y: 2];\n"
-                                "        msg split: (s: string) -> [head: string, rest: string] {\n"
+                                "        msg split: (s: string) -> tuple [head: string, rest: string] {\n"
                                 "            return [head: s, rest: s + \"!\"];\n"
                                 "        }\n"
-                                "        msg tagged -> [Tag, int32]? { t: Tag; return [t, 7]; }\n"
-                                "        msg sum: (pairs: array of: [int32, int32]) -> int32 {\n"
+                                "        msg tagged -> tuple [Tag, int32]? { t: Tag; return [t, 7]; }\n"
+                                "        msg sum: (pairs: array of: tuple [int32, int32]) -> int32 {\n"
                                 "            n := 0;\n"
                                 "            for [a, b] in pairs { n := n + a + b; }\n"
                                 "            return n;\n"
@@ -1752,12 +1752,12 @@ TEST_F(Modules, TuplesCrossModules)
         llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("shapes.bobi"));
         ASSERT_TRUE(static_cast<bool>(written));
         std::string interface((*written)->getBuffer());
-        EXPECT_NE(interface.find("-> [head: string, rest: string]"), std::string::npos) << interface;
-        EXPECT_NE(interface.find("-> [shapes.Tag, int32]?"), std::string::npos) << interface;
+        EXPECT_NE(interface.find("-> tuple [head: string, rest: string]"), std::string::npos) << interface;
+        EXPECT_NE(interface.find("-> tuple [shapes.Tag, int32]?"), std::string::npos) << interface;
         write("app.bob", "program app, 1.0.0\nimport shapes;\n{\n    msg main: (args: array) -> int32 {\n"
                          "        [head: h, rest: r] := shapes split: \"a\";\n"
                          "        check that: h = \"a\" and r = \"a!\";\n"
-                         "        whole: [string, string] := shapes split: \"b\";\n"
+                         "        whole: tuple [string, string] := shapes split: \"b\";\n"
                          "        check that: whole printString = \"[\\\"b\\\", \\\"b!\\\"]\";\n"
                          "        (shapes tagged) ifNotNil: { [t] [tag, n] := t; check that: tag label = \"t\" and n = 7; } ifNil: { check that: false; };\n"
                          "        check that: (shapes sum: [[1, 2], [3, 4]]) = 10;\n"
@@ -1893,7 +1893,7 @@ TEST_F(Modules, SubclassesInOtherModules)
             msg destroy { log add: "w"; }
         }
         @[open] class View inherits Widget implements Named {
-            public { title: string := "view"; onDraw: { int32 -> int32 } := { [n: int32] return n + 1; }; }
+            public { title: string := "view"; onDraw: block { int32 -> int32 } := { [n: int32] return n + 1; }; }
             private { secret: int32 := 5; items: array of: string := ["a"]; }
             @[open] msg name -> string { return title; }
             @[open] msg draw: (n: int32) -> int32 {
@@ -2024,7 +2024,7 @@ import ui;
     write("unbuildable.bob", R"bob(program unbuildable, 1.0.0
 import ui;
 {
-    class K inherits View { public { extra: { int32 -> int32 }; } }
+    class K inherits View { public { extra: block { int32 -> int32 }; } }
     msg main: (args: array) -> int32 { return 0; }
 }
 )bob");
@@ -2094,7 +2094,7 @@ TEST_F(Modules, WhatSubclassesInOtherModulesTakeOver)
             msg keep: (k: int32) { seen add: k; }
             msg kept -> int64 { return seen count; }
         }
-        @[open] class Node { public { next: Node?; @[weak] owner: Node?; name: string := "n"; } @[open] msg step: (f: { Node -> int32 }) -> int32 { return f run: self; } }
+        @[open] class Node { public { next: Node?; @[weak] owner: Node?; name: string := "n"; } @[open] msg step: (f: block { Node -> int32 }) -> int32 { return f run: self; } }
         msg walk: (n: Node) -> int32 { return n step: { [m] return m name bytes count asInt32; }; }
     }
 }
@@ -2105,7 +2105,7 @@ import lib;
     @[protocol] class Drawer { msg draw: (k: int32) -> int32; }
     class X inherits Base implements Drawer { @[override] msg draw: (k: int32) -> int32 { self keep: k; return k + 1; } @[override, fails: string] msg load: (k: int32) -> int32 { return k; } }
     class Y inherits Base implements Drawer { }
-    class Tail inherits Node { public { kids: array of: Node; } @[override] msg step: (f: { Node -> int32 }) -> int32 { t := super step: f; for k in kids { t := t + (k step: f); } return t; } }
+    class Tail inherits Node { public { kids: array of: Node; } @[override] msg step: (f: block { Node -> int32 }) -> int32 { t := super step: f; for k in kids { t := t + (k step: f); } return t; } }
     extends Node { msg shout -> string { return name + "!"; } }
     class Sq inherits Node { msg copy -> Sq { return Sq name: "copied"; } }
     msg go: (d: Drawer) -> int32 { return d draw: 4; }
@@ -2183,7 +2183,7 @@ TEST_F(Modules, FirstValuesCrossModules)
                       "        class Car { public { size: int32 := 4; } }\n"
                       "        class Garage {\n"
                       "            public { slots: array of: Car by: [0 to: 1]; }\n"
-                      "            private { best: [Car, int32] := [Car size: 6, 1]; }\n"
+                      "            private { best: tuple [Car, int32] := [Car size: 6, 1]; }\n"
                       "            msg total -> int32 { [c, n] := best; return (slots at: 1) size + c size + n; }\n"
                       "        }\n    }\n}\n");
     const std::string start = "program app, 1.0.0\nimport cars;\n{\n    msg main: (args: array) -> int32 {\n        c: Car;\n";
@@ -2985,16 +2985,16 @@ TEST_F(Modules, ContainersOfBlocksInAnInterface)
 {
     std::string output;
     write("events.bob", "module events, 1.0.0\n{\n    interface {\n        class Bus {\n"
-                        "            public { handlers: dictionary of: { int32 -> int32 }; }\n"
-                        "            msg on: (name: string) do: (h: { int32 -> int32 }) { handlers at: name put: h; }\n"
-                        "            msg all -> array of: { int32 -> int32 } { return handlers values; }\n"
+                        "            public { handlers: dictionary of: block { int32 -> int32 }; }\n"
+                        "            msg on: (name: string) do: (h: block { int32 -> int32 }) { handlers at: name put: h; }\n"
+                        "            msg all -> array of: block { int32 -> int32 } { return handlers values; }\n"
                         "        }\n    }\n}\n");
     ASSERT_EQ(build("events.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("events.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("handlers: dictionary of: { int32 -> int32 };"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("msg all -> array of: { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("handlers: dictionary of: block { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg all -> array of: block { int32 -> int32 };"), std::string::npos) << bobi;
     write("listen.bob", "program listen, 1.0.0\nimport events;\n{\n"
                         "    msg main: (args: array) -> int32 {\n"
                         "        bus: Bus;\n        k := 5;\n"

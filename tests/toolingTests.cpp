@@ -500,7 +500,7 @@ TEST(ToolingDeep, NestingPast256IsOneError)
             {"blocks", [](int n) { return unitOf("", repeated("{ ", n) + repeated("} ", n) + "return 0;"); }},
             {"ifs", [](int n) { return unitOf("", "x := 1; " + repeated("if x = 1 { ", n) + "x := 2; " + repeated("} ", n) + "return 0;"); }},
             {"arrays", [](int n) { return unitOf("", "x := " + repeated("[", n) + "1" + repeated("]", n) + "; return 0;"); }},
-            {"types", [](int n) { return unitOf("@[alias] type T := " + repeated("[a: ", n) + "int32" + repeated(", b: int32]", n) + ";"); }},
+            {"types", [](int n) { return unitOf("@[alias] type T := " + repeated("tuple [a: ", n) + "int32" + repeated(", b: int32]", n) + ";"); }},
         };
         for (const auto& [name, shape] : shapes) {
             // The message's body is a level itself.
@@ -542,7 +542,7 @@ TEST(ToolingDeep, LongExpressions)
 // A block in an operand is checked again as its types are inferred: its own operators aren't remembered from before.
 TEST(Tooling, OperandsThatHoldBlocks)
 {
-    EXPECT_EQ(codesOf(unitOf("msg twice: (f: { int32 -> int32 }) -> int32 { return (f run: 1) + (f run: 2); }",
+    EXPECT_EQ(codesOf(unitOf("msg twice: (f: block { int32 -> int32 }) -> int32 { return (f run: 1) + (f run: 2); }",
                              "y := 1; z := (p twice: { [a] return a + y + 1; }) + y + (p twice: { [a] return a * 2; }) + 1; return z;")),
               "");
     EXPECT_EQ(codesOf(unitOf("", "a: real64 := 1.5; b := 2 * a + 1 - 3 * a; c: int64 := 5; d := c + 1 + 2 + c; return 0;")), "");
@@ -592,12 +592,12 @@ TEST(ToolingDeep, DeclarationsThatNeedThemselves)
                  {"class A inherits A { @[override] msg f { } }", "sema.recursiveClass"},
                  {"class A inherits B { @[override] msg f { } } class B inherits C { } class C inherits A { msg f { } }", "sema.recursiveClass"},
                  {"@[protocol] class P inherits Q { msg f; } @[protocol] class Q inherits P { }", "sema.recursiveClass"},
-                 {"@[alias] type T := [a: U, b: int32]; @[alias] type U := array of: T;", "sema.recursiveType"},
+                 {"@[alias] type T := tuple [a: U, b: int32]; @[alias] type U := array of: T;", "sema.recursiveType"},
                  {"@[constant] A := B + 1; @[constant] B := A + 1;", "sema.constantCycle"},
                  {"record R { r: R; }", "sema.recursiveRecord"},
                  {"record R { r: R?; }", "sema.recursiveRecord"},
-                 {"record R { r: [a: R, b: int32]; }", "sema.recursiveRecord"},
-                 {"record R { r: [a: S, b: int32]; } record S { r: R; }", "sema.recursiveRecord"},
+                 {"record R { r: tuple [a: R, b: int32]; }", "sema.recursiveRecord"},
+                 {"record R { r: tuple [a: S, b: int32]; } record S { r: R; }", "sema.recursiveRecord"},
                  {"enum E { none; e: E; }", "sema.recursiveEnum"},
                  {"enum E { r: R; } record R { e: E; } record S { e: E; }", "sema.recursiveEnum"},
                  {"record R { e: E; } enum E { none; e: E; }", "sema.recursiveEnum"},
@@ -620,7 +620,7 @@ TEST(ToolingDeep, TypesThatHoldTooMuch)
             EXPECT_EQ(codes(400, reversed, "enum E0 { a; }", "enum E# { none; e: E^; }"), "sema.typeTooLarge");
             EXPECT_EQ(codes(12, reversed, "record R0 { v: int32; }", "record R# { a: R^; b: R^; }"), "");
             EXPECT_EQ(codes(100, reversed, "record R0 { v: int32; }", "record R# { a: R^; b: R^; }"), "sema.typeTooLarge");
-            EXPECT_EQ(codes(100, reversed, "@[alias] type T0 := int32;", "@[alias] type T# := [a: T^, b: T^];"), "sema.typeTooLarge");
+            EXPECT_EQ(codes(100, reversed, "@[alias] type T0 := int32;", "@[alias] type T# := tuple [a: T^, b: T^];"), "sema.typeTooLarge");
         }
         std::string body = "x0 := 1; ";
         for (int i = 1; i <= 100; ++i) {

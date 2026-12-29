@@ -12,24 +12,24 @@ program genericArguments, 1.0.0
     class Three implements Source of: int32 { msg next -> int32? { return 3; } }
     generic [T: type, R: type] {
         extends array of: T {
-            msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
-            msg from: (start: R) fold: (step: { R, T -> R }) -> R { acc := start; for e in self { acc := step run: [acc, e]; } return acc; }
-            msg zip: (other: array of: R) -> array of: [x: T, y: R] {
-                r: array of: [x: T, y: R];
+            msg map: (change: block { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+            msg from: (start: R) fold: (step: block { R, T -> R }) -> R { acc := start; for e in self { acc := step run: [acc, e]; } return acc; }
+            msg zip: (other: array of: R) -> array of: tuple [x: T, y: R] {
+                r: array of: tuple [x: T, y: R];
                 for i in 0 to: (self count min: other count) - 1 { r add: [x: self at: i, y: other at: i]; }
                 return r;
             }
             msg pairWith: (other: R?) -> int64 { if other = nil { return 0; } return 1; }
             msg drain: (s: Source of: R) -> R? { return s next; }
-            msg gather: (change: { T -> R }) -> Vector of: R { v: Vector of: R; for e in self { v push: (change run: e); } return v; }
-            msg mapTwice: (change: { T -> R }) -> array of: [array of: R] { r: array of: [array of: R]; r add: (self map: change); r add: (self map: { [e] return change run: e; }); return r; }
+            msg gather: (change: block { T -> R }) -> Vector of: R { v: Vector of: R; for e in self { v push: (change run: e); } return v; }
+            msg mapTwice: (change: block { T -> R }) -> array of: [array of: R] { r: array of: [array of: R]; r add: (self map: change); r add: (self map: { [e] return change run: e; }); return r; }
         }
-        extends Vector of: T { msg collect: (change: { T -> R }) -> array of: R { return self items map: change; } }
+        extends Vector of: T { msg collect: (change: block { T -> R }) -> array of: R { return self items map: change; } }
     }
     generic [T: type, K: type] {
         requires K { msg rank -> int32; }
         extends array of: T {
-            msg topBy: (key: { T -> K }) -> T? {
+            msg topBy: (key: block { T -> K }) -> T? {
                 best: T? := nil; top := -1;
                 for e in self { k := (key run: e) rank; if k > top { top := k; best := e; } }
                 return best;

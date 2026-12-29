@@ -22,7 +22,7 @@ program mutating, 0.1.0
             if d < 0 { fail MoveError negative; }
             y := d;
         }
-        @[mutating] msg eachUp: (block: { int32 }) {
+        @[mutating] msg eachUp: (block: block { int32 }) {
             for i in 1 to: 3 { x := x + 1; block run: x; }
         }
         msg sum -> int32 { return x + y; }
@@ -31,7 +31,7 @@ program mutating, 0.1.0
     extends int32 {
         @[mutating] msg bump { self := self + 1; }
         @[mutating] msg bump: (n: int32) { self := self + n; }
-        @[mutating] msg times: (n: int32) do: (block: { }) {
+        @[mutating] msg times: (n: int32) do: (block: block { }) {
             step := { self := self + 1; block run; };
             for i in 1 to: n { step run; }
         }
@@ -53,11 +53,11 @@ program mutating, 0.1.0
         @[mutating] msg clear { self := ""; }
         @[mutating] msg wrap: (with: string) { self := with + self; self := self + with; }
         # The holder changes the same field while `self` is in use.
-        @[mutating] msg renameIn: (holder: Holder) seen: (block: { string }) {
+        @[mutating] msg renameIn: (holder: Holder) seen: (block: block { string }) {
             self show: { holder rename: "renamed, and too long to be stored inline"; } seen: block;
             self := self + "!";
         }
-        msg show: (first: { }) seen: (block: { string }) { first run; block run: self; }
+        msg show: (first: block { }) seen: (block: block { string }) { first run; block run: self; }
     }
 
     class Holder {

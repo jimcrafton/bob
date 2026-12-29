@@ -20,7 +20,7 @@ program genericShared, 0.1.0
             msg add: (v: T) { items add: v; }
             msg at: (i: int64) -> T { return items at: i; }
             msg count -> int64 { return items count; }
-            msg do: (body: { T -> bool }) {
+            msg do: (body: block { T -> bool }) {
                 for item in items { if (body run: item) isFalse { return; } }
             }
             msg addAll: (from: Vector) { for item in from { items add: item; } }
@@ -94,10 +94,10 @@ program genericShared, 0.1.0
         # By name or in order, and two spellings of a block and of a tuple with one.
         a: Pair of: [string, int32] := self pair;
         if a value <> 1 { return 4; }
-        f: Holder of: { int32 -> bool };
-        g: Holder of: { int32 -> bool } := f;
-        t: Holder of: [test: { int32 -> bool }, n: int32];
-        u: Holder of: [test: { int32 -> bool }, n: int32] := t;
+        f: Holder of: block { int32 -> bool };
+        g: Holder of: block { int32 -> bool } := f;
+        t: Holder of: tuple [test: block { int32 -> bool }, n: int32];
+        u: Holder of: tuple [test: block { int32 -> bool }, n: int32] := t;
 
         # Different types of one name.
         here: Vector of: Date;

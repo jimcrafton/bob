@@ -2,7 +2,7 @@
 
 **Extended 2026-12-28 (user): tuple types get a word in front too, `tuple [int32, string]`. See §10. Build both together.**
 
-Written 2026-12-24 against `fae264e`. **Accepted by the user 2026-12-24: the word is required. Not built yet** (rechecked 2026-12-27 at `89dc276`: the parser refuses `block { … }`, and the repo's roadmap and design don't mention the decision). "Checked" means run through the parser and analyzer.
+Written 2026-12-24 against `fae264e`. **Accepted by the user 2026-12-24: the word is required. Built 2026-12-28, with §10** (`grammar.md` § Types has the exact rules, `semantics.md` § Generics the one for `of:`). "Checked" means run through the parser and analyzer.
 
 ## 1. Problem
 A block's type and a block's code are both written in bare braces:
@@ -114,7 +114,7 @@ maybe: tuple [int32, string]?;
 4. `tuple` is special only before `[` in a type, so it stays usable as a name. No sample code uses it as one.
 
 ### Migration
-- A bare tuple type becomes `parse.tupleTypeWord`, with a fix-it that inserts `tuple `. It's still parsed, so one `--fix` run converts a file.
+- A bare tuple type becomes `parse.tupleTypeWord`, with a fix-it that inserts `tuple `. It's still parsed, so one `--fix` run converts a file (two if it also has rule 3's error, which the analyzer reports).
 - After `of:` with a list, the parser can't tell a list from a tuple, because it doesn't know how many blanks the generic has. That one case has to be reported by the analyzer (rule 3), with the same fix-it. For the built-in containers the parser does know, since they never take a list.
 - **Size:** 55 tuple types in 16 sample files on the `generics` branch, counted from the syntax tree, plus the C++ tests and docs.
 - Printed types change as for blocks: errors, `.bobi` files, hover and debugger names.
@@ -132,4 +132,4 @@ maybe: tuple [int32, string]?;
 | B1 | Add `block` in front of block types? | Yes |
 | B2 | Required or optional? | Required |
 | B4 | `tuple [ … ]` for tuple types? | Yes, required everywhere (2026-12-28, §10) |
-| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-27 (`89dc276`) phases 21–26 and part of 27 were done without this change, and generics steps 1–5 on their branch. Suggested now: do it on `main` right after `generics` is merged, so the generics code is converted in the same pass. **`generics` was merged 2026-12-28 (`14b74b3`), so this can start** |
+| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-27 (`89dc276`) phases 21–26 and part of 27 were done without this change, and generics steps 1–5 on their branch. Suggested now: do it on `main` right after `generics` is merged, so the generics code is converted in the same pass. **`generics` was merged 2026-12-28 (`14b74b3`), so this can start.** Built 2026-12-28 |

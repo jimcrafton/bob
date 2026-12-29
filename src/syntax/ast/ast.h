@@ -527,8 +527,10 @@ struct TupleTypeElement : NodeOf<NodeKind::tupleTypeElement> {
     Node* type = nullptr;
 };
 
+// `tuple [int32, string]`. Without the word, after `of:`, it's a list with one item for each blank.
 struct TupleType : NodeOf<NodeKind::tupleType> {
     std::vector<Node*> elements;
+    bool isList = false;
 };
 
 // Compile-time type construction in a type position: `array of: Part`,
@@ -540,12 +542,12 @@ struct TypeMessage : NodeOf<NodeKind::typeMessage> {
     std::vector<Node*> arguments;
 };
 
-// A block type: `{ int32, int32 [bool] }`, `{ int32 }` (no result), `{ [int32] }`
-// (no parameters), `{ }` (neither). `result` is null when there's no `[T]`.
+// A block type: `block { int32, int32 -> bool }`, `block { int32 }` (no result), `block { -> int32 }`
+// (no parameters), `block { }` (neither). `result` is null when there's no `-> T`.
 // `cFunction { … }` is the same shape as a plain C function pointer.
 struct BlockType : NodeOf<NodeKind::blockType> {
     std::vector<Node*> params;
-    // `{ width: int32, height: int32 -> int32 }` (D18): one label per parameter, or none.
+    // `block { width: int32, height: int32 -> int32 }` (D18): one label per parameter, or none.
     std::vector<std::string> labels;
     std::vector<SourceRange> labelRanges;
     Node* result = nullptr;

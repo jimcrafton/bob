@@ -117,8 +117,7 @@ const Type* TypeTable::optionalOf(const Type* inner)
     if (it != optionals_.end()) {
         return it->second;
     }
-    std::string name = inner->name.find(' ') != std::string::npos && !isTuple(inner) ? "[" + inner->name + "]?" : inner->name + "?";
-    Type* type = own({TypeKind::optional, name});
+    Type* type = own({TypeKind::optional, groupedTypeName(inner) + "?"});
     type->inner = inner;
     type->classInfo = inner->classInfo;
     optionals_[inner] = type;
@@ -175,13 +174,11 @@ const Type* TypeTable::opaque(const std::string& name, const Type* base)
     return own(std::move(type));
 }
 
-namespace {
-
-std::string elementName(const Type* type)
+std::string groupedTypeName(const Type* type)
 {
-    return type->name.find(' ') != std::string::npos && !isTuple(type) ? "[" + type->name + "]" : type->name;
-}
-
+    const Type* plain = canonical(type);
+    const bool isEnclosed = isTuple(plain) || plain->kind == TypeKind::block || plain->kind == TypeKind::cFunction || plain->kind == TypeKind::optional;
+    return type->name.find(' ') != std::string::npos && !isEnclosed ? "[" + type->name + "]" : type->name;
 }
 
 // Blocks match by shape, but containers are keyed by their element type's
@@ -217,7 +214,7 @@ const Type* TypeTable::pointerTo(const Type* pointee, bool isVolatile)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::pointer, std::string(isVolatile ? "volatilePointer" : "pointer") + " to: " + elementName(pointee)});
+    Type* type = own({TypeKind::pointer, std::string(isVolatile ? "volatilePointer" : "pointer") + " to: " + groupedTypeName(pointee)});
     type->inner = pointee;
     type->isVolatile = isVolatile;
     containers_[key] = type;
@@ -231,7 +228,7 @@ const Type* TypeTable::sliceOf(const Type* element)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::slice, "slice of: " + elementName(element)});
+    Type* type = own({TypeKind::slice, "slice of: " + groupedTypeName(element)});
     type->inner = element;
     containers_[key] = type;
     return type;
@@ -244,7 +241,7 @@ const Type* TypeTable::portOf(const Type* data)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::ioPort, "port of: " + elementName(data), 16, false});
+    Type* type = own({TypeKind::ioPort, "port of: " + groupedTypeName(data), 16, false});
     type->inner = data;
     containers_[key] = type;
     return type;
@@ -257,9 +254,9 @@ const Type* TypeTable::taskOf(const Type* result, const Type* failure)
     if (it != containers_.end()) {
         return it->second;
     }
-    std::string name = result->kind == TypeKind::voidType ? std::string("Task") : "Task of: " + elementName(result);
+    std::string name = result->kind == TypeKind::voidType ? std::string("Task") : "Task of: " + groupedTypeName(result);
     if (failure != nullptr) {
-        name += " fails: " + elementName(failure);
+        name += " fails: " + groupedTypeName(failure);
     }
     Type* type = own({TypeKind::task, name});
     type->inner = result;
@@ -280,7 +277,7 @@ const Type* TypeTable::cFunction(std::vector<const Type*> params, const Type* re
     type.params = std::move(params);
     type.result = result;
     type.arityKnown = true;
-    type.name = "cFunction " + blockTypeName(&type);
+    type.name = "cFunction" + blockTypeName(&type).substr(std::string("block").size());
     const Type* made = own(std::move(type));
     cFunctions_[key] = made;
     return made;
@@ -294,7 +291,7 @@ const Type* TypeTable::arrayOf(const Type* element)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::array, "array of: " + elementName(element)});
+    Type* type = own({TypeKind::array, "array of: " + groupedTypeName(element)});
     type->inner = element;
     containers_[key] = type;
     return type;
@@ -308,7 +305,7 @@ const Type* TypeTable::dictionaryOf(const Type* value)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::dictionary, "dictionary of: " + elementName(value)});
+    Type* type = own({TypeKind::dictionary, "dictionary of: " + groupedTypeName(value)});
     type->inner = value;
     type->key = string_;
     containers_[key] = type;
@@ -323,7 +320,7 @@ const Type* TypeTable::hashtableOf(const Type* keyType, const Type* value)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::hashtable, "hashtable keys: " + elementName(keyType) + " values: " + elementName(value)});
+    Type* type = own({TypeKind::hashtable, "hashtable keys: " + groupedTypeName(keyType) + " values: " + groupedTypeName(value)});
     type->inner = value;
     type->key = keyType;
     containers_[key] = type;
@@ -337,7 +334,7 @@ const Type* TypeTable::setOf(const Type* element)
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::set, "set of: " + elementName(element)});
+    Type* type = own({TypeKind::set, "set of: " + groupedTypeName(element)});
     type->inner = element;
     if (isEnum(element)) {
         // Bit n is the member whose value is n: the smallest of 8/16/32/64 bits that
@@ -363,7 +360,7 @@ const Type* TypeTable::fixedArrayOf(const Type* element, const Type* index, uint
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::fixedArray, "array of: " + elementName(element) + " by: " + elementName(index)});
+    Type* type = own({TypeKind::fixedArray, "array of: " + groupedTypeName(element) + " by: " + groupedTypeName(index)});
     type->inner = element;
     type->key = index;
     type->count = count;
@@ -484,7 +481,7 @@ const Type* TypeTable::tupleOf(const std::vector<TupleElement>& elements)
     record->isTuple = true;
     record->labelled = !elements.empty() && !elements.front().label.empty();
     record->resolved = true;
-    std::string name = "[";
+    std::string name = "tuple [";
     for (size_t i = 0; i < key.size(); ++i) {
         FieldInfo field;
         field.name = key[i].first.empty() ? std::to_string(i) : key[i].first;
@@ -1062,7 +1059,7 @@ std::string blockTypeName(const Type* type)
     if (type->pending && !type->arityKnown && type->result == nullptr) {
         return "block";
     }
-    std::string name = type->noalloc ? "@[noalloc] {" : "{";
+    std::string name = type->noalloc ? "@[noalloc] block {" : "block {";
     for (size_t i = 0; i < type->params.size(); ++i) {
         std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
         name += (i == 0 ? " " : ", ") + label + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));

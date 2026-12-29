@@ -72,26 +72,26 @@ TEST(Parser, BitwiseOperatorsAreWords)
 
 TEST(Parser, BlockTypesAreWrittenInBraces)
 {
-    EXPECT_EQ(expectClean("f: { int32, string -> bool };"),
+    EXPECT_EQ(expectClean("f: block { int32, string -> bool };"),
               "VarDecl name=f\n"
               "  type: BlockType\n"
               "    param: Type name=int32\n"
               "    param: Type name=string\n"
               "    result: Type name=bool\n");
-    EXPECT_EQ(expectClean("g: { -> array of: int32 }?;"),
+    EXPECT_EQ(expectClean("g: block { -> array of: int32 }?;"),
               "VarDecl name=g\n"
               "  type: Optional\n"
               "    inner: BlockType\n"
               "      result: TypeMessage selector=of:\n"
               "        receiver: Type name=array\n"
               "        argument: Type name=int32\n");
-    EXPECT_EQ(expectClean("h: { };"), "VarDecl name=h\n  type: BlockType\n");
-    EXPECT_EQ(expectClean("k: { int32 };"), "VarDecl name=k\n  type: BlockType\n    param: Type name=int32\n");
+    EXPECT_EQ(expectClean("h: block { };"), "VarDecl name=h\n  type: BlockType\n");
+    EXPECT_EQ(expectClean("k: block { int32 };"), "VarDecl name=k\n  type: BlockType\n    param: Type name=int32\n");
 }
 
 TEST(Parser, BlockTypeParametersMayBeBracketed)
 {
-    std::string dump = expectClean("f: { [pointer to: uint8]?, int32 -> { int32 -> int32 } };");
+    std::string dump = expectClean("f: block { [pointer to: uint8]?, int32 -> block { int32 -> int32 } };");
     EXPECT_NE(dump.find("param: Optional\n      inner: TypeMessage selector=to:"), std::string::npos) << dump;
     EXPECT_NE(dump.find("result: BlockType\n      param: Type name=int32\n      result: Type name=int32"), std::string::npos) << dump;
 }
@@ -99,16 +99,16 @@ TEST(Parser, BlockTypeParametersMayBeBracketed)
 // D18 (P19-08b): `label: Type` per parameter, all or none; brackets stay a tuple.
 TEST(Parser, BlockTypeParametersMayBeLabelled)
 {
-    EXPECT_EQ(expectClean("f: { width: int32, height: int32 -> int32 };"),
+    EXPECT_EQ(expectClean("f: block { width: int32, height: int32 -> int32 };"),
               "VarDecl name=f\n"
               "  type: BlockType labels=width,height\n"
               "    param: Type name=int32\n"
               "    param: Type name=int32\n"
               "    result: Type name=int32\n");
-    std::string tuple = expectClean("g: { [x: int32, y: int32] -> int32 };");
+    std::string tuple = expectClean("g: block { tuple [x: int32, y: int32] -> int32 };");
     EXPECT_NE(tuple.find("type: BlockType\n    param: Tuple"), std::string::npos) << tuple;
     std::string diagnostics;
-    bobTest::dumpFirstItem("h: { width: int32, int32 };", &diagnostics);
+    bobTest::dumpFirstItem("h: block { width: int32, int32 };", &diagnostics);
     EXPECT_NE(diagnostics.find("parse.blockTypeLabels"), std::string::npos) << diagnostics;
 }
 
@@ -355,7 +355,7 @@ TEST(Parser, OldParametersAreAMigrationErrorWithAFix)
     EXPECT_EQ(fixed, "{ class C {\n"
                      "msg at: (i: int64) put: (value: int32) -> int32 { return value; }\n"
                      "msg toString: (t: int32) isFat: (bool) -> string { return \"\"; }\n"
-                     "msg sum: (nums: array of: int32) each: (f: { int32 }) { }\n"
+                     "msg sum: (nums: array of: int32) each: (f: block { int32 }) { }\n"
                      "msg + (other: C) -> C { return self; }\n"
                      "msg count := (n: int64) { }\n"
                      "msg peek: (p: [pointer to: uint8]?) same: (int32) { }\n"
@@ -435,7 +435,7 @@ TEST(Parser, FailureHandlerIsAClause)
 TEST(Parser, TypeBracketsOnlyGroupTypeMessages)
 {
     auto kept = parse("{ record R { a: array of: [Task of: int32]; b: [array of: int32]?; c: array of: uint8 by: [0 to: 3]; "
-                      "d: [count: int32]; e: [int32, string]; }\nclass C { msg f -> [pointer to: uint8]? { return nil; } } }");
+                      "d: tuple [count: int32]; e: tuple [int32, string]; }\nclass C { msg f -> [pointer to: uint8]? { return nil; } } }");
     EXPECT_EQ(kept->diagnostics.errorCount(), 0u) << kept->diagnosticsText();
 
     const std::string source = "{ record R { a: [array of: int32]; b: [Point]?; c: array of: [int32]; d: [ cFunction { int32 } ]?; }\n"
@@ -456,6 +456,59 @@ TEST(Parser, TypeBracketsOnlyGroupTypeMessages)
               "type T := set of: uint8;\nclass C { msg f -> array of: int32 { x: Point := p; return x; } } }");
 }
 
+// `block { … }` and `tuple [ … ]` are types; bare braces are code, and bare brackets in a type a list or a group.
+TEST(Parser, BlockAndTupleTypesStartWithAWord)
+{
+    auto fine = parse("{ class C { public { a: block { int32 }?; b: array of: block { int32 }; c: cFunction { int32 }; d: @[noalloc] block { uint8 }; e: block { }; "
+                      "f: array of: tuple [int32, string]; g: hashtable keys: tuple [name: string, owner: uint64] values: Prop; h: tuple [int32, string]?; "
+                      "i: Cache of: [string, Image]; j: RingBuffer of: [Packet, 64]; k: Delegate of: tuple [sender: View, at: Point]; l: n.Cache of: [Key: string, Value: int32]; "
+                      "m: tuple [count: int32]; o: array of: int32 by: [0 to: 3]; p: Cache of: [tuple [int32, int32], block { int32 }]; q: [array of: block { }]?; }\n"
+                      "msg sort: (before: block { a: T, b: T -> bool }) { x := { [a, b] return a < b; }; }\n"
+                      "msg pick: (f: block { tuple [a: T, b: T] -> bool }) -> tuple [low: int32, high: int32] { t: tuple [int32, string] := [1, \"one\"]; [a, b] := t; return t; }\n"
+                      "msg adder: (n: int32) -> block { int32 -> block { int32 -> int32 } } { for [k, v] in d { } }\n"
+                      "msg bare: (f: block) { tuple := 1; block := tuple; } }\n"
+                      "type Order := block { Date, Date -> bool };\ntype Both := tuple [int32, string]; type H := @[noalloc] block { }; }");
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->diagnosticsText();
+    // The tree is the one the old spelling made.
+    std::string old;
+    EXPECT_EQ(dumpFirstItem("f: block { int32, tuple [a: int32, b: bool] -> bool };", nullptr), dumpFirstItem("f: { int32, [a: int32, b: bool] -> bool };", &old));
+
+    // Every bare one is reported and still read, so one pass of the fixes converts a file.
+    const std::string source =
+        "{ class C { public { a: { int32 }?; b: array of: { -> int32 }; d: @[noalloc] { uint8 }; e: { }; f: array of: [int32, string]; "
+        "g: hashtable keys: [name: string] values: { }; h: [int32, string]?; i: Cache of: [[int32, int32], { int32 }]; k: slice of: [x: int32]; }\n"
+        "msg pick: (f: { [a: T, b: T] -> bool }) -> [low: int32, high: int32] { t: [int32, string] := [1, \"one\"]; g := { [e: { int32 }] e run: 1; }; } }\n"
+        "generic [K: type, V: type] { extends array of: [K, V] { } }\n type Order := { Date -> { Date } }; }";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_TRUE(diagnostic.code == "parse.blockTypeWord" || diagnostic.code == "parse.tupleTypeWord") << diagnostic.code;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    const std::string text = parsed->diagnosticsText();
+    EXPECT_NE(text.find("a block type starts with 'block': 'block { int32 -> bool }' [parse.blockTypeWord]"), std::string::npos) << text;
+    EXPECT_NE(text.find("a tuple type starts with 'tuple': 'tuple [int32, string]' [parse.tupleTypeWord]"), std::string::npos) << text;
+    const std::string fixed = bob::lint::applyEdits(source, edits);
+    EXPECT_EQ(fixed,
+              "{ class C { public { a: block { int32 }?; b: array of: block { -> int32 }; d: @[noalloc] block { uint8 }; e: block { }; f: array of: tuple [int32, string]; "
+              "g: hashtable keys: tuple [name: string] values: block { }; h: tuple [int32, string]?; i: Cache of: [tuple [int32, int32], block { int32 }]; k: slice of: tuple [x: int32]; }\n"
+              "msg pick: (f: block { tuple [a: T, b: T] -> bool }) -> tuple [low: int32, high: int32] { t: tuple [int32, string] := [1, \"one\"]; g := { [e: block { int32 }] e run: 1; }; } }\n"
+              "generic [K: type, V: type] { extends array of: tuple [K, V] { } }\n type Order := block { Date -> block { Date } }; }");
+    EXPECT_EQ(parse(fixed)->diagnostics.errorCount(), 0u) << parse(fixed)->diagnosticsText();
+
+    // Only a generic's list may hold a constant.
+    EXPECT_NE(parse("{ record R { a: array of: tuple [int32, 64]; } }")->diagnosticsText().find("parse.expectedType"), std::string::npos);
+
+    for (const char* one : {"{ record R { a: tuple [int32]; } }", "{ record R { a: Vector of: tuple [int32]; } }"}) {
+        auto single = parse(one);
+        EXPECT_EQ(single->diagnostics.errorCount(), 1u) << single->diagnosticsText();
+        EXPECT_NE(single->diagnosticsText().find("a tuple of one part needs a name for it, as in 'tuple [count: int32]'; without one, write just the type [parse.tupleTypeParts]"),
+                  std::string::npos) << single->diagnosticsText();
+    }
+}
+
 TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
 {
     struct Case {
@@ -463,8 +516,8 @@ TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
         const char* spelling;
     };
     const Case cases[] = {
-        {"f: { int32 [bool] };", "'-> bool'"},
-        {"f: { [array of: int32] };", "'-> array of: int32'"},
+        {"f: block { int32 [bool] };", "'-> bool'"},
+        {"f: block { [array of: int32] };", "'-> array of: int32'"},
         {"f: cFunction { int32 [int32] };", "'-> int32'"},
     };
     for (const Case& c : cases) {
@@ -478,7 +531,7 @@ TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
     auto parsed = parse("{ class C { msg a [[pointer to: uint8]?] { } msg b [int32, string] { } } }");
     std::string diagnostics = parsed->diagnosticsText();
     EXPECT_NE(diagnostics.find("'-> [pointer to: uint8]?'"), std::string::npos) << diagnostics;
-    EXPECT_NE(diagnostics.find("'-> [int32, string]'"), std::string::npos) << diagnostics;
+    EXPECT_NE(diagnostics.find("'-> tuple [int32, string]'"), std::string::npos) << diagnostics;
     std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
     EXPECT_NE(dump.find("returns: Optional"), std::string::npos) << dump;
     EXPECT_NE(dump.find("returns: Tuple"), std::string::npos) << dump;
@@ -846,7 +899,7 @@ TEST(Parser, ConstantAloneIsNotAType)
 
 TEST(Parser, TupleAndGroupTypes)
 {
-    auto parsed = parse("{ class C { msg a -> bool { } msg b -> [int32, string] { } msg c -> [count: int32, name: string] { } } }");
+    auto parsed = parse("{ class C { msg a -> bool { } msg b -> tuple [int32, string] { } msg c -> tuple [count: int32, name: string] { } } }");
     EXPECT_EQ(parsed->diagnosticsText(), "");
     std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
     EXPECT_NE(dump.find("selector=a kind=unary\n      returns: Type name=bool"), std::string::npos) << dump;
@@ -1013,7 +1066,7 @@ TEST(Parser, SettersAreSendsOfAssignSelectors)
 
 TEST(Parser, BlockTypesTakeAttributes)
 {
-    auto parsed = parse("{ type H := @[noalloc] { uint8 };\nclass C { msg run: (f: @[noalloc] { int32 -> bool }) g: (@[noalloc] { }) { } } }");
+    auto parsed = parse("{ type H := @[noalloc] block { uint8 };\nclass C { msg run: (f: @[noalloc] block { int32 -> bool }) g: (@[noalloc] block { }) { } } }");
     EXPECT_EQ(parsed->diagnosticsText(), "");
     const auto& items = parsed->unit.unit->items;
     ASSERT_EQ(items.size(), 2u);
@@ -1096,7 +1149,7 @@ TEST(Parser, Defer)
 
 TEST(Parser, Tuples)
 {
-    auto parsed = parse("{ class C { msg go -> [count: int32, name: string] {\n"
+    auto parsed = parse("{ class C { msg go -> tuple [count: int32, name: string] {\n"
                         "  [x, count: y, _] := self triple;\n"
                         "  for [k, v] in pairs { }\n"
                         "  each := { [a, b] := a; };\n"
@@ -1322,7 +1375,7 @@ TEST(Parser, ClassInheritsAFilledInGeneric)
               "    argument: TypeMessage selector=of:\n"
               "      receiver: Type name=array\n"
               "      argument: Type name=int32\n");
-    expectClean("class A inherits Event of: { int32 -> bool } { }");
+    expectClean("class A inherits Event of: block { int32 -> bool } { }");
     expectClean("class A inherits Cache of: [Key: string, Value: int32?] { }");
     expectClean("class A inherits Vector of: int32? implements Named { }");
 }

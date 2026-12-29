@@ -2,8 +2,8 @@
 program blockContainers, 0.1.0
 {
     class Counter {
-        public { handlers: array of: { int32 -> int32 }; }
-        msg on: (h: { int32 -> int32 }) { handlers add: h; }
+        public { handlers: array of: block { int32 -> int32 }; }
+        msg on: (h: block { int32 -> int32 }) { handlers add: h; }
         msg fire: (v: int32) -> int32 {
             s := 0;
             for h in handlers { s := s + (h run: v); }
@@ -11,7 +11,7 @@ program blockContainers, 0.1.0
         }
     }
 
-    msg adder: (k: int32) -> { int32 -> int32 } {
+    msg adder: (k: int32) -> block { int32 -> int32 } {
         return { [x] return x + k; };
     }
 
@@ -19,7 +19,7 @@ program blockContainers, 0.1.0
         k := 10;
 
         # Block literals take their parameter types from the element type.
-        ops: array of: { int32 -> int32 };
+        ops: array of: block { int32 -> int32 };
         ops add: { [x] return x + k; };
         ops add: { [x] return x * 2; };
         ops add: (self adder: 100);
@@ -32,19 +32,19 @@ program blockContainers, 0.1.0
         check that: ((ops at: 0) run: 0) = 20;
 
         # Dictionary and hashtable values; at: gives an optional block.
-        table: dictionary of: { int32 -> int32 };
+        table: dictionary of: block { int32 -> int32 };
         table at: "inc" put: { [x] return x + 1; };
         n := 0;
         (table at: "inc") ifNotNil: { [f] n := f run: 1; };
         check that: n = 2 and (table at: "dec") = nil;
-        byCode: hashtable keys: int32 values: { int32 -> int32 };
+        byCode: hashtable keys: int32 values: block { int32 -> int32 };
         byCode at: 7 put: { [x] return x - 7; };
-        same: { int32 -> int32 } := { [x] return x; };
+        same: block { int32 -> int32 } := { [x] return x; };
         fallback := byCode at: 8 ifAbsent: { return same; };
         check that: (fallback run: 3) = 3;
 
         # Literals, copies (copy on write), removeLast, first.
-        lit: array of: { int32 -> int32 } := [{ [x] return x - 1; }, { [x] return x; }];
+        lit: array of: block { int32 -> int32 } := [{ [x] return x - 1; }, { [x] return x; }];
         check that: ((lit at: 0) run: 5) = 4;
         copy := ops;
         copy add: { [x] return 0; };

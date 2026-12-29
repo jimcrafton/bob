@@ -65,7 +65,7 @@ TEST(Layout, MatchesTheCodeGenerator)
 
         msg main: (args: array) -> int32 {
             f := { [x: int32] return x + 1; };
-            g: { int32 -> int32 }? := f;
+            g: block { int32 -> int32 }? := f;
             o: Mixed? := nil;
             c: char := 'a';
             return 0;

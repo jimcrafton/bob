@@ -6,7 +6,7 @@ program trapExecutorPendingLate
 
     msg main -> int32
     {
-        later: { -> bool }?;
+        later: block { -> bool }?;
         ui run: { later := { return ui runPending; }; };
         if later <> nil {
             later run;

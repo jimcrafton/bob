@@ -36,43 +36,43 @@ program genericVector, 0.1.0
             msg clear { items := []; }
 
             # `for value in vector`.
-            msg do: (body: { T -> bool }) {
+            msg do: (body: block { T -> bool }) {
                 for item in items { if (body run: item) isFalse { return; } }
             }
-            msg indexWhere: (matches: { T -> bool }) -> int64 {
+            msg indexWhere: (matches: block { T -> bool }) -> int64 {
                 for i in 0 to: items count - 1 { if matches run: (items at: i) { return i; } }
                 return -1;
             }
 
             # What C++ does with a predicate: find_if, count_if, any_of, all_of, copy_if and remove_if.
-            msg firstWhere: (matches: { T -> bool }) -> T? {
+            msg firstWhere: (matches: block { T -> bool }) -> T? {
                 for item in items { if matches run: item { return item; } }
                 return nil;
             }
-            msg countWhere: (matches: { T -> bool }) -> int64 {
+            msg countWhere: (matches: block { T -> bool }) -> int64 {
                 found := 0;
                 for item in items { if matches run: item { found := found + 1; } }
                 return found;
             }
-            msg any: (matches: { T -> bool }) -> bool { return (self indexWhere: matches) >= 0; }
-            msg all: (matches: { T -> bool }) -> bool {
+            msg any: (matches: block { T -> bool }) -> bool { return (self indexWhere: matches) >= 0; }
+            msg all: (matches: block { T -> bool }) -> bool {
                 for item in items { if (matches run: item) isFalse { return false; } }
                 return true;
             }
-            msg where: (matches: { T -> bool }) -> Vector {
+            msg where: (matches: block { T -> bool }) -> Vector {
                 kept: Vector;
                 for item in items { if matches run: item { kept push: item; } }
                 return kept;
             }
             # Answers how many it removed.
-            msg removeWhere: (matches: { T -> bool }) -> int64 {
+            msg removeWhere: (matches: block { T -> bool }) -> int64 {
                 kept: array of: T := [];
                 for item in items { if (matches run: item) isFalse { kept add: item; } }
                 removed := items count - kept count;
                 items := kept;
                 return removed;
             }
-            msg sort: (before: { T, T -> bool }) {
+            msg sort: (before: block { T, T -> bool }) {
                 for i in 1 to: items count - 1 {
                     value := items at: i;
                     at := i;
@@ -90,7 +90,7 @@ program genericVector, 0.1.0
 
     generic [T: type] {
         class Predicate {
-            public { matches: { T -> bool }; }
+            public { matches: block { T -> bool }; }
             msg test: (value: T) -> bool { return matches run: value; }
             msg both: (other: Predicate) -> Predicate { return Predicate matches: { [v] return (self test: v) and (other test: v); }; }
             msg either: (other: Predicate) -> Predicate { return Predicate matches: { [v] return (self test: v) or (other test: v); }; }

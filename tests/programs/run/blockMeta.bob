@@ -3,7 +3,7 @@
 # it captures and how, whether it escapes and why, and how it's compiled.
 program blockMeta, 0.1.0
 {
-    msg counter -> { -> int32 } {
+    msg counter -> block { -> int32 } {
         made := { count := count + 1; return count; } context: [count: 0];
         check that: made meta representation = "heapClosure";
         check that: made meta escapes;
@@ -16,7 +16,7 @@ program blockMeta, 0.1.0
     }
 
     msg main -> int32 {
-        area: { width: int32, height: int32 -> int32 } := { [w, h] return w * h; };
+        area: block { width: int32, height: int32 -> int32 } := { [w, h] return w * h; };
         parameters := area meta parameters;
         check that: parameters count = 2;
         check that: (parameters at: 0).label = "width";

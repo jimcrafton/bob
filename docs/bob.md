@@ -547,18 +547,18 @@ m := add run: [3, 4];                  # 7
 You run a block by sending it `run` when it takes nothing, `run: x` when it takes one argument, and `run: [x, y]` when it takes several. The list is shaped like the parameter list, and each element goes to one parameter; no list is built. (Before phase 19 this was `value`, `value:`, `value:value:`; that's an error now, and `bobc --fix` rewrites it.) C function pointers run the same way.
 
 ### How do I write a block's type?
-In braces, the parameter types, then `->` and the result:
+The word `block`, then in braces the parameter types, `->` and the result. Braces without the word are always code.
 
 | Type | Means |
 |---|---|
-| `{ int32, int32 -> bool }` | two `int32`s in, a `bool` out |
-| `{ int32 }` | an `int32` in, nothing out |
-| `{ -> int32 }` | nothing in, an `int32` out |
-| `{ }` | neither |
+| `block { int32, int32 -> bool }` | two `int32`s in, a `bool` out |
+| `block { int32 }` | an `int32` in, nothing out |
+| `block { -> int32 }` | nothing in, an `int32` out |
+| `block { }` | neither |
 
 A shape can be named, and blocks match by shape, so any block of that shape is one:
 ```
-type Transform := { int32 -> int32 };
+type Transform := block { int32 -> int32 };
 msg adder: (n: int32) -> Transform { return { [x] return x + n; }; }
 ```
 A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
@@ -570,16 +570,16 @@ A block literal passed where a type is known gets its parameter types from it, s
 ### Can a block's parameters have names?
 Yes, in its type. Label every parameter, and the labels become a way to run it:
 ```
-type Area := { width: int32, height: int32 -> int32 };
+type Area := block { width: int32, height: int32 -> int32 };
 area: Area := { [w, h] return w * h; };
 n := area width: 3 height: 4;          # 12, the same as 'area run: [3, 4]'
 ```
-The labels belong to the type, so the literal's own names (`w`, `h`) are only names inside it. They work like a tuple's labels: a labelled block can go where an unlabelled one of the same shape is expected, but not the other way round, and `area run: [width: 3, height: 4]` must give the labels in order. Brackets in a block type still mean a tuple: `{ [x: int32, y: int32] -> int32 }` takes one tuple.
+The labels belong to the type, so the literal's own names (`w`, `h`) are only names inside it. They work like a tuple's labels: a labelled block can go where an unlabelled one of the same shape is expected, but not the other way round, and `area run: [width: 3, height: 4]` must give the labels in order. Brackets in a block type still mean a tuple: `block { tuple [x: int32, y: int32] -> int32 }` takes one tuple.
 
 ### Can a block keep state of its own?
 Yes: give it a context when you make it. The entries are variables only the block sees, set once, when the block is made:
 ```
-msg counter -> { -> int32 } {
+msg counter -> block { -> int32 } {
     return { count incr; return count; } context: [count: 0];
 }
 
@@ -603,7 +603,7 @@ To see what a block captures and how it holds each variable, ask it at compile t
 Yes. A block can be returned, stored in a field or a container, and passed on:
 ```
 class Button {
-    public { onPress: { -> int32 }; }
+    public { onPress: block { -> int32 }; }
     msg press -> int32 { return onPress run; }
 }
 clicks := 0;
@@ -1003,9 +1003,9 @@ p.position := p.position + p.velocity * dt;
 The n-body benchmark written with `real64x2` compiles to the same instructions as the C++ version written with SSE intrinsics.
 
 ### How do I answer several values? What are tuples?
-A tuple is a fixed group of values. You write its type the way you write its literal: brackets, with or without names.
+A tuple is a fixed group of values. You write its type as `tuple` and brackets, with or without names. The value is just the brackets.
 ```
-msg divide: (a: int32) by: (b: int32) -> [quotient: int32, remainder: int32] {
+msg divide: (a: int32) by: (b: int32) -> tuple [quotient: int32, remainder: int32] {
     return [quotient: a / b, remainder: a % b];
 }
 
@@ -1022,7 +1022,7 @@ for [key, value] in pairs { … }
 - **Values:** a tuple is copied like a record. `=`, `printString` (`[quotient: 3, remainder: 2]`) and hashing work when every element allows them, so tuples can be set elements and dictionary keys. Elements may be objects or strings; they're retained and released as usual.
 - **Not for C:** a C signature can't take or return a tuple. Declare a record.
 
-`return a, b;` is an error pointing you to `return [a, b];` with `-> [A, B]`.
+`return a, b;` is an error pointing you to `return [a, b];` with `-> tuple [A, B]`.
 
 ### What are the built-in containers? Are they values or references?
 | Type | Literal and declaration | Notes |
@@ -1068,7 +1068,7 @@ cars: array of: Car by: [0 to: 3];                     # error: sema.missingInit
 maybe: array of: Car? by: [0 to: 3];                   # four nils, to fill in later
 pair: array of: Car by: [0 to: 1] := [first, second];  # or give every element
 ```
-The same goes for protocols, `Class` and tasks (a fixed array can't hold plain blocks at all), and for tuples: `t: [Car, int32];` needs a value, `t: [Car?, int32];` doesn't. A plain `Task`, `TaskPool` or `Semaphore` variable has no default either. bob doesn't make the objects for you, because that would hide the allocations. A class field of such a type must be given when constructing, and a private one needs an initializer.
+The same goes for protocols, `Class` and tasks (a fixed array can't hold plain blocks at all), and for tuples: `t: tuple [Car, int32];` needs a value, `t: tuple [Car?, int32];` doesn't. A plain `Task`, `TaskPool` or `Semaphore` variable has no default either. bob doesn't make the objects for you, because that would hide the allocations. A class field of such a type must be given when constructing, and a private one needs an initializer.
 
 ### How do constants work?
 ```
@@ -1457,7 +1457,7 @@ Yes: give the class a `do:` that takes a block with one parameter answering `boo
 class Playlist {
     private { songs: array of: string; }
     msg add: (song: string) { songs add: song; }
-    msg do: (action: { string -> bool }) {
+    msg do: (action: block { string -> bool }) {
         for song in songs {
             if (action run: song) isFalse {
                 return;
@@ -1508,6 +1508,8 @@ generic [K: type, V: type] {
 entry: Pair of: [string, int32] := …;
 same: Pair of: [V: int32, K: string] := entry;      # the same type
 ```
+The brackets are always that list, one item for each blank. To fill a blank with a tuple, say so: `moves: Stack of: tuple [x: int32, y: int32];`.
+
 A type can have a shorter name: `@[alias] type Names := Stack of: string;`. You need one to send to the class itself, because `of:` fills in a class only where a type is written: with `@[alias] type Entry := Pair of: [string, int32];`, you write `Entry key: "a" value: 1`.
 
 You often don't need a generic class at all:
@@ -1542,7 +1544,7 @@ So you don't get C++'s errors from deep inside a template. A few things depend o
 Things to know:
 - `x: T;` without a value is an error, since not every type has a default. Use `x: T? := nil;`.
 - A `T` can't be a hashtable key or a set element.
-- If only one message needs something, let it take a block instead: `msg sort: (before: { T, T -> bool })`. Then the class still works for every type.
+- If only one message needs something, let it take a block instead: `msg sort: (before: block { T, T -> bool })`. Then the class still works for every type.
 
 ### Can a blank be a number?
 Yes. Write its type instead of `type`:
@@ -1609,7 +1611,7 @@ An argument can fill in another blank. That's how you write `map:`:
 ```
 generic [T: type, R: type] {
     extends array of: T {
-        msg map: (change: { T -> R }) -> array of: R {
+        msg map: (change: block { T -> R }) -> array of: R {
             result: array of: R;
             for each in self { result add: (change run: each); }
             return result;
@@ -2218,7 +2220,7 @@ Compile-time code can't see the variables of the message it's written in (they d
 | Query | Answer |
 |---|---|
 | `x meta size`, `x meta alignment` | bytes, as laid out on the target |
-| `x meta typeName` | `"array of: int32"`, `"{ int32 -> bool }"` … |
+| `x meta typeName` | `"array of: int32"`, `"block { int32 -> bool }"` … |
 | `T meta count` | members of an enum, elements of a fixed array, fields of a record |
 | `Color meta members` | `array of: Color` |
 | `T meta fields` | `array of: FieldMeta` (`name`, `typeName`, `offset`, `size`) |
@@ -2476,8 +2478,8 @@ error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes
 ```
 - **What's fine:** arithmetic, records, enums, fixed arrays, pointers, slices and ports; stack objects and stack blocks; string literals; reading fields and locals; calling other messages that are clean.
 - **What isn't:** making strings, growing containers, heap objects and closures, storing references into fields, reading `@[weak]` references, calling code the compiler can't see (C imports and other modules' messages need `@[noalloc]` on their declarations).
-- **Blocks pass through.** `msg each: (f: { int32 })` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
-- **Stored callbacks** need a type that says so: `@[noalloc] type ByteHandler := { uint8 };`. A field of that type can be called from noalloc code, and only a block that doesn't allocate can be stored in it.
+- **Blocks pass through.** `msg each: (f: block { int32 })` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
+- **Stored callbacks** need a type that says so: `@[noalloc] type ByteHandler := block { uint8 };`. A field of that type can be called from noalloc code, and only a block that doesn't allocate can be stored in it.
 - Protocols and base classes can require it: an implementation or override of a `@[noalloc]` message is checked as `@[noalloc]`. Interrupt handlers and `Platform` hooks always are.
 
 There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
@@ -2547,7 +2549,8 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | message | `msg sel: (a: T) b: (U) -> R { … }`; `msg size -> int32;` is a required (protocol) message |
 | send | `r unary`, `a + b`, `r key: x other: y` |
 | block | `{ [a, b: T] statements }`, with `return e;` for its value; run with `b run`, `b run: x`, `b run: [x, y]` |
-| block type | `{ T, U -> R }`, or labelled, `{ a: T, b: U -> R }` |
+| block type | `block { T, U -> R }`, or labelled, `block { a: T, b: U -> R }` |
+| tuple type | `tuple [T, U]`, or named, `tuple [a: T, b: U]`; its value is `[x, y]` or `[a: x, b: y]` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
 | generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } record R { … } enum E { … } extends array of: T { … } }`, filled in with `C of: [string, 4]` |
 | conditional value | `x := if c { a } else { b };`, `x := case y of { lbl: { a } } else { b };` |
@@ -2725,7 +2728,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 ### G. What's not built yet
 As of 2026-12-28, after phase 27 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; mutable globals (by design, maybe never).
 - **Classes (decided or proposed, Part 8):** user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.

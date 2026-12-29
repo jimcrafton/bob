@@ -4,6 +4,7 @@
 #include "lexer/literals.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace bob::parser {
 
@@ -1235,6 +1236,11 @@ Node* Parser::parseMessage(bool unsafe)
         std::string typeText(sourceText({typeBegin, lastEnd_}));
         if (type->kind != NodeKind::tupleType && typeText.size() >= 2 && typeText.front() == '[' && typeText.back() == ']') {
             typeText = typeText.substr(1, typeText.size() - 2);
+        }
+        else {
+            const Node* written = type->kind == NodeKind::optionalType ? static_cast<const OptionalType*>(type)->inner : type;
+            const char first = typeText.empty() ? ' ' : typeText.front();
+            typeText.insert(0, written->kind == NodeKind::blockType && first == '{' ? "block " : written->kind == NodeKind::tupleType && first == '[' ? "tuple " : "");
         }
         std::string binding = "(" + (name == label ? std::string() : name + ": ") + typeText + ")";
         oldParts.push_back({{replaceBegin, lastEnd_}, named ? binding : " " + binding});
@@ -2517,6 +2523,7 @@ Node* Parser::parseType(bool allowTypeMessage, bool allowConstant)
     uint32_t begin = current().range.begin;
     ValueRestorer<bool> notArgument(typeArgument_, false);
     ValueRestorer<bool> notOfArgument(ofArgument_, false);
+    ValueRestorer<bool> notList(listArgument_, false);
     Node* term = parseTypeTerm(allowConstant);
     if (allowTypeMessage && at(TokenKind::keywordSelector)) {
         return parseTypeArguments(term, begin);
@@ -2532,11 +2539,16 @@ Node* Parser::parseTypeArguments(Node* receiver, uint32_t begin)
 {
     TypeMessage* message = make<TypeMessage>(begin);
     message->receiver = receiver;
+    // bob's own `of:` types take one type, never a list.
+    static const std::unordered_set<std::string> own{"array", "dictionary", "hashtable", "set", "slice", "pointer", "volatilePointer", "port", "Task", "Class", "block"};
+    auto name = nodeCast<TypeName>(receiver);
+    const bool isGeneric = name == nullptr || own.count(name->name) == 0;
     while (at(TokenKind::keywordSelector)) {
         const std::string_view part = advance().text;
         message->selector += part;
         ValueRestorer<bool> argument(typeArgument_, true);
         ValueRestorer<bool> ofArgument(ofArgument_, part == "of:");
+        ValueRestorer<bool> list(listArgument_, part == "of:" && isGeneric);
         message->arguments.push_back(parseTypeTerm(ofArgument_));
     }
     message->range = rangeFrom(begin);
@@ -2559,19 +2571,29 @@ Node* Parser::parseTypeTerm(bool allowBool)
     if (at(TokenKind::leftBracket)) {
         bool argument = typeArgument_;
         Node* inner = parseBracketType(ofArgument_);
+        if (inner->kind == NodeKind::tupleType && inner->range.begin == begin) {
+            static_cast<TupleType*>(inner)->isList = listArgument_;
+            if (!listArgument_ && !oldParameter_) {
+                diagnostics_.error(inner->range, "parse.tupleTypeWord", "a tuple type starts with 'tuple': 'tuple [int32, string]'", {FixIt{{begin, begin}, "tuple "}});
+            }
+        }
         checkTypeBrackets(inner, begin, argument);
         return parseOptionalSuffix(inner, begin);
     }
     if (at(TokenKind::leftBrace)) {
-        return parseOptionalSuffix(parseBlockType(), begin);
+        return parseOptionalSuffix(parseBlockType(true), begin);
     }
-    // `@[noalloc] { uint8 }`: attributes of a block type.
+    // `@[noalloc] block { uint8 }`: attributes of a block type.
     if (at(TokenKind::attributeOpen)) {
         std::vector<Attribute*> attributes = parseAttributes();
-        if (!at(TokenKind::leftBrace)) {
-            failExpected("a block type after the attributes, as in '@[noalloc] { uint8 }'");
+        const bool hasWord = atWord("block") && at(TokenKind::leftBrace, 1);
+        if (!hasWord && !at(TokenKind::leftBrace)) {
+            failExpected("a block type after the attributes, as in '@[noalloc] block { uint8 }'");
         }
-        Node* block = parseBlockType();
+        if (hasWord) {
+            advance();
+        }
+        Node* block = parseBlockType(!hasWord);
         block->attributes = std::move(attributes);
         block->range = rangeFrom(begin);
         return parseOptionalSuffix(block, begin);
@@ -2583,6 +2605,24 @@ Node* Parser::parseTypeTerm(bool allowBool)
     }
     if (at(TokenKind::identifier)) {
         std::string name = parseQualifiedName(nullptr);
+        // In `extends block {` the brace opens the body, and so it does in `msg f -> block { return …`, a bare `block`.
+        if (name == "block" && at(TokenKind::leftBrace) && !at(TokenKind::kwReturn, 1) && (!headerType_ || typeArgument_)) {
+            Node* block = parseBlockType();
+            block->range = rangeFrom(begin);
+            return parseOptionalSuffix(block, begin);
+        }
+        if (name == "tuple" && at(TokenKind::leftBracket)) {
+            Node* tuple = parseBracketType();
+            if (tuple->kind != NodeKind::tupleType || tuple->range.end != lastEnd_) {
+                if (tuple->kind != NodeKind::error) {
+                    diagnostics_.error(rangeFrom(begin), "parse.tupleTypeParts",
+                                       "a tuple of one part needs a name for it, as in 'tuple [count: int32]'; without one, write just the type");
+                }
+                return parseOptionalSuffix(tuple, begin);
+            }
+            tuple->range = rangeFrom(begin);
+            return parseOptionalSuffix(tuple, begin);
+        }
         if (name == "cFunction" && at(TokenKind::leftBrace)) {
             auto block = static_cast<BlockType*>(parseBlockType());
             block->cFunction = true;
@@ -2684,10 +2724,10 @@ void Parser::checkTypeBrackets(const Node* inner, uint32_t open, bool argument)
                        {FixIt{{open, openEnd}, ""}, FixIt{{closeBegin, lastEnd_}, ""}});
 }
 
-// `{ [R] }` and `{ T [R] }` are the old spellings of `{ -> R }` and `{ T -> R }`.
+// After `block` or `cFunction`. `{ [R] }` and `{ T [R] }` are the old spellings of `{ -> R }` and `{ T -> R }`.
 // A lone bracketed entry without `?` is read as the old result: as a parameter
 // its brackets would be redundant.
-Node* Parser::parseBlockType()
+Node* Parser::parseBlockType(bool needsWord)
 {
     const Nesting nesting(*this);
     if (nesting.tooDeep()) {
@@ -2697,7 +2737,7 @@ Node* Parser::parseBlockType()
     }
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     BlockType* block = make<BlockType>(open.range.begin);
-    constexpr const char* example = "{ int32 -> bool }";
+    constexpr const char* example = "block { int32 -> bool }";
     bool oldResultFirst = at(TokenKind::leftBracket);
     if (oldResultFirst) {
         size_t depth = 0;
@@ -2717,7 +2757,7 @@ Node* Parser::parseBlockType()
         }
     }
     if (oldResultFirst) {
-        block->result = parseOldResultType("{ -> int32 }");
+        block->result = parseOldResultType("block { -> int32 }");
     }
     else {
         if (!at(TokenKind::rightBrace) && !at(TokenKind::arrow)) {
@@ -2735,7 +2775,7 @@ Node* Parser::parseBlockType()
             } while (accept(TokenKind::comma));
             if (unlabelled && !block->labels.empty()) {
                 diagnostics_.error(block->labelRanges.front(), "parse.blockTypeLabels",
-                                   "label every parameter of a block type or none, as in '{ width: int32, height: int32 -> int32 }'");
+                                   "label every parameter of a block type or none, as in 'block { width: int32, height: int32 -> int32 }'");
                 block->labels.clear();
                 block->labelRanges.clear();
             }
@@ -2747,8 +2787,12 @@ Node* Parser::parseBlockType()
             block->result = parseOldResultType(example);
         }
     }
-    expect(TokenKind::rightBrace, "'}' to end the block type, as in '{ int32 -> bool }'");
+    expect(TokenKind::rightBrace, "'}' to end the block type, as in 'block { int32 -> bool }'");
     block->range = rangeFrom(open.range.begin);
+    if (needsWord && !oldParameter_) {
+        diagnostics_.error(block->range, "parse.blockTypeWord", "a block type starts with 'block': 'block { int32 -> bool }'",
+                           {FixIt{{open.range.begin, open.range.begin}, "block "}});
+    }
     return block;
 }
 
@@ -2771,7 +2815,7 @@ Node* Parser::parseOldResultType(const char* example)
         }
     }
     diagnostics_.error(range, "parse.oldResultType",
-                       "a result type is written after '->': '-> " + std::string(inner) + "' (as in '" + example + "')");
+                       "a result type is written after '->': '-> " + std::string(result->kind == NodeKind::tupleType ? "tuple " : "") + std::string(inner) + "' (as in '" + example + "')");
     return result;
 }
 

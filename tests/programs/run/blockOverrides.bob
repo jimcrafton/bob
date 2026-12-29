@@ -3,25 +3,25 @@
 program blockOverrides, 1.0.0
 {
     @[protocol] class Visited {
-        msg visit: (f: { Node -> int32 }) -> int32;
-        msg named: (f: { string -> string }?) -> string;
-        msg action -> { int32 -> int32 };
+        msg visit: (f: block { Node -> int32 }) -> int32;
+        msg named: (f: block { string -> string }?) -> string;
+        msg action -> block { int32 -> int32 };
     }
     class Node {
         public { size: int32; }
-        msg visit: (f: { Node -> int32 }) -> int32 { return f run: self; }
-        msg twice: (f: { int32 -> int32 }) -> int32 { return (f run: size) * 2; }
+        msg visit: (f: block { Node -> int32 }) -> int32 { return f run: self; }
+        msg twice: (f: block { int32 -> int32 }) -> int32 { return (f run: size) * 2; }
     }
     class Tree inherits Node implements Visited {
-        public { kids: array of: Node; action: { int32 -> int32 }; }
-        private { last: { Node -> int32 }?; }
-        @[override] msg visit: (f: { Node -> int32 }) -> int32 {
+        public { kids: array of: Node; action: block { int32 -> int32 }; }
+        private { last: block { Node -> int32 }?; }
+        @[override] msg visit: (f: block { Node -> int32 }) -> int32 {
             last := f;
             total := super visit: f;
             for kid in kids { total := total + (kid visit: f); }
             return total;
         }
-        msg named: (f: { string -> string }?) -> string { if f <> nil { return f run: "tree"; } return "none"; }
+        msg named: (f: block { string -> string }?) -> string { if f <> nil { return f run: "tree"; } return "none"; }
         msg again -> int32 { f := last; if f <> nil { return self visit: f; } return 0; }
     }
     msg total: (n: Node) -> int32 { bonus := 10; return n visit: { [each] return each size + bonus; }; }

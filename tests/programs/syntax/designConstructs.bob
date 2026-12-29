@@ -39,11 +39,11 @@ import core.collections, 2.0.0;
             return value;
         }
 
-        msg pos -> [int32, int32] {
+        msg pos -> tuple [int32, int32] {
             return x, y;
         }
 
-        msg stats -> [count: int32, label: string] {
+        msg stats -> tuple [count: int32, label: string] {
             return 1, "one";
         }
 

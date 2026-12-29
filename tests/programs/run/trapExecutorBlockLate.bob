@@ -8,7 +8,7 @@ program trapExecutorBlockLate
 
     msg main -> int32
     {
-        later: { -> string }?;
+        later: block { -> string }?;
         ui run: {
             later := { return self title; };
             if later <> nil and (later run) <> "bob" {

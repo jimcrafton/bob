@@ -2,14 +2,14 @@
 program closures, 0.1.0
 {
     # A name for a block shape: any block that takes and returns an int32.
-    type Transform := { int32 -> int32 };
+    type Transform := block { int32 -> int32 };
 
     # A callback stored in an object: the block outlives the frame that made it.
     class Button {
         public {
             label: string := "ok";
-            onPress: { int32 -> int32 };
-            onHover: { -> int32 }?;
+            onPress: block { int32 -> int32 };
+            onHover: block { -> int32 }?;
         }
         msg press: (n: int32) -> int32 { return onPress run: n; }
         msg hover -> int32 {
@@ -19,7 +19,7 @@ program closures, 0.1.0
 
     class Handler {
         public {
-            run: { -> int32 };
+            run: block { -> int32 };
             next: Handler?;
         }
     }
@@ -27,13 +27,13 @@ program closures, 0.1.0
     class Account {
         public { balance: int64; }
         # The closure captures self, so the account lives as long as the closure.
-        msg depositor -> { int64 } {
+        msg depositor -> block { int64 } {
             return { [amount: int64] balance := balance + amount; };
         }
     }
 
     # `count` is captured and changed by the returned block: it lives in a box.
-    msg makeCounter -> { -> int32 } {
+    msg makeCounter -> block { -> int32 } {
         count := 0;
         return { count := count + 1; return count; };
     }
@@ -47,7 +47,7 @@ program closures, 0.1.0
         return { [x: int32] return f run: (f run: x); };
     }
 
-    msg curried: (a: int32) -> { int32 -> Transform } {
+    msg curried: (a: int32) -> block { int32 -> Transform } {
         return { [b: int32] return ({ [c: int32] return a + b + c; }); };
     }
 

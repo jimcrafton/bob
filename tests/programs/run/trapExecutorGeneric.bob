@@ -8,7 +8,7 @@ program trapExecutorGeneric
     generic [T: type] {
         @[runsOn: ui] class Box {
             public { value: T; }
-            msg sizer -> { -> int64 } { label := Label title: "abc"; return { return label size; }; }
+            msg sizer -> block { -> int64 } { label := Label title: "abc"; return { return label size; }; }
         }
     }
     @[alias] type Boxed := Box of: int64;

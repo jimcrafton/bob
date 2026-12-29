@@ -105,7 +105,7 @@ A send whose message declares no result answers the instance the message operate
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
 - **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
   ```
-  msg do: (f: { int32 -> bool }) {
+  msg do: (f: block { int32 -> bool }) {
       for v in items {
           if (f run: v) isFalse {
               return;
@@ -113,7 +113,7 @@ A send whose message declares no result answers the instance the message operate
       }
   }
   ```
-  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). A `do:` taking plain `block` doesn't work: plain-block inference gives `f run: v` no result, so the block is inferred as `{ T }` and the loop is `sema.notIterable` even with a written type; declare the parameter `{ T -> bool }`. (`checkForDoBody` also reports `sema.cannotInferBlock`, "write it: 'for x: T in …'", if the `do:` parameter has no type at all, which nothing reaches today.) Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
+  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). A `do:` taking plain `block` doesn't work: plain-block inference gives `f run: v` no result, so the block is inferred as `block { T }` and the loop is `sema.notIterable` even with a written type; declare the parameter `block { T -> bool }`. (`checkForDoBody` also reports `sema.cannotInferBlock`, "write it: 'for x: T in …'", if the `do:` parameter has no type at all, which nothing reaches today.) Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
   - **One name.** A destructuring pattern (`for [a, b] in obj`) is `sema.notIterable`; destructure inside the body.
   - **The body keeps loop meaning,** even though it runs inside the block:
     - reaching the end, or `continue`, makes the block answer `true`;
@@ -128,17 +128,17 @@ A send whose message declares no result answers the instance the message operate
 ## Blocks (phase 3, escaping in phase 8)
 - **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). It answers a value only through `return`, so `{ [i: int32] return i * i; }` answers `i * i` ("Every block is a function", below).
 - **Running one (D18, P19-08a): `run` and `run:`.** `b run` runs a block with no parameters, `b run: x` one with one parameter, and `b run: [x, y]` one with several. The list is written where the call is and shaped like the parameter list: its elements are passed one per parameter, and no list or tuple is built (`SendInfo::arguments` holds the element nodes). A one-parameter block gets its argument whole, even a list or tuple (`first run: [x: 1, y: 2]` passes one tuple). A labelled list (`[width: 3, height: 4]`) is accepted for several parameters; on a labelled block its labels are checked (below). Errors, all `sema.blockArity`: `run:` on a block with no parameters ("send it 'run'"), and for several parameters an argument that isn't a list or a list of the wrong length ("needs a list of 2, such as 'run: [a, b]'"). A tuple *value* (a variable) doesn't spread: write the list, or destructure first. A plain `block` parameter takes its arity from the first `run:` it meets: a list of two or more means that many parameters, anything else one.
-- **Labelled block types (D18, P19-08b).** `{ width: int32, height: int32 -> int32 }` labels the parameters (all or none, grammar.md). The labels are part of the type (`Type::labels`; `typeName` and interfaces print them) and follow D1's tuple rules:
-  - A labelled block converts to the unlabelled shape (`plain: { int32, int32 -> int32 } := area`), never back: an unlabelled block, or one with other labels, where a labelled one is expected is `sema.typeMismatch`.
+- **Labelled block types (D18, P19-08b).** `block { width: int32, height: int32 -> int32 }` labels the parameters (all or none, grammar.md). The labels are part of the type (`Type::labels`; `typeName` and interfaces print them) and follow D1's tuple rules:
+  - A labelled block converts to the unlabelled shape (`plain: block { int32, int32 -> int32 } := area`), never back: an unlabelled block, or one with other labels, where a labelled one is expected is `sema.typeMismatch`.
   - A block literal takes its labels from the expected type; its own parameter names are just local names (`area: Area := { [w, h] return w * h; }`).
-  - **The shorthand send.** Where the receiver's static type is labelled, the labels as a selector run it: `area width: 3 height: 4` is `area run: [width: 3, height: 4]`, one argument per part, in order (`{ side: int32 -> int32 }` gives `square side: 9`). Any other order or selector is the ordinary `sema.unknownMessage`. A block with no parameters has no shorthand.
+  - **The shorthand send.** Where the receiver's static type is labelled, the labels as a selector run it: `area width: 3 height: 4` is `area run: [width: 3, height: 4]`, one argument per part, in order (`block { side: int32 -> int32 }` gives `square side: 9`). Any other order or selector is the ordinary `sema.unknownMessage`. A block with no parameters has no shorthand.
   - `run:` with a labelled list on a labelled block must use its labels, in order (`sema.typeMismatch`, "the list's labels must be those, in order"); an unlabelled list is positional, and any list suits an unlabelled block.
   - `sema.blockLabel`: a label `run` (every block runs with `run`/`run:`), a repeated label, or labels on a `cFunction` type (C functions have no labels).
-  - Containers of blocks are keyed by shape and labels together, so `array of: { width: int32 -> int32 }` keeps its labels.
+  - Containers of blocks are keyed by shape and labels together, so `array of: block { width: int32 -> int32 }` keeps its labels.
   - Python: `Type.parameters` gives a block's or C function's parameters as `(label, type)`, with `''` when unlabelled.
 - **Explicit context entries (D18, P19-08c).** `{ … } context: [count: 0]` gives the block variables of its own, for state kept between runs or a snapshot of a value when the block is made (C++ `[count = 0]() mutable`):
   ```
-  msg counter -> { -> int32 } {
+  msg counter -> block { -> int32 } {
       return { count := count + 1; return count; } context: [count: 0];
   }
   ```
@@ -147,8 +147,8 @@ A send whose message declares no result answers the instance the message operate
   - `SemanticModel::blockContexts` (by the send's id) gives each send's entry names, hidden locals and initializers; the send's kind is `blockContext`, its type the block's. Code generation stores the entries, then makes the block.
   - A started block (`start:`) copies what it captures and can't assign it (`sema.startedBlockAssigns`), so a context entry there is a snapshot only.
 - **`value`, `value:`, `value:value:` (before D18)** on a block or a C function pointer is `sema.blockValue` with a fix-it: `value` → `run`, `value: x` → `run: x`, `value: x value: y` → `run: [x, y]` (with the source text, as `bobc --fix` has it, the spaces around each `value:` go too). The send is still checked as a run, so nothing else is reported. `value` on anything else (enums, `char`, handles, distinct types, a task's `t value`) is unchanged.
-- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: (n: int32) -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
-- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: (n: int32) -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
+- **Types** are written as `block` and braces when needed, with the result after `->`: `block { int32, int32 -> bool }`, `block { int32 }` (no result), `block { -> int32 }` (no parameters), `block { }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: (n: int32) -> block { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
+- **Named block types.** `type Transform := block { int32 -> int32 };` names a shape, so `msg adder: (n: int32) -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := block { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
 - **Inference.**
   - A message parameter typed plain `block` gets its type from how the body uses it. `f run: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
   - If the body doesn't pin it down (never invoked, or only in a cycle of messages), you get `sema.cannotInferBlock`, asking for the annotation.
@@ -156,18 +156,18 @@ A send whose message declares no result answers the instance the message operate
   - A local declared `b: block := …` takes its type from the initializer.
   - A bare `block` can't be a message's return type, a field type or `block?`, since nothing there can infer it (`sema.cannotInferBlock`, `sema.invalidOptional`).
 - **Capture by reference.** A block reads and writes the variables it uses from enclosing code directly, whether or not it escapes.
-- **Escaping (phase 8).** A block can be returned, stored in a class field (`onPress: { int32 -> int32 };`, or optional `{ … }?`), stored in a local, and passed on. There's no `@[escaping]` annotation: escape is inferred by the same whole-program analysis that places objects on the stack (below).
+- **Escaping (phase 8).** A block can be returned, stored in a class field (`onPress: block { int32 -> int32 };`, or optional `block { … }?`), stored in a local, and passed on. There's no `@[escaping]` annotation: escape is inferred by the same whole-program analysis that places objects on the stack (below).
   - A block whose value never outlives the frame that creates it keeps a **stack environment**: a record of pointers to the captured variables, with no allocation (`SemanticModel::stackBlocks`).
   - Any other block is a **heap closure**: a reference-counted object holding its captures. It escapes when it's returned (also from another block), stored in a field, passed to a message that keeps that parameter, passed to a block, captured by a heap closure, or assigned to a variable declared in another function or outside the loop that creates it. `SemanticModel::blockEscapes` records why.
   - A heap closure **copies** read-only captures (parameters, `self`, loop variables, `ifNotNil:` bindings) and retains them. A mutable variable it captures is **boxed**: it lives in a small heap object shared by the frame and every closure that captures it, so all of them see the same variable (`SemanticModel::boxedLocals`). A variable declared inside a loop gets a new box on each pass, so closures made in different passes don't share it.
   - Whatever a heap closure captures escapes with it: a captured object goes on the heap, a captured `self` or parameter counts as kept in the message's escape summary.
   - Blocks hold a reference, so a record can't have a block field (`sema.referenceInRecord`).
-  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: { int32 -> int32 }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] return x + 1; }`), and so does each element of a literal assigned to one.
+  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: block { int32 -> int32 }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] return x + 1; }`), and so does each element of a literal assigned to one.
     - A bare container can infer a block element type from the first block stored, as long as that block writes its parameter types (`later add: { [x: int32] return x; }`). Otherwise it's `sema.cannotInferBlock`.
     - A stored block escapes, so it's a heap closure. Its captures stay by reference.
     - The shape must be written out; bare `block` is `sema.invalidElementType`.
     - Blocks can't be keys or set elements (`sema.invalidKeyType`), can't use `includes:` (blocks have no `=`), and can't be fixed-array elements (`sema.invalidElementType`: a fixed array starts defaulted and a block has no default).
-    - Blocks match by shape, so every block of the same shape stands for one element type (`TypeTable::blockShape`): `array of: { int32 -> int32 }` is one type wherever it's written, across modules too.
+    - Blocks match by shape, so every block of the same shape stands for one element type (`TypeTable::blockShape`): `array of: block { int32 -> int32 }` is one type wherever it's written, across modules too.
   - A class field of block type with no initializer is **required**: the constructor message must pass it (`Button onPress: { … }`). A private one needs an initializer.
 - **Values and ARC.** A block value is `{function, environment}`, and block values are reference counted like strings: copying retains the environment, dropping it releases it. A stack environment carries the immortal flag, so those calls return at once, and a block that captures nothing has a null environment.
 - **Inlined messages.** These compile to plain branches and loops, with no closure:
@@ -348,7 +348,7 @@ There's no `new` (design §4.3a).
   2. Store the fields that were passed.
   3. Run the initializers of the other fields, superclass fields first. A field with no initializer gets its type's default: 0, the first enum member, the low bound of a subrange, nil, an empty string or container, or, for a non-optional class field, a **default-constructed** object of that class.
   4. Send each class's `init`, superclass first.
-- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`). A fixed array or tuple field that holds something without a default is required too (`array of: Car by: [0 to: 3]`, `[Car, int32]`; see "First value"), and so is a `Task`, `TaskPool` or `Semaphore` field.
+- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`). A fixed array or tuple field that holds something without a default is required too (`array of: Car by: [0 to: 3]`, `tuple [Car, int32]`; see "First value"), and so is a `Task`, `TaskPool` or `Semaphore` field.
   - A constructor message must pass every required field (`sema.missingConstructorArgument`).
   - `x: C;` is `sema.uninitializedReference` when C has required fields, and the error shows the constructor to write.
   - A *private* required field is an error at its declaration, because nothing outside the class could set it.
@@ -588,7 +588,7 @@ There's no `new` (design §4.3a).
 - **As errors (D9, P20-01a):** a payload enum is an error type, see "Error handling".
 
 ## Tuples (phase 17, design §3.6 D1)
-`[count: int32, name: string]` and `[int32, string]`: a fixed group of values, written like the literal that makes it. A tuple is an anonymous record (`RecordInfo::isTuple`, `labelled`, kind `record`) interned by `TypeTable::tupleOf` from its (label, canonical type) elements, so the same elements anywhere are the same type. It is never in `model.records`, its fields are named by the labels (`"0"`, `"1"`, … when unnamed, which `.0` can't reach) and its `typeName` is its spelling. Container and optional names don't bracket it again (`array of: [int32, string]`, `[int32, string]?`).
+`tuple [count: int32, name: string]` and `tuple [int32, string]`: a fixed group of values. The type starts with `tuple`; the literal that makes one doesn't. A tuple is an anonymous record (`RecordInfo::isTuple`, `labelled`, kind `record`) interned by `TypeTable::tupleOf` from its (label, canonical type) elements, so the same elements anywhere are the same type. It is never in `model.records`, its fields are named by the labels (`"0"`, `"1"`, … when unnamed, which `.0` can't reach) and its `typeName` is its spelling. Container and optional names don't bracket it again (`array of: tuple [int32, string]`, `tuple [int32, string]?`).
 - **Types:** every element is named or none is (`sema.invalidTuple`, as is a repeated label). An element is any value a local can hold, references included; `void`, a bare block, a bare container and `Reflector` are rejected as for record fields.
 - **Literals:** a literal with a label (`[count: 3, name: "x"]`) is a tuple: the parser makes a `TupleLiteral`, and an unlabeled element in it is `parse.unnamedTupleElement`. Without labels, `[a, b]` is a tuple only where a tuple is expected (a declared type, an argument, a result, the other side of `=`, a container's element, an optional of a tuple); elsewhere it's an array literal, and mixed elements there are `sema.mixedElementTypes`, with a hint to declare the tuple type or name its elements. Against an expected tuple a literal needs the same element count (`sema.wrongElementCount`), labels in the declared order (`sema.typeMismatch` naming the order), and each element converts as an argument would. An unlabeled literal takes the expected labels. With nothing expected, each element's type is inferred (`nil` is `sema.cannotInfer`). The send kind is `tupleLiteral`.
 - **Access:** `t.count` reads and `t.count := 4` writes a named element, through `fieldAccess` as for records. On a message result, parenthesise: `(self pair).name`. An unknown name is `sema.unknownField`. An unnamed tuple has no element names, and its message says to take it apart.
@@ -601,14 +601,14 @@ There's no `new` (design §4.3a).
   - a read-only local is `sema.assignToReadOnly`.
 
   A bracketed value on the right is checked as a tuple literal, so `[a, b] := [b, a]` swaps: the whole right side is built before any name is assigned. In a contract a pattern is `sema.contractChanges`. `for [k, v] in pairs` binds read-only names for each element of a collection of tuples. The parser takes `[` as a pattern only when it holds nothing but names, labels and commas and is followed by `:=`. Any other bracketed target is `parse.invalidPattern`. A block body may start with a pattern (`{ [a, b] := t; }`), and that isn't a parameter list.
-- **Conversion:** a named tuple converts to the unnamed one with the same element types (`canWiden`), never back: `t: [count: int32, name: string] := u` with an unnamed `u` is `sema.typeMismatch`. Only a literal takes labels from its context.
-- **Several results:** a message answers several values as one tuple result: `-> [int32, int32]` with `return [a, b];`. `return a, b;` is `sema.severalResults`, which says so.
+- **Conversion:** a named tuple converts to the unnamed one with the same element types (`canWiden`), never back: `t: tuple [count: int32, name: string] := u` with an unnamed `u` is `sema.typeMismatch`. Only a literal takes labels from its context.
+- **Several results:** a message answers several values as one tuple result: `-> tuple [int32, int32]` with `return [a, b];`. `return a, b;` is `sema.severalResults`, which says so.
 - **Equality and printing:** `=` and `<>` compare element by element (both sides convert to their common type, so a literal on the right takes the left's labels) when every element is comparable (`payloadComparable`; otherwise `sema.notComparable` names the element). The other comparisons are `sema.unknownMessage` (no ordering). `printString` and interpolation give `[count: 3, name: "x"]`, `[3, "x"]`, with strings and chars quoted and enums qualified (`Color blue`). Every element must be printable (`sema.notPrintable` names the one that isn't). Codegen generates `bob.equals.N`, `bob.hash.N` and `bob.print.N` per tuple type, as for payload enums. A comparable tuple is a hashtable key, a set element and an `includes:` argument (element descriptor kind 2).
 - **Layout and ownership:** an LLVM literal struct of its elements, laid out as a record, so named and unnamed tuples with the same elements share one LLVM type. A tuple needs cleanup when an element does: retains and releases visit each such element through `elementCallback`. A literal takes its own reference to each element. Destructuring and `for` patterns retain what they bind. An object built only to go into a tuple escapes (escape analysis treats a tuple element as stored, and a destructured value as escaping), so it's heap allocated.
 - **Effects:** building a tuple of plain values allocates nothing, so `@[noalloc]` code may build and take apart such tuples. Returning or storing a tuple that holds a reference counts as handing over a reference. Re-assigning a local that holds a reference through a pattern counts like an assignment.
 - **Elsewhere:** a tuple is shareable between tasks when every element is (`sema.notShareable` names the element). It is never a C type: a C signature with a tuple is `sema.notCType`, with a hint to declare a record. It isn't an error type, and it can't be extended (an extension names a declared type). Reflection's `perform:` passes and returns tuples like records, and its signature key spells them.
 - **Compile-time constants:** a tuple is embeddable when every element is (`sema.notEmbeddable` names the element). An `@[constant]` tuple, or an array of them, is embedded like a record and iterated as usual (`for [n, word] in PAIRS`). Interfaces write the value as a literal: `[x: 1, y: 2]`.
-- **Interfaces:** `.bobi` files spell tuple types in place, with module-qualified element types (`-> [shapes.Tag, int32]?`). An exported signature's tuple is in the interface when all its elements are (`sema.privateInInterface` otherwise). Importers intern the same types, so tuples cross static modules and bob DLLs unchanged.
+- **Interfaces:** `.bobi` files spell tuple types in place, with module-qualified element types (`-> tuple [shapes.Tag, int32]?`). An exported signature's tuple is in the interface when all its elements are (`sema.privateInInterface` otherwise). Importers intern the same types, so tuples cross static modules and bob DLLs unchanged.
 - **Not yet:** `=` on records (only tuples and payload enums compare structurally).
 
 ## Optionals (phase 5)
@@ -751,7 +751,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - **First value.** A fixed array's elements and a tuple's parts start as their own defaults: `""`, an empty container, `0`, a record's zeros, `nil` for an optional. Nothing makes an object, a block, a `Class`, a task or a payload enum without a default (`hasZeroValue`), so a type that holds one directly, at any depth of fixed arrays and tuples, has no default (`Analyzer::needsFirstValue`). Neither has a plain `Task`, `TaskPool` or `Semaphore`:
   - a local or a `@[threadLocal]` variable needs a value (`sema.missingInitializer`), in compile-time code too;
   - a public or readable class field has to be given when constructing, and a private one needs an initializer (`sema.missingInitializer`).
-  - The message names the optional form, `array of: Car? by: [0 to: 3]`, `[Car?, int32]` or `Semaphore?`, which starts as `nil`. No objects are made for the elements, as `c: Car;` does for one: that would hide the allocations, and a protocol or an abstract class has none to make. Until P11-22 all of these were null pointers.
+  - The message names the optional form, `array of: Car? by: [0 to: 3]`, `tuple [Car?, int32]` or `Semaphore?`, which starts as `nil`. No objects are made for the elements, as `c: Car;` does for one: that would hide the allocations, and a protocol or an abstract class has none to make. Until P11-22 all of these were null pointers.
 
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
@@ -825,16 +825,16 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 | Query | Result |
 |---|---|
 | `x meta size`, `x meta alignment` | `int64` bytes, as laid out on the target (a class gives its object size, header included) |
-| `x meta typeName` | `string`, e.g. `"Point"`, `"array of: int32"`, `"{ int32 -> bool }"` |
+| `x meta typeName` | `string`, e.g. `"Point"`, `"array of: int32"`, `"block { int32 -> bool }"` |
 | `x meta name` | the variable's, field's or type's name |
 | `x meta type` | the same information, for the type (so `self meta type fields` works) |
 | `T meta count` | members of an enum, elements of a fixed array, values of a subrange, fields of a record |
 | `Color meta members` | `array of: Color` |
 | `c meta elementType` | `meta` of a container's or optional's element type |
 | `T meta fields` | `array of: FieldMeta` (`name`, `typeName`, `offset`, `size`), the same class as `c fields` (Reflection). Outside compile-time code it's an array built where it's used, from constants, with no reflection level needed. Outside the class, only public fields |
-| `b meta parameters` | a block's or C function's parameters, `array of: [label: string, typeName: string]` (label `""` when unlabelled) |
+| `b meta parameters` | a block's or C function's parameters, `array of: tuple [label: string, typeName: string]` (label `""` when unlabelled) |
 | `b meta resultType` | `meta` of its result type (`void` for none) |
-| `b meta context` | what the block captures, `array of: [name: string, held: string]`: held is `"reference"` (a stack block works on it in place), `"box"` (a heap closure shares it with the frame) or `"copy"` (a heap closure that only reads it, or a started block); a `context:` entry appears under its own name, and only if the block uses it |
+| `b meta context` | what the block captures, `array of: tuple [name: string, held: string]`: held is `"reference"` (a stack block works on it in place), `"box"` (a heap closure shares it with the frame) or `"copy"` (a heap closure that only reads it, or a started block); a `context:` entry appears under its own name, and only if the block uses it |
 | `b meta escapes`, `b meta escapeReason` | `bool`, and why (`""` when it doesn't): escape analysis's answer |
 | `b meta representation` | `"inlined"`, `"function"` (captures nothing: no environment), `"stackFunction"`, `"heapClosure"` or `"cFunction"` |
 
@@ -1369,7 +1369,7 @@ msg load: (path: string) -> int64 {
   - `readWrite`: an existing file.
 
 **Failures are ordinary failures, never traps.** A `File` operation that can fail is a failing send with an `IoError` (an enum, so nothing allocates), handled like any other (see Error handling below):
-- `ifFailed { [e] … }` after the send (`File readText: p ifFailed { … }`, `f size ifFailed { … }`). The parameter is optional and may be written `[e: IoError]`.
+- `ifFailed { [e] … }` after the send (`File readText: p ifFailed { … }`, `f size ifFailed { … }`). The parameter is optional and may be written `tuple [e: IoError]`.
 - Or the message's `error { [e] … }` section, which can pass the failure on with `fail e`.
 - Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed { }` is `sema.cannotFail`.
 - There are no plain forms answering an optional or a `bool`: one send means one thing wherever it's written. (`Console readLine`'s nil is the end of input, not a failure.)
@@ -1833,7 +1833,7 @@ ui run: {                                                # this thread is `ui` f
 
 ## Generics (docs/bob-proposal-generics.md)
 A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis and reference counting know nothing of generics, and code generation only that another module may make the same class (In modules, below).
-- **Filling in.** One parameter takes what follows `of:` whole, a tuple too. Several take a list in order, or by name (all or none). Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
+- **Filling in.** One type, or a list in brackets with one item for each blank, in order or by name (all or none). A tuple says so: `Delegate of: tuple [sender: View, at: Point]`. Without the word, a generic with one blank answers "'Delegate' has one blank; to fill it with a tuple, write 'tuple [sender: View, at: Point]'", with a fix-it. The analyzer reports that one, so if the file has syntax errors too, `bobc --fix` needs a second run. Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
 - **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.
 - **When.** All uses in the unit, and in the copies they make, are filled in once declarations are collected, before unit-level messages are declared and classes resolved, so a copy goes through every phase as other classes do (`Analyzer::fillInGenerics`).
 - **Node ids** (results are stored by them): the unit's start at 1, imported interfaces' at 2^24 one after another, the analyzer's own nodes at 2^30, copies at 2^31 (`SemanticModel::copiedNodes`).
@@ -1876,9 +1876,9 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - **Errors** at an importer's use end with the place in the module's source instead of a note. Uses are checked against `requires` as the module's own are.
   - **DLLs.** A bob DLL can export a block, but its interface can't have a filled-in class (`sema.privateInInterface`): each side of the DLL would have its own.
 - **Extensions** (step 8, analyzerGenericExtensions.cpp): `extends array of: T { msg largest -> T? { … } }` in a block adds messages to every array whose elements fit `requires`.
-  - **What can be extended:** `array of: T`, `dictionary of: T`, `hashtable keys: string values: T` and generic classes, records and enums, `Vector of: T` (or `Vector` in its own block), with blanks anywhere inside: `array of: T?`, `array of: [name: string, value: T]`. Not `T` itself, nor a type without a blank (`sema.cannotExtend`). A blank can't be a key or a set's element (above).
+  - **What can be extended:** `array of: T`, `dictionary of: T`, `hashtable keys: string values: T` and generic classes, records and enums, `Vector of: T` (or `Vector` in its own block), with blanks anywhere inside: `array of: T?`, `array of: tuple [name: string, value: T]`. Not `T` itself, nor a type without a blank (`sema.cannotExtend`). A blank can't be a key or a set's element (above).
   - **The receiver fills in the blanks.** An object of a subclass gets its superclass's messages.
-  - **Arguments fill in the others** (step 9, `inferBlanks`): in `generic [T: type, R: type] { extends array of: T { msg map: (change: { T -> R }) -> array of: R { … } } }`, `jobs map: { [j] return j title; }` gets `T` from `jobs` and `R` from what the block returns. Arguments are matched with the parameters' types as the receiver is with the `extends` type. Only as many as it takes are looked at, those that say most first: values, then blocks whose parameters' types are known by then, then bare literals, which adapt to the rest (`a both: 1 and2: big` with an `int64` `big` is `int64`). How the result is used afterwards isn't looked at.
+  - **Arguments fill in the others** (step 9, `inferBlanks`): in `generic [T: type, R: type] { extends array of: T { msg map: (change: block { T -> R }) -> array of: R { … } } }`, `jobs map: { [j] return j title; }` gets `T` from `jobs` and `R` from what the block returns. Arguments are matched with the parameters' types as the receiver is with the `extends` type. Only as many as it takes are looked at, those that say most first: values, then blocks whose parameters' types are known by then, then bare literals, which adapt to the rest (`a both: 1 and2: big` with an `int64` `big` is `int64`). How the result is used afterwards isn't looked at.
     - A block written there may leave out its parameters' types if other blanks give them, and has to answer through `return` as any block does (`sema.missingBlockValue`).
     - An argument that doesn't say (`nil`, `[]`, another type) is `sema.genericArguments` at the argument. Afterwards the arguments are checked against the filled-in message as usual, so two that disagree are `sema.typeMismatch`.
     - Each set of types is a copy of its own, so one type can have `map:` several times (`GenericCopy::isFromArguments`; `extensionOf` leaves those out, and only the send that filled in the blanks finds them). Their symbols end with the copy's number.
@@ -2076,7 +2076,7 @@ msg pop -> int32 {
   
   Locals are fine, their fields and elements too: `ys := xs; ys add: 3;` changes a copy. A message that changes its object inside (`log append: x`) isn't checked yet.
 - **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
-- `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
+- `[result]` on a message without a result is `sema.postResult`. `tuple [result: T]` must name the result type.
 - Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
 
 **A failed plain check traps**, with this report, and exits 101 (hosted):
@@ -2179,12 +2179,12 @@ Where it's used:
 
 ## `@[noalloc]` (phase 16, proposals.md §1)
 ```
-@[noalloc] type ByteHandler := { uint8 };
+@[noalloc] type ByteHandler := block { uint8 };
 class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }
     public { count: int32; }
     @[noalloc] msg add: (v: int32) { data at: head put: v; head := if head = 15 { 0 } else { head + 1 }; count := count + 1; }
-    @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f run: (data at: i); }; }
+    @[noalloc] msg each: (f: block { int32 }) { 0 to: count - 1 do: { [i] f run: (data at: i); }; }
 }
 ```
 **The promise.** Running a `@[noalloc]` message, and everything it calls, never calls the allocator to allocate or free and does no retain or release on a heap object. The compiler proves it; when it can't, the error names the path from the message to the first thing that may allocate, as in `'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it`.
@@ -2213,7 +2213,7 @@ class Ring {
 
 **Blocks** (decision D2, proposals.md §1.9)
 - **Block parameters are pass-through.** Running a block parameter (`f run: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
-- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f: @[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
+- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := block { uint8 };`) or inline (`f: @[noalloc] block { uint8 }`, `h: @[noalloc] block { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
   - A `@[noalloc]` block converts to the plain shape, never the reverse (`sema.typeMismatch`). A literal takes the type it's given, and then its body is checked on its own: `this block is @[noalloc] but may allocate: makes a string`. Inside it, a parameter of the enclosing message isn't known (the block may outlive the call), and reading a reference variable that the enclosing code assigns again is an allocation.
   - Calling a `@[noalloc]` block is fine anywhere. That's how a stored callback, such as a driver's byte handler, is reached from noalloc code.
 - Every other block call in noalloc code is `unknownTarget`: a plain block field, a local of plain block type that isn't known, a block a message returns.

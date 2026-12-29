@@ -15,19 +15,19 @@ program genericArgumentsNested, 1.0.0
     }
     generic [T: type, R: type] {
         extends array of: T {
-            msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
-            msg each: (act: { T }) with: (x: R) -> R { for e in self { act run: e; } return x; }
-            msg keepMap: (change: { T -> R? }) -> array of: R {
+            msg map: (change: block { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+            msg each: (act: block { T }) with: (x: R) -> R { for e in self { act run: e; } return x; }
+            msg keepMap: (change: block { T -> R? }) -> array of: R {
                 r: array of: R;
                 for e in self { v := change run: e; if v <> nil { r add: v; } }
                 return r;
             }
             @[static] msg single: (t: T) beside: (r: R) -> array of: T { a: array of: T; a add: t; return a; }
-            @[mutating] msg swapFor: (x: R) by: (change: { R -> T }) { self add: (change run: x); }
+            @[mutating] msg swapFor: (x: R) by: (change: block { R -> T }) { self add: (change run: x); }
             msg boxes: (b: Box of: R) -> R { return b it; }
-            msg later: (change: { T -> R }) -> array of: { -> R } { r: array of: { -> R }; for e in self { r add: { return change run: e; }; } return r; }
+            msg later: (change: block { T -> R }) -> array of: block { -> R } { r: array of: block { -> R }; for e in self { r add: { return change run: e; }; } return r; }
         }
-        extends dictionary of: T { msg mapValues: (change: { T -> R }) -> dictionary of: R { r: dictionary of: R; for k in self keys { v := self at: k; if v <> nil { r at: k put: (change run: v); } } return r; } }
+        extends dictionary of: T { msg mapValues: (change: block { T -> R }) -> dictionary of: R { r: dictionary of: R; for k in self keys { v := self at: k; if v <> nil { r at: k put: (change run: v); } } return r; } }
     }
     generic [T: type] {
         requires T { msg tag: (s: string) -> int64; }

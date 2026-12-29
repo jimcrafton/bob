@@ -8,10 +8,10 @@ program bookGenerics, 1.0.0
             msg push: (value: T) { items add: value; }
             msg pop -> T? { if items count = 0 { return nil; } return items removeLast; }
             msg count -> int64 { return items count; }
-            msg do: (action: { T -> bool }) {
+            msg do: (action: block { T -> bool }) {
                 for item in items { if (action run: item) isFalse { return; } }
             }
-            msg countWhere: (matches: { T -> bool }) -> int64 {
+            msg countWhere: (matches: block { T -> bool }) -> int64 {
                 found := 0;
                 for item in items { if matches run: item { found := found + 1; } }
                 return found;
@@ -81,7 +81,7 @@ program bookGenerics, 1.0.0
 
     generic [T: type, R: type] {
         extends array of: T {
-            msg map: (change: { T -> R }) -> array of: R {
+            msg map: (change: block { T -> R }) -> array of: R {
                 result: array of: R;
                 for each in self { result add: (change run: each); }
                 return result;

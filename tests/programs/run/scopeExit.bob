@@ -26,7 +26,7 @@ program scopeExit, 0.1.0
 
     # Keeps a closure past the scope that made it.
     class Keeper {
-        public { saved: { -> string }?; }
+        public { saved: block { -> string }?; }
     }
 
     class Guarded {

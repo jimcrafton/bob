@@ -12,7 +12,7 @@ program payloadEnumsManaged, 0.1.0
         named: string;
         queued: array of: int32;
         maybe: Socket?;
-        action: { int32 -> int32 };
+        action: block { int32 -> int32 };
     }
 
     enum Outer { none; inner: Conn; text: string; }

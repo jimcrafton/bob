@@ -6,7 +6,7 @@ program forInDo, 0.1.0
     class Bag {
         private { items: array of: int32; }
         msg add: (v: int32) { items add: v; }
-        msg do: (f: { int32 -> bool }) {
+        msg do: (f: block { int32 -> bool }) {
             for v in items {
                 if (f run: v) isFalse {
                     return;
@@ -18,7 +18,7 @@ program forInDo, 0.1.0
     class Names {
         private { items: array of: string; }
         msg add: (s: string) { items add: s; }
-        msg do: (f: { string -> bool }) {
+        msg do: (f: block { string -> bool }) {
             for s in items {
                 if (f run: s) isFalse {
                     return;
@@ -33,7 +33,7 @@ program forInDo, 0.1.0
             value: int32 := 0;
             next: Chain?;
         }
-        msg do: (f: { int32 -> bool }) {
+        msg do: (f: block { int32 -> bool }) {
             if (f run: value) isFalse {
                 return;
             }

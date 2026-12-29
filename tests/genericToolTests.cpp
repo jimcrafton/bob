@@ -35,7 +35,7 @@ const char* const kBoxes = R"bob(module boxes, 1.0.0
         }
         generic [T: type, R: type] {
             extends array of: T {
-                msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+                msg map: (change: block { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
             }
         }
         generic [T: type] {

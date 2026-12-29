@@ -53,7 +53,7 @@ program debugShapes, 0.1.0
         return 0;
     }
 
-    msg apply: (action: { int32 -> int32 }) to: (int32) -> int32 {
+    msg apply: (action: block { int32 -> int32 }) to: (int32) -> int32 {
         return action run: to;
     }
 

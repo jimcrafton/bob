@@ -6,7 +6,7 @@ import containers;
     generic [T: type] {
         extends containers.Vector of: T { msg twice -> int64 { return self count * 2; } }
         extends array of: T? { msg gaps -> int64 { n := 0 asInt64; for e in self { if e = nil { n := n + 1; } } return n; } }
-        extends array of: [name: string, value: T] { msg firstValue -> T? { for e in self { return e.value; } return nil; } }
+        extends array of: tuple [name: string, value: T] { msg firstValue -> T? { for e in self { return e.value; } return nil; } }
     }
     generic [T: type, n: int32] { requires T { msg < (other: T) -> bool; } extends Smallest of: [T, n] { msg limit -> int32 { return n; } } }
     msg main: (args: array) -> int32 {

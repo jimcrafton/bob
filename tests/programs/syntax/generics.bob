@@ -5,7 +5,7 @@ program generics, 0.1.0
             private { items: array of: T; }
 
             msg add: (value: T) { items add: value; }
-            msg do: (body: { T }) { for item in items { body run: item; } }
+            msg do: (body: block { T }) { for item in items { body run: item; } }
         }
     }
 

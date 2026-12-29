@@ -11,7 +11,7 @@ import sums;
     }
     generic [T: type] { requires T { msg < (o: T) -> bool; msg min: (o: T) -> T; msg abs -> T; msg asInt64 -> int64; }
         extends array of: T { msg low -> T? { b: T? := nil; for e in self { if b = nil { b := e; } else { b := b min: e abs; } } return b; } } }
-    generic [T: type, R: type] { extends array of: T { msg map: (f: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (f run: e); } return r; } } }
+    generic [T: type, R: type] { extends array of: T { msg map: (f: block { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (f run: e); } return r; } } }
     @[threadLocal] seen: int32;
     generic [T: type] { class Noted { msg note: (v: T) -> int32 { seen := seen + 1; return seen; } } }
     @[alias] type H := Held of: string;

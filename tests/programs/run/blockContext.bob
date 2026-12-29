@@ -9,7 +9,7 @@ program blockContext, 0.1.0
     }
 
     # Each block this makes has its own count, which outlives the message.
-    msg counter -> { -> int32 } {
+    msg counter -> block { -> int32 } {
         return { count := count + 1; return count; } context: [count: 0];
     }
 
@@ -35,7 +35,7 @@ program blockContext, 0.1.0
         check that: live run = 2;
 
         # Each pass of a loop makes a new context.
-        blocks: array of: { -> int32 };
+        blocks: array of: block { -> int32 };
         for i in 1 to: 3 {
             blocks add: ({ total := total + i; return total; } context: [total: 100]);
         }

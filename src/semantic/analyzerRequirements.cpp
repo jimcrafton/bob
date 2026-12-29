@@ -334,7 +334,7 @@ Analyzer::RequiredMessage Analyzer::readRequirement(const MessageDecl* decl)
     auto read = [&](const Node* node) {
         const Type* type = resolveType(node);
         if (type->pending || type->kind == TypeKind::blockToInfer) {
-            error(node, "sema.invalidRequirement", "write the type out in full, such as 'array of: int32' or '{ int32 -> bool }'");
+            error(node, "sema.invalidRequirement", "write the type out in full, such as 'array of: int32' or 'block { int32 -> bool }'");
             return types_.error();
         }
         requireValueType(node, type);

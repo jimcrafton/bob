@@ -7,7 +7,7 @@ program classValuePlaces, 1.0.0
         @[static, async] msg later: (k: int32) -> int32 { return k + self base; }
         @[static] msg base -> int32 { return 1; }
         @[static] msg all -> array of: [Class of: C] { return [self, C]; }
-        @[static] msg block -> { -> int32 } { return { return self base; }; }
+        @[static] msg block -> block { -> int32 } { return { return self base; }; }
         msg mine -> int32 { return self class base; }
         msg same: (c: Class of: C) -> bool { return c = self class; }
     }
@@ -16,7 +16,7 @@ program classValuePlaces, 1.0.0
     record R { c: [Class of: C]?; n: int32; }
     enum Tok { kind: Class of: C; none; }
     msg pick: (c: Class of: C) -> Class of: C { return c; }
-    msg tup -> [Class of: C, int32] { return [D, 4]; }
+    msg tup -> tuple [Class of: C, int32] { return [D, 4]; }
     msg main: (args: array) -> int32 {
         c := C;
         c := D;
@@ -34,7 +34,7 @@ program classValuePlaces, 1.0.0
         w := Tok kind: D;
         v0 := case w of { Tok kind: { [q] q base } Tok none: { 0 } };
         check that: v0 = 2;
-        f: { Class of: C -> int32 } := { [x] return x base; };
+        f: block { Class of: C -> int32 } := { [x] return x base; };
         check that: (f run: D) = 2 and (f run: C) = 1;
         v := (self pick: D) n: 8;
         check that: v n = 8 and v class = D and v class <> C;

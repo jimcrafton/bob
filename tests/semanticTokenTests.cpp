@@ -52,7 +52,7 @@ use kit.net.http { Socket };
 use web := kit.net.http;
 {
     @[threadLocal] depth: int32;
-    msg pair -> [low: int32, high: int32] { return [low: 1, high: 2]; }
+    msg pair -> tuple [low: int32, high: int32] { return [low: 1, high: 2]; }
     msg main: (args: array) -> int32 {
         point := Point x: LIMIT y: 2;
         point flip;

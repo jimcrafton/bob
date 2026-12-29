@@ -27,7 +27,7 @@ program weakRefs, 0.1.0
     class Button {
         public {
             clicks: int32;
-            onPress: { -> int32 }?;
+            onPress: block { -> int32 }?;
         }
         msg wire {
             @[weak] me := self;

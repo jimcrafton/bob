@@ -21,7 +21,7 @@ program genericExtensionsNested, 1.0.0
             msg same -> array of: T { return self; }
             @[mutating] msg push: (v: T) also: (w: T) { self add: v; self add: w; }
             @[mutating] msg clear { self := []; }
-            msg later -> { -> int64 } { return { return self count; }; }
+            msg later -> block { -> int64 } { return { return self count; }; }
             @[static] msg pair: (a: T) with: (b: T) -> array of: T { r: array of: T; r add: a; r add: b; return r; }
             msg box -> Box of: T { b: Box of: T; for e in self { b put: e; } return b; }
         }

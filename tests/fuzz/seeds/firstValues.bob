@@ -2,12 +2,12 @@ program p, 1.0.0
 {
     @[protocol] class N { msg n -> int32; }
     class Car implements N { public { size: int32; } msg n -> int32 { return 4; } }
-    enum Late { car: [Car, int32]; none; }
-    class H { public { a: array of: [Car, Late] by: [0 to: 3]; } readable { t: [int32, [N, Class]]; } private { p: [Car, string]; } }
+    enum Late { car: tuple [Car, int32]; none; }
+    class H { public { a: array of: tuple [Car, Late] by: [0 to: 3]; } readable { t: tuple [int32, tuple [N, Class]]; } private { p: tuple [Car, string]; } }
     @[threadLocal] s: array of: Car by: [0 to: 1];
     msg main: (args: array) -> int32 {
         a: array of: [array of: N by: [0 to: 1]] by: [0 to: 2];
-        t: [x: Car?, y: [Late, { int32 -> int32 }], z: Task of: int32];
+        t: tuple [x: Car?, y: tuple [Late, block { int32 -> int32 }], z: Task of: int32];
         e: Late;
         h: H; w: Task; q: Semaphore;
         return 0;
