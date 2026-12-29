@@ -24,11 +24,14 @@ out\build\x64-release\bin\bobc.exe hello.bob
 ```
 
 ## Documentation
+**[docs/README.md](docs/README.md)** is the way in: getting started, working on bob, and every document. The main ones:
+
 | | |
 |---|---|
 | [The Book of Bob](docs/bob.md) | the programmer's guide: start here |
 | [grammar.md](docs/grammar.md), [semantics.md](docs/semantics.md) | the language exactly as implemented |
 | [design.md](docs/design.md) | what was decided, and why |
+| [implementation.md](docs/implementation.md) | how the compiler and runtime work, why LLVM, the dependencies |
 | [building.md](docs/building.md) | building bob, and using `bobc` |
 | [debugging.md](docs/debugging.md) | `bobc -g` with WinDbg and other debuggers |
 | [bobimport.md](docs/bobimport.md) | C headers, Win32 and COM from bob |
