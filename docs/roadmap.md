@@ -9,7 +9,7 @@ Written 2026-12-10, after phase 13 (enums with payloads). This plan pulls togeth
 
 Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** can't start until its decisions (§3) are taken. Decisions are talked through one at a time in chat, with a recommendation, and recorded in `design.md` as `[Decided]` when the phase that builds them starts.
 
-**Status 2026-12-28:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-15). Not built: P28-04, P29-02 and P30-03, each put off by decision. What comes next isn't decided; §4 has the backlog.
+**Status 2026-12-28:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-15). Not built: P28-04, P29-02 and P30-03, each put off by decision. Next: the Linux port (LX, `bob-proposal-linux-port.md`); §4 has the backlog.
 
 ## 1. Phases
 
@@ -32,6 +32,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 28 ✅ | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 ✅ | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
+| LX | Hosted Linux x86-64 (steps 0–7, tracker LX-01 to LX-22) | `bob-proposal-linux-port.md` | LD2, LD4, LD5 (steps 1–3); LD3, LD6 (step 4) | — |
 
 Why this order:
 - **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
@@ -199,6 +200,34 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | P30-02 ✅ | **Done 2026-12-27**, before P30-01, as it was a crash (semantics.md, "Threads that C started"). Attaching foreign threads: automatic in every function C calls, until the thread ends |
 | P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data). Postponed (user, with the phase 30 plan) |
 
+### Linux port (LX) — hosted Linux x86-64
+From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
+
+| Step | ID | Task |
+|---|---|---|
+| 0 (S) | LX-01 | Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
+| 0 | LX-02 | Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
+| 1 (M) | LX-03 | `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4) |
+| 1 | LX-04 | The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2) |
+| 1 | LX-05 | The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. First: check that unused classes still drop out (`!associated`, LP §3.3) |
+| 1 | LX-06 | A test runner that sends Linux programs through WSL; the runtime as its own CMake project built with clang, found with `--runtime-dir`. **Done when:** the `run` programs without tasks, files or C functions pass at `-O0` and `-O2`, with the leak check and the same trap exit codes; freestanding and UEFI output unchanged |
+| 2 (S) | LX-07 | `linuxIo.cpp`: files, console input, clocks, `dlopen`, with every `IoError` mapped and tested. **Done when:** the `io` programs pass |
+| 3 (M) | LX-08 | Threads, events, semaphores, thread values, names, stack size and processors (`linuxThreads.cpp` only) |
+| 3 | LX-09 | Threads that C started: a `pthread_key` destructor cleans up as each one ends |
+| 3 | LX-10 | Linux versions of the seven Windows-only `run` programs |
+| 3 | LX-11 | The runtime's task and cross-thread tests under ThreadSanitizer. **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports |
+| 4 (M–L) | LX-12 | System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5) |
+| 4 | LX-13 | Refuse records with bit-fields in a Linux C signature, by value or through a pointer |
+| 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; until then a record by value in a Linux C signature is `sema.unsupported` |
+| 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
+| 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
+| 5 | LX-17 | `bobTests` natively in CI. **Done when:** both suites pass on Linux, Windows-only tests listed |
+| 6 (S, M) | LX-18 | DWARF: line numbers, names and variables |
+| 6 | LX-19 | `lldb` and `gdb` display scripts for strings, containers and optionals |
+| 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
+| 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |
+| 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
+
 ### Tooling: `bobc --serve` (unscheduled)
 The editor server and JSON diagnostics were built for the codetools++ IDE, outside the phases, and are tracked under phase 12. What's left is unscheduled: it has no place in the order of phases 21–30 until the user slots it.
 
@@ -248,6 +277,12 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
+| LD1 | libc for hosted Linux? | LX | **Decided 2026-12-28** (user): yes, only as the way into the OS; bob keeps its own allocator, strings, containers, formatting and `memcpy` |
+| LD2 | Oldest glibc | LX-04 | **Decided 2026-12-28** (user): 2.34 (threads and `dlopen` inside `libc.so.6`, one stub); a 2.34 container in CI |
+| LD3 | One program for both systems | LX-12 | A module per system with the same interface, chosen by a target folder on the module path; no conditional code in a file |
+| LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user): `apartment:` a compile error; `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
+| LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
+| LD6 | Finding C libraries | LX-12 | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
 
 ## 4. Not scheduled (backlog)
 - Kernel thread primitives (TH §9), as their own proposal.
@@ -258,6 +293,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 - Implementing a COM interface or callback object in bob.
 - `super(Protocol)`, warnings for overrides reached during `init`, covariant results (PC 1.7, 1.8, 1.10). Interface diffing (1.11) is built (P28-03).
 - PC Part 6: explanations (6.4) and reproducible builds (6.6 item 1) first; capabilities, proving no traps, record/replay, units of measure, signed modules later. Live editing isn't planned.
+- Linux port, after LD5: `--make` also builds an imported module for the host, so compile-time code can use it when cross-compiling.
 - Atomics as values and cells (SR §3); lossless integer widening where it's still missing (SR §2, check against P12-18 first).
 
 ## 5. Source coverage

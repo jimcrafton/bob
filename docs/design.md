@@ -1806,6 +1806,17 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 
 ---
 
+### 11.7 Hosted Linux x86-64 **[Decided 2026-12-28, building: `bob-proposal-linux-port.md`, roadmap "Linux port (LX)"]**
+The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
+- **LD1 [Decided 2026-12-28, user]:** hosted Linux programs link libc, but only as the way into the OS. bob keeps its own allocator, strings, containers, number formatting and `memcpy`. Freestanding and UEFI stay libc-free and unchanged.
+- **LD2 [Decided 2026-12-28, user]:** the oldest supported glibc is 2.34 (Ubuntu 22.04, Debian 12, RHEL 9). From that version threads and `dlopen` are in `libc.so.6`, so one generated stub is enough. CI keeps a glibc 2.34 container (AlmaLinux 9) so nothing newer creeps in.
+- **LD4 [Decided 2026-12-28, user]:** Windows-only features on Linux.
+  - `ThreadOptions apartment:` is a compile error when the target is Linux: COM doesn't exist there.
+  - `nativeHandle` answers the thread's `pthread_t`. To keep it valid as long as a Windows `HANDLE` would be, the runtime keeps each `startOnNewThread` thread joinable and joins it only when the task's last reference and every `NativeThread` from `duplicateNativeHandle` have gone. A `NativeThread` holds the same `pthread_t`; closing it does nothing else.
+  - Priorities: `idle` is `SCHED_IDLE`, `low` nice +10, `normal` unchanged, `high` nice −10, `realtime` `SCHED_FIFO`. A priority the system refuses (usually `high` and `realtime` without `CAP_SYS_NICE` or a raised `RLIMIT_NICE`) traps, as other bad options do (D13).
+- **LD5 [Decided 2026-12-28, user]:** compile-time code from imported modules when cross-compiling. Compile-time code runs on the machine `bobc` runs on, and a module built for the other system can't be loaded into its JIT. Importing such a module is allowed; it's an error, `compiletime.otherTarget`, only when compile-time evaluation reaches code from it, reported at the constant, expression or block that needed it (as an imported bob DLL's code already stands in as stubs). `sema.otherTarget` stays the error for importing a module built for the wrong system for the program itself. Later, not in steps 0–4: `--make` also builds such a module for the host and the JIT loads that copy (roadmap §4).
+- **LD3 and LD6** wait for step 4 (`bob-proposal-linux-port.md` §5).
+
 ## 12. Phased plan
 
 | Phase | Deliverable | Exit criterion |
