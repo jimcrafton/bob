@@ -2,11 +2,11 @@
 
 Written 2026-12-12 against `main` at `73302ee` (P19-05, D7 built). This takes PC Part 4 and roadmap phase 29 further, from the scalars to **every built-in type and core class**. Code uses the D7 parameter syntax and D16 (a send with no declared result answers its receiver).
 
-**Status 2026-12-28:** the first layer is built (phase 29): `src/core/scalar.bob` declares the messages of the integers, reals, `bool` and `char`, over `@[intrinsic: "…"]`. `semantics.md`, "The core", is the record where the two differ. Pointers, ports and the loops stay in the compiler, and there's no cache (P29-02). The other layers, for text, containers, I/O and streams, aren't built or scheduled. What has changed underneath this design:
-- **Phase 23 is done,** so `@[mutating]` and write-back through accessors exist. `incr`/`decr` are declared in the core.
+**Status 2026-12-26 (`4678a92`):** the core itself isn't built; phase 29 hasn't started. What has changed underneath it:
+- **Phase 23 is done,** so `@[mutating]` and write-back through accessors exist. `incr`/`decr` are built into the compiler until phase 29 moves them here.
 - **D4 is built:** `return` in a block leaves the block. So §5.3's second condition ("lexical `return`") won't be met, and `if` is a statement and an expression instead. The `ifTrue:` family and `not` are gone (`isFalse`), and blocks run with `run:`, not `value:`.
 - **`for … in` over a class's own `do:`** exists (D19), with a block that answers `bool`. The `do:` hook in §6.2 has to match that.
-- **Generics are built** (`bob-proposal-generics.md`), `extends array of: T` included. They replace design §4.5's type-returning messages, which §5.6, §13 (C2) and §14 refer to. Generic `extends array of: T` may also make `Element`/`Key`/`Value` unnecessary: revisit C2 before phase 32.
+- **Generics have been decided** (`bob-proposal-generics.md`). They replace design §4.5's type-returning messages, which §5.6, §13 (C2) and §14 refer to. Generic `extends array of: T` may also make `Element`/`Key`/`Value` unnecessary: revisit C2 before phase 32.
 
 **Revised 2026-12-12 (user's call): no generics of any kind in the core.** The first draft proposed type families (`extends integer`) with a core-only `Self` type. Those are dropped. The core writes each primitive type's messages out explicitly, as user code would, and a check in the core build keeps the copies consistent (§5.1, §10). Hooks are found by selector and shape, not through protocols that would need a `Self` type (§6.2).
 
@@ -329,7 +329,7 @@ It keeps design §8.2's rule: **one implementation**. There's no interpreter. Fo
 
 ### 7.2 Host and target
 - Compile-time code runs on the host. The core's host object is built for the host. Intrinsics fold with the **target's** widths, which are fixed per type anyway.
-- Anything target-dependent goes through `compiler target` (`pointerSize`, endianness), as design §8.2 already plans. Core bodies must not use host-only facts. A differential test (§10) checks that.
+- Anything target-dependent goes through the built-in `Target` (`pointerSize`, endianness; `bob-proposal-target-and-build-options.md`), which replaces design §8.2's `compiler target`. Core bodies must not use host-only facts. A differential test (§10) checks that.
 
 ### 7.3 What may run at compile time
 - Everything in `core.scalar`, `core.text` and `core.containers`.
