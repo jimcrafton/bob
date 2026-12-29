@@ -622,7 +622,10 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
     if (kAll) {
         EXPECT_EQ(refused["in a string"], 28);
         EXPECT_EQ(refused["rename.implicitUse"], 12);
+        // `requires K { msg hash -> uint64; }`, filled in with types that have it from bob.
+        EXPECT_EQ(refused["rename.builtIn"], 3) << why["rename.builtIn"];
     }
+    refused.erase("rename.builtIn");
     refused.erase("in a string");
     refused.erase("rename.implicitUse");
     refused.erase("rename.special");

@@ -43,6 +43,8 @@ constexpr Intrinsic intrinsics[] = {
     {"char.asString", SendKind::stringFromChar, nullptr}, {"char.eq", SendKind::comparison, "="},
     {"char.ne", SendKind::comparison, "<>"}, {"char.lt", SendKind::comparison, "<"},  {"char.le", SendKind::comparison, "<="},
     {"char.gt", SendKind::comparison, ">"},  {"char.ge", SendKind::comparison, ">="},
+
+    {"int.hash", SendKind::hashValue, nullptr}, {"bool.hash", SendKind::hashValue, nullptr}, {"char.hash", SendKind::hashValue, nullptr},
 };
 
 // Parsed once for the whole process: every analysis reads the same tree. Its bodies hold no `for` or `fail`, the statements

@@ -326,7 +326,8 @@ llvm::Function* Generator::payloadEnumEquals(const Type* type)
     return function;
 }
 
-// Equal values hash alike: strings by contents, reals with -0 as 0, only the live payload.
+// Equal values hash alike, also what `=` widens first: strings by contents, numbers as 64 bits, -0 as 0, an optional as
+// its value, only the live payload.
 llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
 {
     type = sema::decay(sema::canonical(type));
@@ -347,25 +348,25 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
         llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "hash.done", function_);
         builder_.CreateCondBr(present, some, done);
         builder_.SetInsertPoint(some);
-        llvm::Value* inner = builder_.CreateAdd(valueHash(builder_.CreateExtractValue(value, {1}), type->inner), builder_.getInt64(1));
+        llvm::Value* inner = valueHash(builder_.CreateExtractValue(value, {1}), type->inner);
         llvm::BasicBlock* someEnd = builder_.GetInsertBlock();
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
         llvm::PHINode* result = builder_.CreatePHI(i64, 2);
-        result->addIncoming(builder_.getInt64(0), start);
+        result->addIncoming(builder_.getInt64(0xC4CEB9FE1A85EC53ull), start);
         result->addIncoming(inner, someEnd);
         return result;
     }
     if (sema::isReal(type)) {
+        value = builder_.CreateFPExt(value, builder_.getDoubleTy());
         llvm::Value* zero = llvm::ConstantFP::get(value->getType(), 0.0);
         llvm::Value* normal = builder_.CreateSelect(builder_.CreateFCmpOEQ(value, zero), zero, value);
-        llvm::Value* bits = builder_.CreateBitCast(normal, builder_.getIntNTy(value->getType()->getPrimitiveSizeInBits()));
-        return builder_.CreateZExtOrTrunc(bits, i64);
+        return builder_.CreateBitCast(normal, i64);
     }
     if (value->getType()->isPointerTy()) {
         return builder_.CreatePtrToInt(value, i64);
     }
-    return builder_.CreateZExtOrTrunc(value, i64);
+    return sema::isInteger(type) && type->isSigned ? builder_.CreateSExtOrTrunc(value, i64) : builder_.CreateZExtOrTrunc(value, i64);
 }
 
 llvm::Function* Generator::payloadEnumHash(const Type* type)

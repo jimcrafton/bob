@@ -1,6 +1,7 @@
 // Enums, named types, subranges, enum sets and optionals of plain values (phase 5).
 
 #include "analyzerInternal.h"
+#include "builtinMessages.h"
 #include "layout.h"
 
 #include <algorithm>
@@ -181,7 +182,7 @@ void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
         memberInfo.value = memberInfo.ordinal;
         memberInfo.decl = member;
         if (member->payloadType != nullptr) {
-            static const char* const answered[] = {"name", "printString", "count", "value", "ordinal", "succ", "pred"};
+            static const char* const answered[] = {"name", "printString", "hash", "count", "value", "ordinal", "succ", "pred"};
             for (const char* builtIn : answered) {
                 if (member->name == builtIn) {
                     error(member->nameRange, "sema.memberNameClash",
@@ -711,6 +712,28 @@ const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode,
     return types_.subrange(base, low, high, label, inlineForm);
 }
 
+std::string Analyzer::whyNotKey(const Type* type)
+{
+    const Type* const base = decay(canonical(type));
+    const std::string refusal = "'" + typeName(type) + "' can't be a key";
+    if (isBlank(base)) {
+        std::string missing;
+        for (const std::string& each : lookupCopy_ != nullptr ? missingForKey(lookupCopy_->block, base->name) : std::vector<std::string>{}) {
+            missing += (missing.empty() ? "'" : " and '") + each + "'";
+        }
+        return "'" + base->name + "' can be a key only if 'requires " + base->name + " { … }' lists " + missing;
+    }
+    if (const FieldInfo* element = isTuple(base) ? uncomparableElement(base) : nullptr) {
+        return isBlank(canonical(element->type)) ? whyNotKey(element->type)
+                                                 : refusal + ": its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
+    }
+    if (const EnumMemberInfo* member = isPayloadEnum(base) ? uncomparablePayload(base) : nullptr) {
+        return isBlank(canonical(member->payload)) ? whyNotKey(member->payload)
+                                                   : refusal + ": its member '" + member->name + "' carries a '" + typeName(member->payload) + "', which has no '='";
+    }
+    return refusal + "; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
+}
+
 const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::string& name)
 {
     auto receiver = nodeCast<TypeName>(message->receiver);
@@ -736,25 +759,9 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         return type;
     };
     auto hashable = [&](const Node* node, const Type* type) {
-        const Type* base = decay(type);
-        bool ok = type == types_.error() || isInteger(base) || isEnum(base) || isString(base) || base == types_.boolType() ||
-                  base->kind == TypeKind::character || ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
+        const bool ok = type == types_.error() || canBeKey(type);
         if (!ok) {
-            std::string why = "'" + typeName(type) +
-                              "' can't be a key; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
-            if (isBlank(base)) {
-                why = "'" + base->name + "' can be any type, and not every type can be a key; 'requires' has no way to ask for one that can yet";
-            }
-            else if (isTuple(base)) {
-                const FieldInfo* element = uncomparableElement(base);
-                why = "'" + typeName(type) + "' can't be a key: its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
-            }
-            else if (isPayloadEnum(base)) {
-                const EnumMemberInfo* member = uncomparablePayload(base);
-                why = "'" + typeName(type) + "' can't be a key: its member '" + member->name + "' carries a '" + typeName(member->payload) +
-                      "', which has no '='";
-            }
-            error(node, "sema.invalidKeyType", why);
+            error(node, "sema.invalidKeyType", whyNotKey(type));
         }
         return ok;
     };
@@ -1164,6 +1171,10 @@ std::string Analyzer::noDefaultReason(const Type* type)
 const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
+    if (selector == "hash" && builtinMessage(receiver, false, selector) != nullptr) {
+        addSend(send, SendKind::hashValue, selector, receiver, types_.integer(64, false));
+        return types_.integer(64, false);
+    }
     if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred" || selector == "incr" || selector == "decr")) {
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();

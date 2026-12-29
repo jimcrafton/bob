@@ -1031,7 +1031,7 @@ for [key, value] in pairs { … }
 | `array` | `[1, 2, 3]`, `a: array of: int32;` | 0-based, bounds-checked |
 | fixed array | `array of: Body by: [0 to: 4]` | stored inline; indexed by its range, so no bounds check |
 | `dictionary` | `d: dictionary;` | string keys |
-| `hashtable` | `h: hashtable keys: int64 values: string;` | integer, enum, `char`, `bool`, string or comparable payload-enum keys |
+| `hashtable` | `h: hashtable keys: int64 values: string;` | integer, enum, `char`, `bool` and string keys, and payload enums and tuples that `=` can compare |
 | `set` | `s: set of: string := ["a"];` | an enum set is a bitmask |
 
 Element types are inferred from a literal or from the first thing stored, so `d: dictionary;` followed by `d at: "one" put: 1;` makes it a dictionary of `int32`. Message parameters spell the type out: `(nums: array of: int32)`.
@@ -1450,7 +1450,11 @@ class Pixel inherits Point {
 ```
 Watch the other direction: a plain `Point` compared with a `Pixel` at the same place answers `true`, while the `Pixel` answers `false`. If both must agree, have `Point` compare the classes first: `self class = other class and …`.
 
-There's no way yet to give your own type its own `=` or hash for the containers to use. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
+Tuples compare element by element, and can be keys when every element can be compared.
+
+What can be a key also answers `hash`, a `uint64`: `name hash`, `42 hash`, `(Token word: "x") hash`. Equal values have equal hashes. Use it for structures of your own, and **don't save it**: the number may differ the next time the program runs.
+
+There's no way yet to give your own type its own `=` or hash for the containers to use. A class can have a message named `hash`, but it's an ordinary one, and no table sends it. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
 
 ### Can I iterate over my own collection with `for … in`?
 Yes: give the class a `do:` that takes a block with one parameter answering `bool`, and stop as soon as the block answers `false`:
@@ -1558,7 +1562,19 @@ generic [M: type] {
 
 Things to know:
 - `x: T;` without a value is an error, since not every type has a default. Use `x: T? := nil;`.
-- A `T` can't be a hashtable key or a set element.
+- A `T` can be a hashtable key or a set element if `requires` lists both `=` and `hash`:
+  ```
+  generic [K: type, V: type] {
+      requires K { msg = (other: K) -> bool; msg hash -> uint64; }
+
+      class Cache {
+          private { known: hashtable keys: K values: V; }
+          msg at: (key: K) put: (value: V) { known at: key put: value; }
+          msg at: (key: K) -> V? { return known at: key; }
+      }
+  }
+  ```
+  Then only what can be a key fills it in: `Cache of: [string, int32]` works, and a class or a record is an error where you write it, even one with a `hash` of its own.
 - If only one message needs something, let it take a block instead: `msg sort: (before: block { T, T -> bool })`. Then the class still works for every type.
 
 ### Can a blank be a number?
@@ -1638,7 +1654,7 @@ titles := jobs map: { [job] return job title; };     # R is string, from the blo
 ```
 bob looks only at the receiver and the arguments, never at how you use the answer. An argument that doesn't say (`nil` or `[]`) is an error.
 
-You can extend arrays, dictionaries, hashtables with string keys (or another key type you name) and generic classes, records and enums this way. As with any extension, you can't replace a message the type already has. A message can't stand alone in a generic block: it belongs to a class or an `extends`.
+You can extend arrays, dictionaries, sets and hashtables (a blank in them that is a key needs `=` and `hash` in `requires`), and generic classes, records and enums this way. As with any extension, you can't replace a message the type already has. A message can't stand alone in a generic block: it belongs to a class or an `extends`.
 
 ### Can a module export a generic class?
 Yes. Put the block in its `interface` section, and importers fill it in:
@@ -1676,7 +1692,7 @@ Build with `-O2` to see what a finished program has.
 
 They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
 
-**Not yet:** a blank as a hashtable key or set element, a blank that must be a certain class or inherit from it, `@[weak]` and `@[unowned]` fields of a blank's type, and a record's field meeting a requirement (all four are decided, `bob-proposal-generics.md` GN10–GN13); protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
+**Not yet:** protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
