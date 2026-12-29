@@ -1530,7 +1530,7 @@ generic [T: type] {
     }
 }
 ```
-A type fits if it has those messages. It doesn't declare anything, so numbers and strings fit as well as your classes, and an `extends` can add what's missing. When it doesn't fit, the error is where you used it:
+A type fits if it has those messages. It doesn't declare anything, so numbers and strings fit as well as your classes, and an `extends` can add what's missing. A field counts too, a class's public one or a record's: `requires T { msg start -> int32; }` takes `record Run { start: int32; length: int32; }`, and the block reads it with `value start`. When it doesn't fit, the error is where you used it:
 ```
 error: 'SortedList' needs '<', and 'Packet' doesn't have it [sema.genericRequirement]
         list: SortedList of: Packet;
@@ -1759,7 +1759,7 @@ class Node {
 - **`@[weak]`** doesn't keep the object alive, and reads as `nil` once it's gone, so its type must be optional.
 - **`@[unowned]`** doesn't keep it alive either, but keeps its non-optional type. Reading it after the object is gone traps. Use it when the other object always outlives this one.
 
-Both go on a field or a variable declaration: `@[weak] me := self;` lets a stored block refer to its owner without a cycle.
+Both go on a field or a variable declaration: `@[weak] me := self;` lets a stored block refer to its owner without a cycle. In a generic block they work on a blank too: a `class Listener` with `@[weak] target: M?;` can be filled in with any class, and with anything else it's an error where you fill it in.
 
 ### What is the leak report?
 When a hosted program ends with objects still allocated, the runtime says so on stderr:

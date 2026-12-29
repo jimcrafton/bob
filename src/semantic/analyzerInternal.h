@@ -325,6 +325,7 @@ private:
     bool requireValueType(const Node* node, const Type* type);
     bool rejectBareBlock(const Node* node, const Type* type, const char* where);
     static bool isOwnershipAttribute(const Attribute* attribute);
+    bool refuseHeldBlank(const Node* declaration, const Type* type, const Attribute* attribute);
     // @[atomic], @[mutex] or @[spinLock] (design §10.4 decision 7, §6.8 decision 8).
     static bool isLockAttribute(const Attribute* attribute);
     Ownership ownershipOf(const Node* declaration, const Type*& type, bool inferred);
@@ -716,6 +717,7 @@ private:
     void checkFits();
     std::string whyUnfit(const GenericCopy* copy);
     std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
+    const FieldInfo* requiredField(const Type* type, const std::string& selector) const;
     // `Vector` without `of:`.
     void reportBareGeneric(const Node* name, const GenericType& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
@@ -1265,6 +1267,8 @@ private:
     };
     std::vector<UseToFit> usesToFit_;
     std::vector<ast::NodeId> unfitUses_;
+    // Filled in with something else than the class that a weak or unowned blank needs, and reported.
+    std::unordered_set<const GenericCopy*> refusedCopies_;
     std::vector<std::unique_ptr<MessageInfo>> probes_;
     // The first error found by the checks of the whole unit.
     size_t firstUnitWide_ = 0;

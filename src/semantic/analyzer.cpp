@@ -2746,11 +2746,16 @@ Ownership Analyzer::ownershipOf(const Node* declaration, const Type*& type, bool
     if (found == nullptr || type == types_.error()) {
         return ownership;
     }
-    if (!isReference(canonical(type))) {
+    if (refuseHeldBlank(declaration, type, found)) {
+        return Ownership::strong;
+    }
+    const Type* held = canonical(type);
+    const bool holdsBlank = isBlank(held) || (isOptional(held) && isBlank(canonical(held->inner)));
+    if (!isReference(held) && !holdsBlank) {
         error(found, "sema.invalidOwnership", "only references to objects can be @[" + found->name + "], not a '" + typeName(type) + "'");
         return Ownership::strong;
     }
-    if (ownership == Ownership::weak && isClass(canonical(type))) {
+    if (ownership == Ownership::weak && !isOptional(held)) {
         if (!inferred) {
             error(found, "sema.invalidOwnership",
                   "a weak reference becomes nil when its object is destroyed, so its type must be optional: '" + typeName(type) + "?'");
@@ -4772,6 +4777,12 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
               "records aren't created with 'new': declare 'p: " + receiver->instance->name + ";' or use '" +
                   receiver->instance->name + " " + receiver->instance->record->constructorSelector() + " …'");
         return types_.error();
+    }
+    if (const FieldInfo* field = requiredField(receiver, selector)) {
+        addSend(send, SendKind::fieldGet, selector, receiver, field->type);
+        model_.sends[send->id].record = receiver->record;
+        model_.sends[send->id].field = field;
+        return field->type;
     }
     error(send->selectorRange, "sema.unknownMessage", "'" + typeName(receiver) + "' doesn't understand '" + selector + "'");
     return types_.error();

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -240,6 +241,26 @@ TEST(GenericTools, RecordsAndEnums)
     const auto outline = two.workspace.outline(at("spans"));
     EXPECT_EQ(outline.at(0).children.at(0).children.at(0).children.at(1).kind, "enum");
     EXPECT_EQ(two.rename("app", "Ints := Sp", "Range"), "6 edits");
+}
+
+// A record's field that meets a requirement has one name with it.
+TEST(GenericTools, FieldsThatMeetARequirement)
+{
+    const char* const text = "program own, 1.0.0\n{\n    record Run { start: int32; }\n"
+                             "    generic [T: type] {\n        requires T { msg start -> int32; }\n"
+                             "        class Sum { msg of: (v: T) -> int32 { return v start; } }\n    }\n"
+                             "    msg main: (args: array) -> int32 {\n        s: Sum of: Run;\n        r := Run start: 1;\n        return (s of: r) - r.start;\n    }\n}\n";
+    const auto two = [&] {
+        auto made = std::make_unique<Two>();
+        made->texts["own"] = text;
+        made->workspace.open(at("own"), text, 1);
+        return made;
+    };
+    for (const char* before : {"record Run { st", "msg st", "return v st", "Run st", "r.st"}) {
+        EXPECT_EQ(two()->references("own", before), (Lines{"own:10", "own:11", "own:3", "own:5", "own:6"})) << before;
+        EXPECT_EQ(two()->rename("own", before, "first"), "5 edits") << before;
+    }
+    EXPECT_EQ(two()->definition("own", "return v st"), "own:5");
 }
 
 TEST(GenericTools, HoverAndDefinitionWhereItsUsed)

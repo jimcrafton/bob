@@ -1,0 +1,7 @@
+program p, 1.0.0 {
+ generic [M: type] { requires M { msg start -> int32; } class L { public { @[weak] target: M?; } msg go -> int32 { t := target; if t = nil { return 0; } return t start; } } }
+ generic [E: type] { class O { private { l: L of: E; } } extends array of: E { msg p { @[weak] w := self at: 0; } } }
+ class V { public { start: int32; } }
+ record R { start: int32; }
+ msg main: (args: array) -> int32 { l: L of: V; o: O of: R; a := [1]; a p; return l go; }
+}

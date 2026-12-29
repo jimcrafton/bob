@@ -3074,6 +3074,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::fieldGet: {
         auto unary = static_cast<const UnarySend*>(node);
+        if (send.record != nullptr) {
+            llvm::Value* record = emitAs(unary->receiver, model_.typeOf(unary->receiver));
+            llvm::Value* member = builder_.CreateExtractValue(record, {recordSlot(send.record, send.field->index)}, send.field->name);
+            return send.field->bitWidth != 0 ? extractBits(member, send.field) : member;
+        }
         llvm::Value* object = emitAs(unary->receiver, nullptr);
         // A read from outside a @[shareable] object takes its turn, and answers a copy.
         if (send.takesTurn) {

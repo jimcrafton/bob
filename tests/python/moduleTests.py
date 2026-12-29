@@ -122,17 +122,17 @@ token = tokens.enums[0] if tokens.ok else None
 check(token is not None and token.has_payloads and token.members == ["number", "open"], "a payload enum's members")
 check(token is not None and [(p.name, p.type.name) for p in token.payloads] == [("number", "int64")], "a payload enum's payloads")
 
-pairs = bob.analyze_source('program p, 1.0.0 { class K { msg pair -> [count: int32, name: string] { return [count: 1, name: "a"]; } } '
+pairs = bob.analyze_source('program p, 1.0.0 { class K { msg pair -> tuple [count: int32, name: string] { return [count: 1, name: "a"]; } } '
                            'msg main: (args: array) -> int32 { return 0; } }')
 pair = pairs.classes[0].messages[0].result if pairs.ok else None
-check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32, name: string]", "a tuple result's kind and name")
+check(pair is not None and pair.kind == "tuple" and pair.name == "tuple [count: int32, name: string]", "a tuple result's kind and name")
 check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
       "a tuple's elements")
 
-areas = bob.analyze_source('program p, 1.0.0 { class K { msg area: (f: { width: int32, height: int32 -> int32 }) -> int32 '
+areas = bob.analyze_source('program p, 1.0.0 { class K { msg area: (f: block { width: int32, height: int32 -> int32 }) -> int32 '
                            '{ return f width: 2 height: 3; } } msg main: (args: array) -> int32 { return 0; } }')
 area = areas.classes[0].messages[0].parameters[0].type if areas.ok else None
-check(area is not None and area.name == "{ width: int32, height: int32 -> int32 }", "a labelled block type's name")
+check(area is not None and area.name == "block { width: int32, height: int32 -> int32 }", "a labelled block type's name")
 check(area is not None and [(label, t.name) for label, t in area.parameters] == [("width", "int32"), ("height", "int32")],
       "a labelled block's parameters")
 
@@ -187,7 +187,7 @@ kindSends = [s for s in classes.sends if s.selector == "kind"]
 check(len(kindSends) == 1 and kindSends[0].kind == "classVtableCall" and kindSends[0].target.owner.name == "A", "a send to a class value")
 
 # Blocks (D18): the same answers as `b meta …`.
-blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '
+blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> block { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '
                             'msg main: (args: array) -> int32 { n := 3; add := { [x: int32] return x + n; }; '
                             'plain := { [x: int32] return x; }; return (add run: 1) + (plain run: 2); } }')
 found = blocks.blocks if blocks.ok else []
@@ -196,7 +196,7 @@ check([b.representation for b in found] == ["heapClosure", "stackFunction", "fun
 check(len(found) == 3 and found[0].escapes and found[0].escape_reason == "returned" and found[0].context == [("count", "box")],
       "a returned counter keeps its context entry in a box")
 check(len(found) == 3 and not found[1].escapes and found[1].context == [("n", "reference")], "a stack block reads n in place")
-check(len(found) == 3 and found[2].context == [] and found[2].type.name == "{ int32 -> int32 }" and found[2].line == 1, "a plain block")
+check(len(found) == 3 and found[2].context == [] and found[2].type.name == "block { int32 -> int32 }" and found[2].line == 1, "a plain block")
 
 # Where code runs.
 panes = bob.analyze_source('program p, 1.0.0 { @[executor] ui; @[runsOn: ui] class Pane { msg paint { } } class Wide inherits Pane { } class Note { msg f { } } '

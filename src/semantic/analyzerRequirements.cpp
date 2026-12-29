@@ -444,8 +444,73 @@ const Type* Analyzer::checkBlankSend(const Node* send, const Type* receiver, con
     return types_.error();
 }
 
+// `value start` where a record fills in the blank: its field is what `requires` lists. Only the blanks' own code can say
+// that; for any other record in the block it's an error, found when the block is checked on its own.
+const FieldInfo* Analyzer::requiredField(const Type* type, const std::string& selector) const
+{
+    const bool isInCopy = lookupCopy_ != nullptr && !lookupCopy_->isOwn;
+    if (!isInCopy || type->kind != TypeKind::record || type->record->isTuple || type->record->isUnion) {
+        return nullptr;
+    }
+    return type->record->field(selector);
+}
+
 // ---------------------------------------------------------------------------
 // The uses
+
+// `@[weak] target: M?` in a class whose `M` isn't filled in with a class. True if so, and reported once for each copy.
+bool Analyzer::refuseHeldBlank(const Node* declaration, const Type* type, const Attribute* attribute)
+{
+    const GenericCopy* copy = lookupCopy_;
+    if (copy == nullptr || copy->isOwn) {
+        return false;
+    }
+    auto field = nodeCast<FieldDecl>(declaration);
+    auto variable = nodeCast<VariableDecl>(declaration);
+    const Node* written = field != nullptr ? field->type : variable != nullptr ? variable->type : nullptr;
+    if (auto optional = nodeCast<OptionalType>(written)) {
+        written = optional->inner;
+    }
+    auto name = nodeCast<TypeName>(written);
+    if (written == nullptr && isReference(canonical(type))) {
+        return false;
+    }
+    for (size_t i = 0; i < copy->arguments.size(); ++i) {
+        const GenericArgument& argument = copy->arguments[i];
+        const std::string& blank = static_cast<const GenericParam*>(copy->block->params[i])->name;
+        if (argument.isValue) {
+            continue;
+        }
+        const Type* filled = canonical(argument.type);
+        const Type* held = canonical(type);
+        // `@[weak] seen := m;` has only its value's type to go by.
+        const bool isIt = written != nullptr ? name != nullptr && name->name == blank : held == filled || (isOptional(held) && canonical(held->inner) == filled);
+        if (!isIt) {
+            continue;
+        }
+        if (isClass(filled) || isBlank(filled)) {
+            return false;
+        }
+        if (!refusedCopies_.insert(copy).second) {
+            return true;
+        }
+        const std::string text = "'" + (copy->pattern != nullptr ? copy->patternName : copy->selector) + "' holds '" + blank + "' " +
+                                 (attribute->name == "weak" ? "weakly" : "without owning it") + ", and '" + typeName(argument.type) + "' isn't a class";
+        const GenericCopy* from = copy->neededBy;
+        if (!isBlockCheck_ && from != nullptr) {
+            error(attribute, "sema.invalidOwnership", text);
+        }
+        else if (isBlockCheck_ == (from != nullptr && from->isOwn) && !importing()) {
+            // At the use itself, which says it all. One in another block is found when that is checked.
+            const bool wasMuted = diagnostics_.isMuted();
+            diagnostics_.mute(false);
+            diagnostics_.error(copy->use->range, "sema.invalidOwnership", text);
+            diagnostics_.mute(wasMuted);
+        }
+        return true;
+    }
+    return false;
+}
 
 void Analyzer::checkFits()
 {
@@ -607,6 +672,9 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
     if (found == nullptr && ask(false) != types_.error()) {
         // One of bob's own, such as `incr`: only a variable can take it.
         return "'" + selector + "', and the one " + name + " has changes its receiver, which 'requires' can't ask for";
+    }
+    if (found == nullptr && required.params.empty() && type->kind == TypeKind::record && type->record->isUnion && type->record->field(selector) != nullptr) {
+        return "'" + selector + "', and " + name + " is a @[union], whose fields are only read in 'unsafe' code";
     }
     if (found == nullptr || found->isPrivate || !found->isInstance) {
         return "'" + selector + "', and " + name + " doesn't have it";

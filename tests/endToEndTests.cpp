@@ -3337,6 +3337,49 @@ TEST_F(Modules, GenericRecordsAndEnums)
     }
 }
 
+// A record of the importer's, and a filled-in one of the module's, that meet a requirement with a field.
+TEST_F(Modules, GenericRequirementsMetByFields)
+{
+    write("runs.bob", "module runs, 1.0.0\n{\n    interface {\n        record Mark { start: int32; }\n        generic [T: type] { record S { start: T; end: T; } }\n"
+                      "        generic [T: type] {\n            requires T { msg start -> int32; }\n"
+                      "            class Sum { public { total: int32 := 0; } msg add: (v: T) { total := total + v start; } }\n"
+                      "            extends array of: T { msg total -> int32 { sum: Sum of: T; for each in self { sum add: each; } return sum total; } }\n        }\n    }\n}\n");
+    write("runsApp.bob", "program runsApp, 1.0.0\nimport runs;\n{\n    record Own { size: int32; start: int32; }\n    @[alias] type Ints := S of: int32;\n"
+                         "    msg main: (args: array) -> int32 {\n        own: Sum of: Own; own add: (Own size: 1 start: 2);\n        marks: Sum of: Mark; marks add: (Mark start: 30);\n"
+                         "        ints: Sum of: Ints; ints add: (Ints start: 400 end: 1);\n"
+                         "        return own total + marks total + ints total + [Own size: 0 start: 1000, Own size: 0 start: 4000] total - 5432;\n    }\n}\n");
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("runsApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("runsApp.exe"), true);
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdErr, "");
+    }
+}
+
+// A module's generic class that holds the importer's object weakly.
+TEST_F(Modules, GenericBlanksHeldWeakly)
+{
+    write("events.bob", "module events, 1.0.0\n{\n    interface {\n        generic [M: type] {\n            requires M { msg rank -> int32; }\n"
+                        "            class Listener { public { @[weak] target: M?; } msg rank -> int32 { t := target; if t = nil { return -1; } return t rank; } }\n        }\n    }\n}\n");
+    const std::string app = "program eventsApp, 1.0.0\nimport events;\n{\n    class View { public { rank: int32; } }\n    @[alias] type ForView := Listener of: FILL;\n"
+                            "    msg main: (args: array) -> int32 {\n        v: View? := View rank: 5;\n        l := ForView target: v;\n        if l rank <> 5 { return 1; }\n"
+                            "        v := nil;\n        return l rank + 1;\n    }\n}\n";
+    const auto filledWith = [&](const std::string& type) { return std::string(app).replace(app.find("FILL"), 4, type); };
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        write("eventsApp.bob", filledWith("View"));
+        ASSERT_EQ(make("eventsApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("eventsApp.exe"), true);
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdErr, "");
+    }
+    std::string bad = filledWith("Day");
+    write("eventsApp.bob", bad.insert(bad.find("    class View"), "    enum Day { mon; }\n    extends Day { msg rank -> int32 { return 1; } }\n"));
+    EXPECT_NE(make("eventsApp.bob", output), 0);
+    EXPECT_NE(output.find("eventsApp.bob:7:30: error: 'Listener' holds 'M' weakly, and 'Day' isn't a class"), std::string::npos) << output;
+}
+
 // Generic blocks with what `main` got while they were built.
 TEST_F(Modules, GenericsWithOpenClasses)
 {

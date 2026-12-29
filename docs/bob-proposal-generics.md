@@ -43,8 +43,8 @@ dates add: today;
 | GN9 | Inside a generic block, nothing else may be declared with a blank's name, and a blank can't have the name of an existing type | Decided and built 2026-12-28 |
 | GN10 | A blank is a hash table key when `requires` asks for `=` and `hash`. Types that can be keys get a `hash` message | Decided 2026-12-28, not built |
 | GN11 | `requires M: View { … }`: `M` is a `View` or inherits from it, and has the listed messages. Never without messages | Decided 2026-12-28, not built |
-| GN12 | `@[weak]` and `@[unowned]` on a blank are accepted, and checked where it's filled in | Decided 2026-12-28, not built |
-| GN13 | A record's field meets a requirement for a message with no arguments, the same name and a fitting type. Reading only | Decided 2026-12-28, not built |
+| GN12 | `@[weak]` and `@[unowned]` on a blank are accepted, and checked where it's filled in | Decided and built 2026-12-28 |
+| GN13 | A record's field meets a requirement for a message with no arguments, the same name and a fitting type. Reading only | Decided and built 2026-12-28 |
 
 GN9 is explained in `bob-generics-branch-review-2026-12-28.md` §3, and GN10–GN13 in `bob-generics-newui-trial-2026-12-28.md` §2.
 

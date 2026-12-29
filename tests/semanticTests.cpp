@@ -5487,6 +5487,118 @@ TEST(Semantic, GenericRequirementsThatChangeTheReceiver)
     }
 }
 
+// GN13: a record's field meets a requirement for a message with its name, no arguments and its type, for reading.
+TEST(Semantic, GenericRequirementsMetByFields)
+{
+    const std::string a = "generic [T: type] { requires T { msg start -> int32; } class A { msg of: (v: T) -> int32 { return v start; } } }\n";
+    const std::string span = "generic [T: type] { record S { start: T; end: T; } }\n";
+    const std::string run = "record R { start: int32; }\n";
+    const std::pair<const char*, std::string> fits[] = {
+        {"x: A of: R; r := R start: 1; return x of: r;", a + run},
+        {"x: A of: Wide; return 0;", a + run + "record Wide inherits R { more: int32; }"},
+        {"x: A of: [S of: int32]; return 0;", a + span},
+        // The extension's message is the only one there.
+        {"x: A of: P; return 0;", a + "record P { s: int32; } extends P { msg start -> int32 { return s; } }"},
+        // Without a type, any field will do.
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start; } class B { msg of: (v: T) { v start; } } }"},
+        {"x: B of: [R, int32]; return 0;", run + "generic [T: type, V: type] { requires T { msg start -> V; } class B { msg of: (v: T) -> V { return v start; } } }"},
+        {"l := [R start: 1]; return l firstStart;", run + "generic [T: type] { requires T { msg start -> int32; } extends array of: T { msg firstStart -> int32 { return (self at: 0) start; } } }"},
+    };
+    for (const auto& [body, items] : fits) {
+        auto e = analyzeMain(body, "", items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 0u) << body << "\n" << e->text();
+    }
+
+    struct Case {
+        const char* body;
+        std::string items;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        {"x: A of: R; return 0;", a + "record R { from: int32; }", "'A' needs 'start', and 'R' doesn't have it [sema.genericRequirement]"},
+        {"x: A of: R; return 0;", a + "record R { start: int64; }", "'A' needs 'start -> int32', and 'R' answers 'int64' [sema.genericRequirement]"},
+        {"x: A of: [S of: int64]; return 0;", a + span, "'A' needs 'start -> int32', and 'S of: int64' answers 'int64' [sema.genericRequirement]"},
+        {"x: A of: R?; return 0;", a + run, "'A' needs 'start', and 'R?' doesn't have it [sema.genericRequirement]"},
+        {"x: A of: [pointer to: R]; return 0;", a + run, "'A' needs 'start', and 'pointer to: R' doesn't have it [sema.genericRequirement]"},
+        // Only messages without arguments.
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start: (n: int32); } class B { } }", "'B' needs 'start:', and 'R' doesn't have it [sema.genericRequirement]"},
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start := (n: int32); } class B { } }", "'B' needs 'start:=', and 'R' doesn't have it [sema.genericRequirement]"},
+        // A union's fields are read in unsafe code only, and the block has none.
+        {"x: A of: U; return 0;", a + "@[union] record U { start: int32; other: real32; }",
+         "'A' needs 'start', and 'U' is a @[union], whose fields are only read in 'unsafe' code [sema.genericRequirement]"},
+        // Everywhere else it's still `r.start`: outside a block, and in one for a record it names.
+        {"r := R start: 1; return r start;", run, "'R' doesn't understand 'start' [sema.unknownMessage]"},
+        {"x: B of: int32; return 0;", run + "generic [T: type] { class B { public { t: T; } msg of: (r: R) -> int32 { return r start; } } }", "'R' doesn't understand 'start' [sema.unknownMessage]"},
+        // Reading only.
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start -> int32; } class B { msg of: (v: T) { w := v; w start := 4; } } }",
+         "'T' can be any type, and not every type has 'start:='"},
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start -> int32; } class B { msg of: (v: T) { w := v; w start incr; } } }", "'start' answers a copy"},
+        {"x: B of: R; return 0;", run + "generic [T: type] { requires T { msg start -> int32; } class B { msg of: (v: T) -> int32 { return v.start; } } }", "'.start' needs a record"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(c.expected), std::string::npos) << c.expected << "\n" << e->text();
+    }
+}
+
+// GN12: a blank held weakly or unowned, which only a class can fill in.
+TEST(Semantic, GenericBlanksHeldWeakly)
+{
+    const std::string weak = "generic [M: type] { class Listener { public { @[weak] target: M?; } msg has -> bool { return target <> nil; } } }\n";
+    const std::string unowned = "generic [M: type] { class Part { public { @[unowned] owner: M; } msg of -> M { return owner; } } }\n";
+    const std::string view = "class View { public { n: int32; } }\n@[protocol] class Shown { msg show; }\n";
+    const std::pair<const char*, std::string> fits[] = {
+        {"l: Listener of: View; if l has { return 1; } return 0;", weak + view},
+        {"l: Listener of: Shown; return 0;", weak + view},
+        {"v: View; part := Parts owner: v; return part of n;", unowned + view + "@[alias] type Parts := Part of: View;"},
+        // Another generic's blank: it's checked where that one is filled in.
+        {"o: Outer of: View; return 0;", weak + view + "generic [E: type] { class Outer { private { l: Listener of: E; } } }"},
+    };
+    for (const auto& [body, items] : fits) {
+        auto e = analyzeMain(body, "", items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 0u) << body << "\n" << e->text();
+    }
+    auto held = analyzeMain("l: Listener of: View; return 0;", "", weak + view);
+    ASSERT_NE(held->model.classNamed("Listener of: View"), nullptr);
+    EXPECT_EQ(held->model.classNamed("Listener of: View")->field("target")->ownership, bob::sema::Ownership::weak);
+
+    struct Case {
+        const char* body;
+        std::string items;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        // Once, at the first use.
+        {"l: Listener of: int32; m: Listener of: int32; return 0;", weak, "error: 'Listener' holds 'M' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        {"l: Listener of: string; return 0;", weak, "error: 'Listener' holds 'M' weakly, and 'string' isn't a class [sema.invalidOwnership]"},
+        {"l: Listener of: View?; return 0;", weak + view, "error: 'Listener' holds 'M' weakly, and 'View?' isn't a class [sema.invalidOwnership]"},
+        {"l: Listener of: [array of: View]; return 0;", weak + view, "error: 'Listener' holds 'M' weakly, and 'array of: View' isn't a class [sema.invalidOwnership]"},
+        {"return 0;", unowned + "record R { a: int32; } class C { public { p: [Part of: R]?; } }", "error: 'Part' holds 'M' without owning it, and 'R' isn't a class [sema.invalidOwnership]"},
+        {"l: Two of: int32; return 0;", "generic [M: type] { class Two { public { @[weak] a: M?; @[weak] b: M?; } } }", "error: 'Two' holds 'M' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        {"o: Outer of: int32; return 0;", weak + "generic [E: type] { class Outer { private { l: Listener of: E; } } }",
+         "error: 'Outer of: int32' can't be made: it needs 'Listener of: int32', and there 'Listener' holds 'M' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        // Written in another block, filled in or not.
+        {"return 0;", weak + "generic [E: type] { class Outer { public { e: E; } private { l: Listener of: int32; } } }", "error: 'Listener' holds 'M' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        {"o: Outer of: int32; return 0;", weak + "generic [E: type] { class Outer { private { l: Listener of: E?; } } }", "error: 'Listener' holds 'M' weakly, and 'E?' isn't a class [sema.invalidOwnership]"},
+        {"w: Watch of: int32; w of: 1; return 0;", "generic [M: type] { class Watch { msg of: (m: M) { @[weak] seen := m; } } }", "error: 'Watch' holds 'M' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        {"a := [1]; a peek; return 0;", "generic [T: type] { extends array of: T { msg peek { @[weak] seen := self at: 0; } } }", "error: 'peek' holds 'T' weakly, and 'int32' isn't a class [sema.invalidOwnership]"},
+        // In the block itself, as for any type.
+        {"return 0;", "generic [M: type] { class A { public { @[weak] target: M; } } }", "so its type must be optional: 'M?' [sema.invalidOwnership]"},
+        {"return 0;", "generic [M: type] { class A { public { @[weak, unowned] target: M?; } } }", "either @[weak] or @[unowned], not both [sema.invalidOwnership]"},
+        {"return 0;", "generic [M: type] { class A { public { @[weak] all: array of: M; } } }", "only references to objects can be @[weak], not a 'array of: M' [sema.invalidOwnership]"},
+        {"return 0;", "generic [M: type] { class A { private { @[unowned] owner: M; } } }", "private field 'owner' needs an initializer"},
+        // A record holds no references.
+        {"return 0;", "generic [M: type] { record R { @[weak] target: M?; } }", "'@[weak]'"},
+        {"return 0;", "generic [M: type] { record R { @[unowned] target: M; } }", "'@[unowned]'"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(c.expected), std::string::npos) << c.expected << "\n" << e->text();
+    }
+}
+
 // Generic records and enums: from filling in on, each is an ordinary one.
 TEST(Semantic, GenericRecordsAndEnums)
 {
