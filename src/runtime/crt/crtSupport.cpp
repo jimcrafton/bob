@@ -1,35 +1,73 @@
 #include <cstddef>
+
+#if defined(_MSC_VER)
 #include <intrin.h>
+#define BOB_CDECL __cdecl
+#define BOB_NO_BUILTIN
+#else
+#define BOB_CDECL
+// Keeps the loops below from being recognised as calls to the functions they implement.
+#define BOB_NO_BUILTIN __attribute__((no_builtin))
+#endif
+
+namespace {
+
+// rep movsb and rep stosb: written as the instructions, so the compiler can't
+// turn them back into calls to the functions they implement.
+inline void copyForward(unsigned char* dest, const unsigned char* src, size_t count)
+{
+#if defined(_MSC_VER)
+    __movsb(dest, src, count);
+#else
+    __asm__ __volatile__("rep movsb" : "+D"(dest), "+S"(src), "+c"(count) : : "memory");
+#endif
+}
+
+inline void fill(unsigned char* dest, unsigned char value, size_t count)
+{
+#if defined(_MSC_VER)
+    __stosb(dest, value, count);
+#else
+    __asm__ __volatile__("rep stosb" : "+D"(dest), "+c"(count) : "a"(value) : "memory");
+#endif
+}
+
+}
 
 extern "C" {
 
+#if defined(_MSC_VER)
+// MSVC's code refers to it when it uses floating point.
 int _fltused = 0;
+#endif
 
-void* __cdecl memcpy(void* dest, const void* src, size_t count);
-void* __cdecl memset(void* dest, int value, size_t count);
-void* __cdecl memmove(void* dest, const void* src, size_t count);
-int __cdecl memcmp(const void* lhs, const void* rhs, size_t count);
+void* BOB_CDECL memcpy(void* dest, const void* src, size_t count);
+void* BOB_CDECL memset(void* dest, int value, size_t count);
+void* BOB_CDECL memmove(void* dest, const void* src, size_t count);
+int BOB_CDECL memcmp(const void* lhs, const void* rhs, size_t count);
 
+#if defined(_MSC_VER)
 #pragma function(memcpy, memset, memmove, memcmp)
+#endif
 
-void* __cdecl memcpy(void* dest, const void* src, size_t count)
+BOB_NO_BUILTIN void* BOB_CDECL memcpy(void* dest, const void* src, size_t count)
 {
-    __movsb(static_cast<unsigned char*>(dest), static_cast<const unsigned char*>(src), count);
+    copyForward(static_cast<unsigned char*>(dest), static_cast<const unsigned char*>(src), count);
     return dest;
 }
 
-void* __cdecl memset(void* dest, int value, size_t count)
+BOB_NO_BUILTIN void* BOB_CDECL memset(void* dest, int value, size_t count)
 {
-    __stosb(static_cast<unsigned char*>(dest), static_cast<unsigned char>(value), count);
+    fill(static_cast<unsigned char*>(dest), static_cast<unsigned char>(value), count);
     return dest;
 }
 
-void* __cdecl memmove(void* dest, const void* src, size_t count)
+BOB_NO_BUILTIN void* BOB_CDECL memmove(void* dest, const void* src, size_t count)
 {
     auto* d = static_cast<unsigned char*>(dest);
     const auto* s = static_cast<const unsigned char*>(src);
     if (d <= s || d >= s + count) {
-        __movsb(d, s, count);
+        copyForward(d, s, count);
     }
     else {
         while (count > 0) {
@@ -40,7 +78,7 @@ void* __cdecl memmove(void* dest, const void* src, size_t count)
     return dest;
 }
 
-int __cdecl memcmp(const void* lhs, const void* rhs, size_t count)
+BOB_NO_BUILTIN int BOB_CDECL memcmp(const void* lhs, const void* rhs, size_t count)
 {
     const auto* a = static_cast<const unsigned char*>(lhs);
     const auto* b = static_cast<const unsigned char*>(rhs);

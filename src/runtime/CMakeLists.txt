@@ -16,6 +16,8 @@ set(BOB_RUNTIME_CORE_SOURCES
     core/locks.cpp
     core/unicode.cpp
 )
+# The class registry's brackets for COFF images: Windows, freestanding and UEFI.
+set(BOB_RUNTIME_COFF_SOURCES platform/common/coffClassRegistry.cpp)
 # The image's own CRT pieces: what MSVC/LLVM code calls implicitly (mem*, _fltused).
 set(BOB_RUNTIME_CRT_SOURCES crt/crtSupport.cpp)
 # Windows x64 ABI assembly: the msgSend trampoline and the stack probe.
@@ -26,6 +28,7 @@ set(BOB_RUNTIME_WIN64_ABI_SOURCES
 
 # Platforms: one list each, with platform.h's functions, bobRuntimeWrite and the entry.
 set(BOB_RUNTIME_WIN64_SOURCES
+    ${BOB_RUNTIME_COFF_SOURCES}
     platform/common/pageHeap.cpp
     platform/win64/win64Console.cpp
     platform/win64/win64Dll.cpp
@@ -37,6 +40,7 @@ set(BOB_RUNTIME_WIN64_SOURCES
 # --profile=freestanding|uefi (design §6.4): no OS. Memory, output and halting
 # go through the program's `extends Platform` hooks.
 set(BOB_RUNTIME_FREESTANDING_SOURCES
+    ${BOB_RUNTIME_COFF_SOURCES}
     platform/common/pageHeap.cpp
     platform/freestanding/freestandingPlatform.cpp
     platform/freestanding/freestandingLibrary.cpp
@@ -126,6 +130,7 @@ add_dependencies(bobrtShared bobImportLibs)
 # the hosted layer replaces the entry, console and trap, and the CRT supplies mem*.
 add_library(bobrtHosted STATIC
     ${BOB_RUNTIME_CORE_SOURCES}
+    ${BOB_RUNTIME_COFF_SOURCES}
     hosted/hostedRuntime.cpp
     platform/win64/win64HeapBlocks.cpp
     platform/win64/win64Io.cpp

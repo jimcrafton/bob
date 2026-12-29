@@ -7,11 +7,15 @@
 
 #include <gtest/gtest.h>
 
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 
 #include <process.h>
+#else
+#include <pthread.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -376,6 +380,7 @@ TEST(ToolingPlan, OnlyWhatAQuestionNeedsIsAnalyzed)
 // Runs on a thread with the stack docs/tooling.md asks of callers.
 void onToolStack(std::function<void()> run)
 {
+#if defined(_WIN32)
     const auto start = [](void* data) -> unsigned {
         (*static_cast<std::function<void()>*>(data))();
         return 0;
@@ -384,6 +389,20 @@ void onToolStack(std::function<void()> run)
     ASSERT_NE(thread, 0u);
     WaitForSingleObject(reinterpret_cast<HANDLE>(thread), INFINITE);
     CloseHandle(reinterpret_cast<HANDLE>(thread));
+#else
+    const auto start = [](void* data) -> void* {
+        (*static_cast<std::function<void()>*>(data))();
+        return nullptr;
+    };
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 8 * 1024 * 1024);
+    pthread_t thread;
+    const int started = pthread_create(&thread, &attributes, start, &run);
+    pthread_attr_destroy(&attributes);
+    ASSERT_EQ(started, 0);
+    pthread_join(thread, nullptr);
+#endif
 }
 
 TEST(ToolingPlan, AChainOfAHundredModules)
@@ -632,8 +651,7 @@ TEST(ToolingDeep, TypesThatHoldTooMuch)
 
 TEST(Tooling, PathsAreUtf8)
 {
-    std::wstring unique = std::filesystem::temp_directory_path().wstring() + L"\\bobTooling" + std::to_wstring(GetCurrentProcessId()) + L"caf\u00E9_\u65E5\u672C";
-    const std::filesystem::path folder(unique);
+    const std::filesystem::path folder(fixtures::temporaryFolder("bobTooling").u8string() + u8"caf\u00E9_\u65E5\u672C");
     std::filesystem::create_directories(folder);
     const std::string utf8 = "caf\xC3\xA9_\xE6\x97\xA5\xE6\x9C\xAC";
     const auto text = [](const std::filesystem::path& path) {

@@ -3,7 +3,7 @@
 #include "bob/tooling/version.h"
 #include "bob/tooling/workspace.h"
 
-#if _MSVC_LANG != 201703L
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) != 201703L
 #error "this file stands for a C++17 client"
 #endif
 // Not query.h: the Windows SDK has one too.

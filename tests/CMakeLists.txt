@@ -15,7 +15,9 @@ FetchContent_MakeAvailable(googletest)
 function(bobAddToolingClient name tooling)
     add_library(${name} STATIC toolingClient17.cpp)
     set_target_properties(${name} PROPERTIES CXX_STANDARD 17)
-    target_compile_options(${name} PRIVATE /W4 /permissive-)
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /W4 /permissive-)
+    endif()
     target_link_libraries(${name} PRIVATE ${tooling})
 endfunction()
 
@@ -71,8 +73,14 @@ target_include_directories(bobToolingTests PRIVATE "${PROJECT_SOURCE_DIR}/src/to
 target_compile_definitions(bobToolingTests PRIVATE ${bobToolingTestDefinitions})
 target_link_libraries(bobToolingTests PRIVATE bobToolingClient17Checked bobToolingChecked bobSemanticChecked bobGtestChecked)
 
+# libstdc++'s checks abort the same way.
+if(MSVC)
+    set(bobCheckedStl _MSVC_STL_HARDENING=1)
+else()
+    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1)
+endif()
 foreach(target bobSyntaxChecked bobSemanticChecked bobToolingChecked bobToolingClient17Checked bobGtestChecked bobToolingTests)
-    target_compile_definitions(${target} PRIVATE _MSVC_STL_HARDENING=1)
+    target_compile_definitions(${target} PRIVATE ${bobCheckedStl})
 endforeach()
 
 if(BOB_TOOLING_ONLY)

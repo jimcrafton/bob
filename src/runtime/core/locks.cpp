@@ -10,11 +10,7 @@
 #include "platform.h"
 #include "runtimeInternal.h"
 #include "atomics.h"
-
-#include <intrin.h>
-
-// Always the instructions (cli, sti, pushfq), whatever the build's /Oi.
-#pragma intrinsic(_disable, _enable, __readeflags)
+#include "intrinsics.h"
 
 namespace atomic = bob::runtime::atomic;
 using namespace bob::runtime;
@@ -129,15 +125,15 @@ struct BobSemaphore {
 // Interrupts off, answering whether they were on (the flags' IF bit).
 uint64_t maskInterrupts()
 {
-    uint64_t flags = __readeflags();
-    _disable();
+    uint64_t flags = bob::runtime::intrinsic::readFlags();
+    bob::runtime::intrinsic::disableInterrupts();
     return flags;
 }
 
 void restoreInterrupts(uint64_t flags)
 {
     if ((flags & 0x200) != 0) {
-        _enable();
+        bob::runtime::intrinsic::enableInterrupts();
     }
 }
 

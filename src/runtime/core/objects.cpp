@@ -623,12 +623,11 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
     return cls->meta->create();
 }
 
-// The registry's brackets (see bob::abi::classRegistrySection). The linker sorts
-// `.bobcls$…` contributions by suffix and may pad between them with zeros.
-#pragma section(".bobcls$a", read)
-#pragma section(".bobcls$z", read)
-extern "C" __declspec(allocate(".bobcls$a")) const BobClass* const bobClassRegistryStart[] = {nullptr};
-extern "C" __declspec(allocate(".bobcls$z")) const BobClass* const bobClassRegistryEnd[] = {nullptr};
+// The registry's brackets (see bob::abi::classRegistrySection), defined for the
+// image's object format in the platform layer (platform/common/coffClassRegistry.cpp).
+// Each is a one-entry array; the classes lie between them, with zeros allowed.
+extern "C" const BobClass* const bobClassRegistryStart[];
+extern "C" const BobClass* const bobClassRegistryEnd[];
 
 // Each image that shares this runtime (a program and its bob DLLs, design §6.9) registers
 // its own registry range when it starts; the runtime's own brackets cover a statically

@@ -1,0 +1,61 @@
+# Linux, step 0 of the port (docs/bob-proposal-linux-port.md, LX-02): the shared runtime code and the tooling
+# libraries build with clang on Linux, and the tooling tests pass there. The Windows suites run on the
+# developer's machine (docs/building.md).
+name: linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  runtime:
+    name: runtime (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-debug, linux-release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+          pip install --user "cmake>=3.30"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: No operating system checks in the core
+        # porting.md: the core reaches the OS only through platform.h. Compiler checks belong in the wrappers.
+        run: |
+          if grep -rnE '_WIN32|_WIN64|__linux__|__APPLE__|_MSC_VER|__clang__|__GNUC__' src/runtime/core \
+               --include='*.cpp' --include='*.h' --include='*.inc' | grep -vE '^src/runtime/core/(atomics|intrinsics)\.h:'; then
+            echo "::error::src/runtime/core checks the OS or compiler outside atomics.h and intrinsics.h"
+            exit 1
+          fi
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+        working-directory: src/runtime/linux
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+        working-directory: src/runtime/linux
+
+  tooling:
+    name: tooling libraries and tests (clang)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+          pip install --user "cmake>=3.30"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: >
+          cmake -S . -B out/build/linux-tooling -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON
+      - name: Build
+        run: cmake --build out/build/linux-tooling
+      - name: bobToolingTests
+        run: out/build/linux-tooling/bin/bobToolingTests --gtest_brief=1

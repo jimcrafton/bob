@@ -205,8 +205,8 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 
 | Step | ID | Task |
 |---|---|---|
-| 0 (S) | LX-01 | Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
-| 0 | LX-02 | Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
+| 0 (S) ✅ | LX-01 | **Done 2026-12-28.** Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
+| 0 ✅ | LX-02 | **Done 2026-12-28** (`.github/workflows/linux.yml`, `src/runtime/linux`). Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
 | 1 (M) | LX-03 | `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4) |
 | 1 | LX-04 | The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2) |
 | 1 | LX-05 | The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. First: check that unused classes still drop out (`!associated`, LP §3.3) |

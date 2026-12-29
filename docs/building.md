@@ -66,6 +66,29 @@ written to bob's folder.
 the sources of the three libraries (and `src/shared/abi.h`), and `bobc --version` prints it as `front end <id>`. The build
 makes it (`cmake/frontEndId.cmake`), again whenever one of those files changes. Line endings don't count; comments do.
 
+## Linux
+bob is being ported to hosted Linux x86-64 (`bob-proposal-linux-port.md`, roadmap "Linux port (LX)"). So far, on Linux with
+clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: `pip install cmake`):
+
+- **The tooling libraries and `bobToolingTests`.** Module scanning is turned off, as bob has no C++ modules and Ubuntu's
+  clang has no `clang-scan-deps` beside it:
+  ```
+  cmake -S . -B out/build/linux-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ \
+        -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON
+  cmake --build out/build/linux-tooling && out/build/linux-tooling/bin/bobToolingTests
+  ```
+  With GCC or Clang, warnings are `-Wall -Wextra` (less `-Wmissing-field-initializers`) and the checked copies use
+  `_GLIBCXX_ASSERTIONS`.
+- **The runtime's shared code** (the core, `crtSupport.cpp`, `pageHeap.cpp`), a project of its own in `src/runtime/linux`,
+  built with `-Werror`. The Linux platform layer and `libbobrt.a` come with step 1:
+  ```
+  cd src/runtime/linux && cmake --preset linux-release && cmake --build --preset linux-release
+  ```
+
+`.github/workflows/linux.yml` does both on every push, and fails if anything in `src/runtime/core` other than
+`atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the runtime for Windows and `bobTests` still need
+MSVC.
+
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
 |---|---|
