@@ -1,0 +1,74 @@
+# bench: sort 200,000 strings of 10 to 22 bytes (the same quicksort written in bob), then check the order
+program sortStrings, 1.0.0
+{
+    generic [T: type] {
+        requires T { msg < (other: T) -> bool; }
+        extends array of: T {
+            # Quicksort around the median of three; short stretches by insertion.
+            @[mutating] msg sortFrom: (first: int64) to: (last: int64) {
+                low := first;
+                high := last;
+                while high - low > 16 {
+                    middle := low + (high - low) / 2;
+                    if (self at: middle) < (self at: low) { self swap: middle with: low; }
+                    if (self at: high) < (self at: low) { self swap: high with: low; }
+                    if (self at: high) < (self at: middle) { self swap: high with: middle; }
+                    pivot := self at: middle;
+                    i := low;
+                    j := high;
+                    while i <= j {
+                        while (self at: i) < pivot { i := i + 1; }
+                        while pivot < (self at: j) { j := j - 1; }
+                        if i <= j {
+                            self swap: i with: j;
+                            i := i + 1;
+                            j := j - 1;
+                        }
+                    }
+                    if j - low < high - i {
+                        self sortFrom: low to: j;
+                        low := i;
+                    }
+                    else {
+                        self sortFrom: i to: high;
+                        high := j;
+                    }
+                }
+                for next in low + 1 to: high {
+                    value := self at: next;
+                    hole := next;
+                    while hole > low and value < (self at: hole - 1) {
+                        before := self at: hole - 1;
+                        self at: hole put: before;
+                        hole := hole - 1;
+                    }
+                    self at: hole put: value;
+                }
+            }
+            @[mutating] msg swap: (a: int64) with: (b: int64) {
+                held := self at: a;
+                other := self at: b;
+                self at: a put: other;
+                self at: b put: held;
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        items: array of: string;
+        seed: int64 := 1;
+        for i in 1 to: 200000 {
+            seed := (seed * 16807) % 2147483647;
+            items add: "customer-\(seed)" + (if seed % 2 = 0 { "-ab" } else { "" });
+        }
+        items sortFrom: 0 to: items count - 1;
+        total: int64 := 0;
+        for i in 1 to: items count - 1 {
+            if (items at: i) < (items at: i - 1) {
+                return 1;
+            }
+            total := (total * 31 + ((items at: i) bytes at: 9)) % 1000003;
+        }
+        return total asInt32;
+    }
+}

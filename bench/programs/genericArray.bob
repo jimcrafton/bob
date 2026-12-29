@@ -1,0 +1,36 @@
+# bench: a generic `extends array of: T` message that finds the largest of 1,000,000 elements, 50 times each for int64 and real64
+program genericArray, 1.0.0
+{
+    generic [T: type] {
+        requires T { msg > (other: T) -> bool; }
+        extends array of: T {
+            msg largestIndex -> int64 {
+                best: int64 := 0;
+                for i in 1 to: self count - 1 {
+                    if (self at: i) > (self at: best) {
+                        best := i;
+                    }
+                }
+                return best;
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        whole: array of: int64;
+        real: array of: real64;
+        seed: int64 := 1;
+        for i in 1 to: 1000000 {
+            seed := (seed * 16807) % 2147483647;
+            whole add: seed;
+            real add: seed asReal64 / 7.0;
+        }
+        total: int64 := 0;
+        for pass in 1 to: 50 {
+            whole at: pass put: pass;
+            real at: pass put: 0.5;
+            total := total + whole largestIndex + real largestIndex;
+        }
+        return (total % 1000003) asInt32;
+    }
+}

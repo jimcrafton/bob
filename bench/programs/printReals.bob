@@ -1,0 +1,16 @@
+# bench: printString of 5,000,000 real64s with up to three decimals
+program printReals, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        total: int64 := 0;
+        seed: int64 := 1;
+        for i in 1 to: 5000000 {
+            seed := (seed * 16807) % 2147483647;
+            value := ((seed % 1000000) * 8 + 1) asReal64 / 8.0;
+            printed := value printString;
+            bytes := printed bytes;
+            total := total + bytes count + (bytes at: 0) + (bytes at: bytes count - 1);
+        }
+        return (total % 1000003) asInt32;
+    }
+}

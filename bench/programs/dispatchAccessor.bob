@@ -1,0 +1,31 @@
+# bench: 100,000,000 reads of a field whose getter a subclass overrides, over 1,000 objects of both classes
+program dispatchAccessor, 1.0.0
+{
+    class Account {
+        public { balance: int64; }
+    }
+    class Bonus inherits Account {
+        @[override] msg balance -> int64 { return super balance + 5; }
+    }
+
+    msg main: (args: array) -> int32 {
+        accounts: array of: Account;
+        seed: int64 := 1;
+        for i in 1 to: 1000 {
+            seed := (seed * 16807) % 2147483647;
+            if seed % 2 = 0 {
+                accounts add: (Account balance: i);
+            }
+            else {
+                accounts add: (Bonus balance: i);
+            }
+        }
+        total: int64 := 0;
+        for pass in 1 to: 100000 {
+            for account in accounts {
+                total := total + account balance;
+            }
+        }
+        return (total % 1000003) asInt32;
+    }
+}
