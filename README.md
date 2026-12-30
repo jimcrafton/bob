@@ -42,3 +42,6 @@ out\build\x64-release\bin\bobc.exe hello.bob
 | [roadmap.md](docs/roadmap.md), [project-tracker.xlsx](docs/project-tracker.xlsx) | what's built, what's left and the backlog |
 
 The other files in `docs/`, the `bob-*` and `proposals*` ones, are proposals, plans and dated reviews. They keep the syntax and state of their time.
+
+## Licence
+[MIT](LICENSE).

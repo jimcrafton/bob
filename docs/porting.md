@@ -21,7 +21,7 @@ A bob executable is three things linked together:
  └─────────────────────────────────────────────┘
 ```
 
-A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; the Linux CI job checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
+A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; `tools/check.py` checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
 
 ## 2. What the platform layer provides
 

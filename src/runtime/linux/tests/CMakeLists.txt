@@ -32,6 +32,6 @@ add_dependencies(bobRuntimeProgram bobTestPlugin bobTestPluginNeedsFunction bobT
 
 add_executable(bobRuntimeTests runtimeTests.cpp)
 target_compile_options(bobRuntimeTests PRIVATE -Wall -Wextra -Werror)
-# So that it also runs where glibc is older than the one here (the CI job's glibc 2.34 container).
+# So that it also runs where glibc is older than the one here (the glibc 2.34 container of tools/check.py).
 target_link_options(bobRuntimeTests PRIVATE -static)
 add_test(NAME bobRuntimeTests COMMAND bobRuntimeTests $<TARGET_FILE:bobRuntimeProgram>)

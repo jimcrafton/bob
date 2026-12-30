@@ -37,7 +37,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 | 28 ✅ | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 ✅ | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
-| 31 (S) | Solid ground: CI, sanitizers for the front end, download hash, licence | RV step 0; S9, I6, I8 | — | — |
+| 31 (S) | Solid ground: local checks (`tools/check.py`), sanitizers for the front end, download hash, licence | RV step 0; S9, I6, I8 | — | — |
 | 32 (S) | Finish what's decided: generic classes constructed in an expression | RV step 1; L3 | — | 31 |
 | 33 (S–M) | Cheap fixes: unused locals, constant traps, counts, hash seed, load order, block warning | RV step 2; L1, L4, L8, S4, S7, S8, S10 | §3 | 31 |
 | 34 (M–L) | Check what the compiler trusts: `--check-escapes`, a debug heap, runtime sanitizers, leaks that name their cycle | RV step 3; L2, S3, S6, I4, I5; R31 §2a | — | 31 |
@@ -240,12 +240,12 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | ID | Task | Source |
 |---|---|---|
 | P31-01 ✅ | Both suites run, debug and release, and recorded in the tracker. **Done 2026-12-29** (`308fcba`: bobTests 1031/1031, bobToolingTests 155/155) | RV step 0 |
-| P31-02 | CI, a Windows job: build and both suites. Written 2026-12-29 (`.github/workflows/windows.yml`, release only, with an LLVM of its own); done when its first run on GitHub passes | RV step 0; I6 |
-| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. Written 2026-12-29 as two more jobs in `.github/workflows/linux.yml`, and tried in WSL; done when their first run on GitHub passes. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
-| P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang in CI; GCC isn't refused, but isn't tried in CI | RV step 0; I8 |
+| P31-02 ✅ | `tools/check.py`, the Windows part: the release build and both suites, on this machine; no hosted CI (user). **Done 2026-12-29** | RV step 0; I6 |
+| P31-03 ✅ | `tools/check.py`, the Linux part, through WSL: the runtime and its tests, the three front-end libraries with clang and under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. A leak, a bad read and an overflow planted in the analyzer each failed it. `tools/hooks/pre-push` runs the quick mode, for whoever installs it. **Done 2026-12-29** | RV step 0; I6 |
+| P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang in `tools/check.py`; GCC isn't refused, but isn't tried there | RV step 0; I8 |
 | P31-05 ✅ | A hash check on the metadata download in `CMakeLists.txt`. **Done 2026-12-29**, with `file(SHA256)`: `EXPECTED_HASH` also stops configuring when there's no network | RV step 0; S9 |
 | P31-06 ✅ | README. **Done 2026-12-28** (`36ef08c`) | RV step 0 |
-| P31-07 | A licence for bob (the user picks which) | RV step 0 |
+| P31-07 ✅ | A licence for bob. **Done 2026-12-29**: MIT (`LICENSE`) | RV step 0 |
 
 ### Phase 32 — finish what's decided
 | ID | Task | Source |
@@ -272,7 +272,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 ### Phase 34 — check what the compiler trusts
 | ID | Task | Source |
 |---|---|---|
-| P34-01 | `--check-escapes`: objects placed on the stack get real counts, and leaving the scope traps if anything still refers to one. The `run` corpus and the examples run with it in CI. **Done when:** an escape bug planted by a switch only the tests have is caught | RV step 3; S3, I4 |
+| P34-01 | `--check-escapes`: objects placed on the stack get real counts, and leaving the scope traps if anything still refers to one. The `run` corpus and the examples run with it in `tools/check.py`. **Done when:** an escape bug planted by a switch only the tests have is caught | RV step 3; S3, I4 |
 | P34-02 | A debug heap: poison on free, a short quarantine, traps for a double free and a bad pointer. It makes P34-01's failures visible | RV step 3; S6 |
 | P34-03 | A host build of `runtime/core` and `pageHeap` under ASan, UBSan and TSan with tests of its own: arrays, tables, strings, Unicode decoding, frees across threads, task queues. LX-11 runs the task tests under TSan on Linux, so agree on one harness | RV step 3; I5 |
 | P34-04 | The two `@[mutating]` cases from L2 added to `run/mutating.bob`: a block that assigns the receiver's variable while the message runs, for a record and for a payload enum inside `case self`. Tried 2026-12-29: both are accepted, and the enum case prints the right text | RV step 3; L2 |
@@ -403,7 +403,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | Step | ID | Task |
 |---|---|---|
 | 0 (S) ✅ | LX-01 | **Done 2026-12-28.** Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
-| 0 ✅ | LX-02 | **Done 2026-12-28** (`.github/workflows/linux.yml`, `src/runtime/linux`). Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
+| 0 ✅ | LX-02 | **Done 2026-12-28** (`src/runtime/linux`; the checks are in `tools/check.py`). Linux checks, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in the checks, and the Windows suites still pass |
 | 1 (M) ✅ | LX-03 | **Done 2026-12-29** (building.md "Linux"). `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4). The built-in name `Target`'s Linux values and `sema.notOnTarget` are TG-06, which waits for TG-01 and TG-02 on main: until then `apartment:` and other Windows-only features aren't refused for Linux |
 | 1 ✅ | LX-04 | **Done 2026-12-29** (building.md "Linux", `src/runtime/platform/linux`). The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2). 160 of the 185 `run` programs already pass at `-O0` and `-O2`; the rest need the registry (6), files (1), threads (10), Linux versions (6) or records to C (2) |
 | 1 ✅ | LX-05 | **Done 2026-12-29** (`platform/classRegistry.h`, `platform/linux/msgSend.S`). The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. Classes nothing refers to stay in the registry, as on Windows, where the plan had them drop out (LP §3.3). 168 of the 187 `run` programs pass at `-O0` and `-O2`; the rest need files (1), threads (10), Linux versions (6) or records to C (2) |
@@ -418,7 +418,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; until then a record by value in a Linux C signature is `sema.unsupported` |
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
 | 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
-| 5 | LX-17 | `bobTests` natively in CI. **Done when:** both suites pass on Linux, Windows-only tests listed |
+| 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |
 | 6 (S, M) | LX-18 | DWARF: line numbers, names and variables |
 | 6 | LX-19 | `lldb` and `gdb` display scripts for strings, containers and optionals |
 | 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
@@ -457,7 +457,7 @@ From R31 §3 C. LLVM takes 70% of an `-O0` compile and 97% of an `-O2` one, so t
 | ID | Task | Size, when |
 |---|---|---|
 | CS-01 | IR instructions for each bob line against clang's, by kind; a script in `tools/bench`, its table in `benchmarks.md` | S, any time |
-| CS-02 | `verifyModule` only in debug builds of `bobc` and with `--verify-ir`, which CI always passes. About 4% of an `-O0` compile | S, any time |
+| CS-02 | `verifyModule` only in debug builds of `bobc` and with `--verify-ir`, which `tools/check.py` always passes. About 4% of an `-O0` compile | S, any time |
 | CS-03 | A fairer benchmark: C++ with a file for each class and the headers real code includes; more generics on bob's side | S, any time |
 | CS-04 | Less IR at `-O0`, guided by CS-01. P12-59 did part of it: traps sit at the end of their function and checks that can't fail are gone (code −15%) | M, after CS-01 |
 | CS-05 | Several threads for one unit: N LLVM modules, optimized and compiled at once, with the same output whatever N is. `--jobs=` already means modules at once with `--make`, so decide how the two share the processors | M, after CS-02 |
@@ -515,7 +515,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
 | LD1 | libc for hosted Linux? | LX | **Decided 2026-12-28** (user): yes, only as the way into the OS; bob keeps its own allocator, strings, containers, formatting and `memcpy` |
-| LD2 | Oldest glibc | LX-04 | **Decided 2026-12-28** (user): 2.34 (threads and `dlopen` inside `libc.so.6`, one stub); a 2.34 container in CI |
+| LD2 | Oldest glibc | LX-04 | **Decided 2026-12-28** (user): 2.34 (threads and `dlopen` inside `libc.so.6`, one stub); a 2.34 container in `tools/check.py` |
 | LD3 | One program for both systems | LX-12 | **Decided 2026-12-28** (user, revised): a module per system in `platform/windows/` and `platform/linux/`; for a few lines an ordinary `if` or `case` on the built-in `Target`; no `#if`. `Target`, the folder search and build options come from main (`bob-proposal-target-and-build-options.md`, TG-01 to TG-05), not this branch |
 | LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user, revised): a Windows-only feature such as `apartment:` is `sema.notOnTarget` on Linux, later only in code the target keeps, with every "not on this target" error sent through one function (TG-02, TG-06); `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
 | LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |

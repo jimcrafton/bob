@@ -203,7 +203,7 @@ module comServer, 1.0.0
 ### 5.3 Keeping the versions the same
 Building for Windows can't see that the Linux `clipboard` lacks a message. Two things help:
 - **`bobc --check-targets=windows,linux app.bob`** checks the program for each target in turn, without generating code. Errors name the target.
-- **CI** runs it on every change, so a missing message is found without a Linux machine.
+- **`tools/check.py`** runs it before a push, so a missing message is found without a Linux machine.
 
 It also needs to compare the versions' exported interfaces, since a message nobody calls yet would otherwise go unnoticed. The comparison behind `--compare-interface` can do that. A message meant for one system only goes in a module with another name.
 
@@ -267,7 +267,7 @@ S is a day or less, M a few days.
 | Risk | Answer |
 |---|---|
 | Shared files fill up with `if Target os` | The book teaches modules first, and `if` for a few lines |
-| Features tested on one build only | CI builds with `--cpu=baseline` and `--cpu=v3` |
+| Features tested on one build only | `tools/check.py` builds with `--cpu=baseline` and `--cpu=v3` |
 | A decided condition changes what a program does | It can't: the same condition is true or false either way. Test each program with folding on and off |
 
 ## 11. Documents to change

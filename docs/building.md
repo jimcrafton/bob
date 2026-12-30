@@ -11,7 +11,7 @@
 
 Debug builds of bob must link against the **Debug** LLVM build and Release builds against the **Release** build. MSVC's debug and release C runtimes and STL layouts can't be mixed, which is why the presets point at different LLVM roots.
 
-The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. `.github/workflows/windows.yml` has the commands to build a small Release LLVM from source. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
+The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. [A small Release LLVM](#a-small-release-llvm-from-source) can be built from source instead. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
 
 ## Presets
 | Preset | Build type | LLVM root |
@@ -37,6 +37,22 @@ LLVM must be built by the same MSVC version that builds bob. Visual Studio updat
 To catch this, configuring bob builds and runs `cmake/llvmAbiCheck.cpp` against the LLVM libraries (`cmake/checkLlvmAbi.cmake`). It creates a function, adds a named instruction and reads its parent block back. If that fails, configuration stops; rebuild LLVM with the current Visual Studio and configure again. The check runs again only when the LLVM root, the compiler version or the build type changes. `-DBOB_CHECK_LLVM_ABI=OFF` skips it.
 
 To see which compiler built an LLVM, look at the `CMAKE_CXX_COMPILER` path (it names the MSVC version, e.g. `MSVC/14.51.36231`) in `CMakeFiles/<cmake version>/CMakeCXXCompiler.cmake` in the LLVM build folder, and compare it with `cl` in a developer prompt.
+
+### A small Release LLVM from source
+This has only what bob's build and tests use, and takes about 15 minutes with 24 processors. From a VS developer prompt, in an
+empty folder:
+```
+curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/llvm-project-23.1.2.src.tar.xz
+mkdir source
+C:\Windows\System32\tar.exe -xf llvm-project-23.1.2.src.tar.xz -C source --strip-components 1 --exclude "*/test/*" --exclude "*/unittests/*" --exclude "*/mlgo-utils/*.py" "*/llvm" "*/lld" "*/clang" "*/libc" "*/cmake" "*/third-party" "*/libunwind"
+cmake -S source/llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:/code/LLVM-23.1.2 ^
+  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_DIA_SDK=OFF ^
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF ^
+  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-headers;llvm-libraries;cmake-exports;lld;llvm-dlltool;llvm-pdbutil;libclang;libclang-headers"
+cmake --build build --target install-distribution
+```
+The files `tar` leaves out are ones Windows can't unpack, or that nothing here needs.
 
 ## Command line
 From a VS developer prompt (`vcvars64.bat`):
@@ -113,25 +129,33 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
-The first two also run in [CI](#ci). The compiler, the runtime for Windows and `bobTests` still need MSVC.
+The compiler, the runtime for Windows and `bobTests` still need MSVC.
 
-## CI
-GitHub runs these on every push and pull request:
+## Checks before pushing
+bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
+```
+python tools/check.py              # everything
+python tools/check.py --quick      # no sanitizers, no fuzzing
+python tools/check.py --windows    # only the Windows part; --linux: only the Linux part
+```
+It prints a line for each step, with its time, and exits with 1 if one failed. The whole output of each step is in
+`out/check`. The Windows and Linux parts run at the same time, each with half the processors; the sanitizers and the fuzzing wait for the Windows part.
 
-| Job | What it does |
+| Part | Steps |
 |---|---|
-| `windows` | `x64-release` and both suites. No debug build: that needs a second LLVM. |
-| `linux`, runtime | the runtime for Linux programs, debug and release, and its tests, also on glibc 2.34. Fails if anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
-| `linux`, tooling | the tooling libraries with clang, and `bobToolingTests` |
-| `linux`, sanitizers | `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer. `Tooling.RunProgramsHaveNoErrors` analyzes every `run` program |
-| `linux`, fuzz | five minutes of [fuzzing](#fuzzing), with four processes. An input that fails is kept as the run's `fuzz-found` artifact |
+| Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
+| Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
+| | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
+| | the tooling libraries with clang, `bobToolingTests`, and every `run` program through the analyzer (`Tooling.RunProgramsHaveNoErrors`) |
+| | not in quick mode: `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) with four processes. An input that fails is kept in `out/fuzz/found` |
 
-- **The Windows job builds its own LLVM**, with the runner's MSVC, for the reason under
-  [LLVM and the MSVC version](#llvm-and-the-msvc-version), and caches it. It builds again when the runner gets a new MSVC,
-  when `LLVM_VERSION` in `windows.yml` changes, or when GitHub has dropped the cache (after a week without use).
-- **To change what goes into that LLVM**, also raise the number at the end of the cache's `key`.
-- **Skipped in the Windows job:** what needs WSL, QEMU or the bundled Python, so programs for Linux run only on a
-  developer's machine.
+- **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
+- **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
+- **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
+  builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
+  is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.
+- **A pre-push hook** runs quick mode before each `git push`. To install it, once for each clone:
+  `git config core.hooksPath tools/hooks`. `git push --no-verify` goes without it.
 
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
@@ -266,7 +290,7 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
 - **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
-  `ulimit -s 65536` first, because the sanitizers' stack frames are large. `linux.yml` has the whole command.
+  `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
 
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:
