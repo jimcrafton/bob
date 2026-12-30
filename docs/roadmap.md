@@ -251,7 +251,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | ID | Task | Source |
 |---|---|---|
 | P32-01 | Construct a generic class in an expression: `b := Box of: string v: "x"`, today `sema.genericArguments` unless there's an `@[alias]` | RV step 1; L3 |
-| P32-02 | `design.md` §4.5 brought up to date: it still opens with "inferred, not written". The header of `semantics.md` is current (2026-12-28) | RV step 1 |
+| P32-02 ✅ | `design.md` §4.5 brought up to date: it opened with "inferred, not written". **Done 2026-12-29**. The header of `semantics.md` is current (2026-12-28) | RV step 1 |
 | P32-03 ✅ | The rest of the review's step 1. **Done 2026-12-28**: blank names (GN-14), `block { … }` types (GN-15), record fields meeting requirements (GN-16), weak blanks (GN-17), `requires` with a class (GN-18), blanks as keys with `hash` (GN-19). `Delegate`, `EditedRuns` and `Cache` run under the leak check (`run/genericTrio.bob`) | RV step 1 |
 
 ### Phase 33 — cheap fixes

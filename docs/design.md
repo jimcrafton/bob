@@ -471,40 +471,42 @@ Rules:
 ### 4.5 Built-in first-class types
 `string`, `array`, `dictionary`, `hashtable`, `set`, `slice` (bounds-checked view), tuples, blocks.
 
-**[Decided]** Container element types are inferred, not written. There are no angle brackets in bob source.
-| Type | Keys | Values / elements |
-|---|---|---|
-| `array` | integer index | inferred |
-| `dictionary` | always `string` | inferred |
-| `hashtable` | inferred | inferred |
-| `set` | — | inferred (stored as a bitmask when the element type is an enum, §4.6) |
+**[Decided, brought up to date 2026-12-29]** Element types are inferred where a value shows them, and can always be written. There are no angle brackets in bob source. `semantics.md` § Containers has the rules.
+| Type | Written | Keys | Bare, as `x: array;` |
+|---|---|---|---|
+| `array` | `array of: T` | integer index | inferred |
+| `dictionary` | `dictionary of: V` | always `string` | inferred |
+| `hashtable` | `hashtable keys: K values: V` | `K` | both inferred |
+| `set` | `set of: T` | — | inferred (stored as a bitmask when the element type is an enum, §4.6) |
 
-Inference is still fully static. Every container has one concrete element type, known at compile time:
+Either way every container has one concrete element type, known at compile time:
 ```
-a := [1, 2, 3];              # local: from the literal → int32
-b: array;                    # local: from first use
+a := [1, 2, 3];              # from the literal → int32
+b: array;                    # from the first thing stored
 b add: "hi";                 #   → string
+c: array of: string;         # written; needed when nothing is ever stored
 
-msg sum: nums:array -> int64 {           # parameter: the message is specialised per element
-    total := 0;                          # type used at its call sites (checked per use)
-    nums do: { [n] total := total + n; };
+msg sum: (nums: array of: int32) -> int64 {   # a parameter always writes it
+    total: int64 := 0;
+    for n in nums { total := total + n; }
     return total;
 }
 
-msg names -> array { ... }               # return: from the return statements
+msg names -> array { return ["Ada"]; }        # a result: written, or from what's returned
 
 class Inventory {
-    private { items: array; }           # field: from the class's own messages
-    msg add: p:Part { items add: p; }   #   → Part
+    private { items: array; }                 # a field: written, or from the class's own messages
+    msg add: (p: Part) { items add: p; }      #   → Part
 }
 ```
+A bare `(nums: array)` parameter was meant to give a version of the message for each element type. That was never built, and the generics below took its place: `generic [T: type] { extends array of: T { … } }` adds messages to arrays of any type.
 
 **[Decided]** The compiler chooses the representation from the element type:
 - **One element type**: raw contiguous storage (`[1, 2, 3]` is 3 × 4 bytes). No tags, boxing or dispatch. Values that convert to one type share it (`[1, 2.5]` is `real64`).
 - **All classes that share a superclass or protocol**: the element type is that class or protocol, stored as references with protocol dispatch.
 - **Mixed otherwise** is a compile error (`sema.mixedElementTypes`). **[Decided 2026-11-27]** Inferred closed unions (`[7, "x", 1.5]` → `int32 | string | real64`, narrowed with `case` or `ifKindOf:do:`) were built in phase 5 and removed: the type appeared without being asked for and couldn't be written down, and every value-handling feature (ARC, printing, layout, `meta`, interfaces, constants) had to special-case it, for little real use. Mixed data goes through a protocol; if dynamic data such as JSON becomes a real need, it gets a deliberate type (for example a `JsonValue` class hierarchy). An untagged C-style union for hardware overlays is a separate, `unsafe` systems feature (§6.4).
 
-**[Decided]** An optional annotation covers cases where inference can't decide (an array that's returned empty, a field only filled from outside the module). You write it only when the compiler asks for it, or to force a homogeneous container:
+**[Decided]** The element type has to be written on a parameter, and where inference can't decide (a container nothing is stored in, a field only filled from outside the module). Anywhere else it's optional:
 ```
 items: array of: Part;
 d: dictionary of: int32;
