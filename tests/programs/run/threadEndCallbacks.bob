@@ -1,0 +1,64 @@
+# expect-exit: 0
+# A C library's fiber-local storage callback may call bob as a thread ends (docs/semantics.md "Threads that C
+# started"), on bob's threads and on C's, before bob's own clean-up and after it.
+program threadEndCallbacks, 1.0.0
+{
+    type Ended := cFunction { uint64 };
+    type Body := cFunction { uint64 -> uint32 };
+    @[extern: "C", symbol: "FlsAlloc"] msg flsAlloc: (ended: Ended) -> uint32;
+    @[extern: "C", symbol: "FlsSetValue"] msg flsSet: (slot: uint32) to: (value: uint64) -> int32;
+    @[extern: "C", symbol: "CreateThread"] msg createThread: (attributes: uint64) stack: (stack: uint64) body: (body: Body) argument: (argument: uint64) flags: (flags: uint32) id: (id: uint64) -> uint64;
+    @[extern: "C", symbol: "CreateSemaphoreW"] msg createSemaphore: (attributes: uint64) count: (count: int32) most: (most: int32) name: (name: uint64) -> uint64;
+    @[extern: "C", symbol: "ReleaseSemaphore"] msg release: (semaphore: uint64) by: (by: int32) before: (before: uint64) -> int32;
+    @[extern: "C", symbol: "WaitForSingleObject"] msg waitFor: (handle: uint64) milliseconds: (milliseconds: uint32) -> uint32;
+
+    @[shareable] class Watcher {
+        public { gone: uint64 := 0; }
+        msg destroy { unsafe (threadEndCallbacks release: gone by: 1 before: 0); }
+    }
+    @[threadLocal] watcher: Watcher?;
+
+    # What the library's callback does: ordinary work, and a value of the thread's own.
+    msg cleanUp: (gone: uint64) {
+        watcher := Watcher gone: gone;
+        words: array of: string;
+        for i in 1 to: 200 { words add: "a string that isn't kept inline " + i printString; }
+        check that: words count = 200;
+    }
+
+    # `both` is the semaphore and the slot in one number.
+    msg begin: (both: uint64) {
+        unsafe (self flsSet: (both % 65536) asUInt32 to: both / 65536);
+    }
+
+    # Each thread's value is released: the callback's own, however late it was made.
+    msg endThreads: (both: uint64) gone: (gone: uint64) {
+        for i in 1 to: 20 {
+            t := { self begin: both; return i; } startOnNewThread;
+            check that: t wait = i;
+            unsafe { check that: (self waitFor: gone milliseconds: 10000) = 0; }
+        }
+        for i in 1 to: 20 {
+            unsafe {
+                thread := self createThread: 0 stack: 0 body: { [b] threadEndCallbacks begin: b; return 0; } argument: both flags: 0 id: 0;
+                check that: (self waitFor: thread milliseconds: 60000) = 0;
+                check that: (self waitFor: gone milliseconds: 0) = 0;
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            gone := self createSemaphore: 0 count: 0 most: 1000 name: 0;
+            # Windows runs the callbacks by slot: this one comes before bob's, which it makes for the first C
+            # thread, and the next one after it.
+            before := self flsAlloc: { [value] threadEndCallbacks cleanUp: value; };
+            self endThreads: gone * 65536 + before asUInt64 gone: gone;
+            after := self flsAlloc: { [value] threadEndCallbacks cleanUp: value; };
+            check that: after > before;
+            self endThreads: gone * 65536 + after asUInt64 gone: gone;
+            check that: (self waitFor: gone milliseconds: 0) = 258;
+        }
+        return 0;
+    }
+}
