@@ -1402,7 +1402,7 @@ msg load: (path: string) -> int64 {
 | `Console readLine` | `string?` | One line of stdin without `\n`/`\r\n`; nil at the end. Invalid UTF-8 becomes U+FFFD. A console's input is converted from UTF-16 |
 | `Console writeTrace` | — | The current error-return trace to stderr; allocates nothing (see "Error-return traces") |
 | `Console trace` | `array of: TraceStep` | The same steps as values, oldest first; empty when traces are off |
-| `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter) |
+| `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter; on Linux `CLOCK_MONOTONIC`, which stops while the machine sleeps) |
 | `Clock wallNanoseconds` | `int64` | Since 1970-01-01 UTC |
 | `Clock nanosecondsToRun: { … }` | `int64` | The block is inlined |
 | `File readText: path` | `string`, fails | The whole file; not valid UTF-8 → `invalidUtf8` |
@@ -1421,6 +1421,11 @@ msg load: (path: string) -> int64 {
 - **Closing.** A `File` is an object (it can sit in fields and containers, and `File?` is nil-able). It has one private field, its handle. Its last release closes the handle, so files close deterministically, like RAII. `close` does it early.
   - After `close`, and on a default-constructed `File`, every operation fails with `closed`.
   - Windows opens files shared for reading, so a second open for writing while one is held fails with `accessDenied`.
+- **On Linux** (`--target=linux`):
+  - Nothing locks an open file: a second open for writing succeeds, and both write.
+  - Failures give the same `IoError` as on Windows. `accessDenied` is also a folder, a read-only file system, a program that's running, or reading a file opened for writing (and the other way round). A full disk is `other`.
+  - The folder separator is `/`, which Windows takes too. Names are case-sensitive on most file systems.
+  - `File readText:` and `readBytes:` read as many bytes as the file's size says. Files in `/proc` and `/sys`, pipes and devices say 0 or a wrong size, so read those with `File open:` and `readInto:` until it answers 0.
 - **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
 - **Freestanding** (`--profile=freestanding|uefi`):
   - `Console` writes through the `write:` hook, and `readLine` is always nil.

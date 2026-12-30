@@ -4562,7 +4562,7 @@ TEST_F(EndToEnd, ConsoleFileAndClock)
         std::string errPath = workPath("io.err");
         std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(input), llvm::StringRef(outPath), llvm::StringRef(errPath)};
         std::string directory(workDir_);
-        llvm::StringRef args[] = {options.outputPath, directory};
+        llvm::StringRef args[] = {options.outputPath, directory, "exclusive"};
         std::string error;
         int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
         auto read = [](const std::string& path) {

@@ -228,6 +228,152 @@ bool tooMuchIsRefused()
     return good;
 }
 
+// Files, in the scratch directory args[1]: `scratch/` + name.
+struct Path {
+    uint8_t bytes[512];
+    uint64_t count = 0;
+
+    Path(const BobStr& directory, const char* name)
+    {
+        for (uint64_t i = 0; i < bobStrCount(&directory); ++i) {
+            bytes[count++] = bobStrBytes(&directory)[i];
+        }
+        bytes[count++] = '/';
+        for (uint64_t i = 0; i < lengthOf(name); ++i) {
+            bytes[count++] = static_cast<uint8_t>(name[i]);
+        }
+    }
+};
+
+using bob::abi::FileMode;
+using bob::abi::IoError;
+
+int64_t open(const Path& path, FileMode mode, IoError& error)
+{
+    int32_t code = 0;
+    const int64_t handle = bob::runtime::platformFileOpen(path.bytes, path.count, static_cast<int32_t>(mode), &code);
+    error = static_cast<IoError>(code);
+    return handle;
+}
+
+bool openFails(const Path& path, FileMode mode, IoError expected)
+{
+    IoError error = IoError::none;
+    return open(path, mode, error) == 0 && error == expected;
+}
+
+const uint8_t* bytesOf(const char* text)
+{
+    return reinterpret_cast<const uint8_t*>(text);
+}
+
+// Answers the number of the first check that fails, or 0. `isRoot`: permissions don't stop it.
+int32_t filesWork(const BobStr& directory, bool isRoot)
+{
+    using namespace bob::runtime;
+    const Path notes(directory, "notes");
+    IoError error = IoError::none;
+    int32_t code = 0;
+    uint8_t buffer[16] = {};
+
+    // Not there: read and readWrite don't create, nor does a missing folder or a file used as one.
+    if (!openFails(notes, FileMode::read, IoError::notFound) || !openFails(notes, FileMode::readWrite, IoError::notFound) ||
+        !openFails(Path(directory, "none/notes"), FileMode::write, IoError::notFound)) {
+        return 1;
+    }
+    int64_t file = open(notes, FileMode::write, error);
+    if (file == 0 || !platformFileWrite(file, bytesOf("abcdef"), 6, &code) || platformFileSize(file, &code) != 6) {
+        return 2;
+    }
+    // Reading what's open for writing.
+    if (platformFileRead(file, buffer, 1, &code) != -1 || static_cast<IoError>(code) != IoError::accessDenied) {
+        return 3;
+    }
+    platformFileClose(file);
+    if (!openFails(Path(directory, "notes/inside"), FileMode::read, IoError::notFound)) {
+        return 4;
+    }
+    file = open(notes, FileMode::append, error);
+    if (file == 0 || !platformFileSeek(file, 0, &code) || !platformFileWrite(file, bytesOf("ghi"), 3, &code)) {
+        return 5;
+    }
+    platformFileClose(file);
+    file = open(notes, FileMode::readWrite, error);
+    code = 0;
+    if (file == 0 || !platformFileSeek(file, 5, &code) || platformFileRead(file, buffer, 16, &code) != 4 || buffer[0] != 'f' || buffer[3] != 'i' ||
+        platformFileRead(file, buffer, 16, &code) != 0 || !platformFileSeek(file, 0, &code) || !platformFileWrite(file, bytesOf("X"), 1, &code) || code != 0) {
+        return 6;
+    }
+    platformFileClose(file);
+    file = open(notes, FileMode::read, error);
+    if (file == 0 || platformFileSize(file, &code) != 9 || platformFileWrite(file, bytesOf("x"), 1, &code) || static_cast<IoError>(code) != IoError::accessDenied) {
+        return 7;
+    }
+    platformFileClose(file);
+    // Folders, in every mode.
+    const FileMode modes[] = {FileMode::read, FileMode::write, FileMode::append, FileMode::readWrite};
+    for (FileMode mode : modes) {
+        if (!openFails(Path(directory, "folder"), mode, IoError::accessDenied)) {
+            return 8;
+        }
+    }
+    if (!isRoot && (!openFails(Path(directory, "secret"), FileMode::read, IoError::accessDenied) ||
+                    !openFails(Path(directory, "folder/locked/new"), FileMode::write, IoError::accessDenied))) {
+        return 9;
+    }
+    // A full disk, and a symbolic link that leads to itself.
+    static const uint8_t fullName[] = "/dev/full";
+    file = platformFileOpen(fullName, sizeof(fullName) - 1, static_cast<int32_t>(FileMode::write), &code);
+    code = 0;
+    if (file == 0 || platformFileWrite(file, bytesOf("x"), 1, &code) || static_cast<IoError>(code) != IoError::other) {
+        return 10;
+    }
+    platformFileClose(file);
+    if (!openFails(Path(directory, "loop"), FileMode::read, IoError::other)) {
+        return 11;
+    }
+    // Names that can't be: a part over 255 bytes, a NUL, and a path over 4095.
+    char longName[300];
+    for (char& c : longName) {
+        c = 'n';
+    }
+    longName[299] = '\0';
+    static uint8_t longPath[5000];
+    for (uint8_t& c : longPath) {
+        c = '/';
+    }
+    Path cut = notes;
+    cut.bytes[cut.count++] = 0;
+    code = 0;
+    if (!openFails(Path(directory, longName), FileMode::write, IoError::notFound) || !openFails(cut, FileMode::read, IoError::notFound) ||
+        platformFileOpen(longPath, sizeof(longPath), 0, &code) != 0 || static_cast<IoError>(code) != IoError::notFound) {
+        return 12;
+    }
+    return 0;
+}
+
+// Prints how each library loads: args[1] and on.
+void loadLibraries(const BobStr* first, const BobStr* last)
+{
+    for (const BobStr* path = first; path < last; ++path) {
+        int32_t code = 0;
+        void* library = bob::runtime::platformLoadLibrary(bobStrBytes(path), bobStrCount(path), &code);
+        print(library != nullptr ? "loaded" : code == static_cast<int32_t>(IoError::notFound) ? "notFound" : code == static_cast<int32_t>(IoError::other) ? "other" : "?");
+        print("\n");
+    }
+}
+
+bool clocksRun()
+{
+    using namespace bob::runtime;
+    const int64_t start = platformMonotonicNanoseconds();
+    int64_t now = start;
+    for (int i = 0; i < 100000000 && now == start; ++i) {
+        now = platformMonotonicNanoseconds();
+    }
+    return start > 0 && now > start && platformWallNanoseconds() > 1700000000000000000;
+}
+
 // libc's start-up runs the first; `exit` runs the second, and a trap's `_exit` doesn't.
 __attribute__((constructor)) void begin()
 {
@@ -284,6 +430,24 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "classes")) {
         return !sendsReachTheirMethods() ? 1 : !classesAreListed() ? 2 : 0;
+    }
+    if (is(args[0], "files")) {
+        return filesWork(args[1], is(args[2], "root"));
+    }
+    if (is(args[0], "libraries")) {
+        loadLibraries(args + 1, args + array->count);
+        return 0;
+    }
+    if (is(args[0], "clocks")) {
+        return clocksRun() ? 0 : 1;
+    }
+    if (is(args[0], "input")) {
+        static uint8_t bytes[4096];
+        int64_t got = 0;
+        while ((got = bob::runtime::platformReadInput(bytes, sizeof(bytes))) > 0) {
+            bobRuntimeWrite(1, bytes, static_cast<uint64_t>(got));
+        }
+        return 0;
     }
     if (is(args[0], "unknown")) {
         nameSelectors();

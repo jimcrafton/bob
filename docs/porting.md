@@ -95,7 +95,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
-### 3.3 Linux x86-64 (built in part: no files, clocks or threads yet)
+### 3.3 Linux x86-64 (built in part: no threads yet)
 The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux port (LX)". A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
 
 `platform/linux/`:
@@ -103,7 +103,8 @@ The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux 
 - `linuxEntry.cpp`: ignores `SIGPIPE`, makes the arguments (bytes that aren't UTF-8 become U+FFFD), calls `bobMain`, reports leaks, and ends with `exit`, so C libraries clean up.
 - `linuxMemory.cpp`: the page source for `pageHeap.cpp`. `mmap` gives zeroed pages, `mremap` grows a run in place or moves it, `madvise(MADV_DONTNEED)` decommits, and recommitting needs nothing.
 - `linuxConsole.cpp`: `write`, again when a signal interrupts it. A trap ends with `_exit(101)`.
-- `linuxThreads.cpp`: answers "no threads", so a started task runs in place (LX-08 brings `pthread`, into this file only). Files, console input, clocks and `dlopen` come with `linuxIo.cpp` (LX-07); until then a program that uses them doesn't link.
+- `linuxThreads.cpp`: answers "no threads", so a started task runs in place (LX-08 brings `pthread`, into this file only).
+- `linuxIo.cpp`: `open`, `read`, `write`, `lseek`, `fstat` and `close`, made again when a signal interrupts them (`close` never is, as the descriptor is gone by then). A handle is the descriptor + 1. `errno` maps to the `IoError` Windows gives for the same mistake, so opening a folder is refused too. Clocks are `clock_gettime`; libraries are `dlopen` with `RTLD_NOW`.
 - `msgSend.S`: `rdi`=self, `rsi`=selector; saves `rdi rsi rdx rcx r8 r9 xmm0–7`, and `rax`, which variadic calls use. `r10` and `r11` are scratch.
 - `libc.map` and `libcStub.cpp`: a stub `libc.so.6` with the names and versions of the functions above, at most glibc 2.34. Programs link against it, so linking needs no Linux SDK, and find the real one when they run.
 

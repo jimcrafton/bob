@@ -1,5 +1,6 @@
-# Run by EndToEnd.ConsoleFileAndClock with a scratch directory as its argument and
-# "first\r\nsecond\n\nlast" (no final newline) on standard input.
+# Run by EndToEnd.ConsoleFileAndClock, and for Linux by LinuxProgram.ConsoleFileAndClock, with
+# "first\r\nsecond\n\nlast" (no final newline) on standard input. Its arguments: a scratch directory, and
+# "exclusive" where a file open for writing can't be opened for writing again (Windows) or "shared" (Linux).
 program io, 0.1.0
 {
     # 2023-11-14, in nanoseconds since 1970: any real wall clock is later.
@@ -40,6 +41,7 @@ program io, 0.1.0
     msg main: (args: array) -> int32 {
         failures := 0;
         dir := args at: 0;
+        isExclusive := (args at: 1) = "exclusive";
 
         # Console: stdout and stderr; stdin line by line.
         Console print: "out:";
@@ -59,27 +61,27 @@ program io, 0.1.0
         failures := failures + (self check: Console readLine = nil id: 2);
 
         # Whole files: text round trip, bytes, a missing file both ways.
-        notes := dir + "\\notes.txt";
+        notes := dir + "/notes.txt";
         wrote := true;
         File write: "héllo\nwörld" to: notes ifFailed { wrote := false; };
         text := File readText: notes ifFailed { [e] "failed" };
         failures := failures + (self check: wrote and text = "héllo\nwörld" id: 3);
         bytes := (File readBytes: notes) ifFailed { [e] [0] };
         failures := failures + (self check: bytes count = 13 id: 4);
-        failures := failures + (self check: (self lengthOf: dir + "\\nothing.txt") = -1 and (self lengthOf: notes) = 11 id: 5);
+        failures := failures + (self check: (self lengthOf: dir + "/nothing.txt") = -1 and (self lengthOf: notes) = 11 id: 5);
         why := IoError other;
-        File readText: dir + "\\nothing.txt" ifFailed { [e] why := e; };
+        File readText: dir + "/nothing.txt" ifFailed { [e] why := e; };
         failures := failures + (self check: why = IoError notFound id: 6);
 
         # Invalid UTF-8 isn't a string.
-        raw := dir + "\\raw.bin";
+        raw := dir + "/raw.bin";
         File write: [104, 255, 105] to: raw ifFailed { [e] failures := failures + 100; };
         badText := IoError other;
         File readText: raw ifFailed { [e] badText := e; };
         failures := failures + (self check: badText = IoError invalidUtf8 and (File readBytes: raw ifFailed { [e] [0] }) count = 3 id: 7);
 
         # Streaming: write, append, read back into a fixed buffer, seek, size.
-        log := dir + "\\log.txt";
+        log := dir + "/log.txt";
         out := File open: log mode: FileMode write ifFailed { [e] return 50; };
         out write: "abc" ifFailed { [e] failures := failures + 100; };
         out write: "def" ifFailed { failures := failures + 100; };
@@ -111,23 +113,23 @@ program io, 0.1.0
         }
         failures := failures + (self check: n = 2 and (buffer at: 0) = 104 and (buffer at: 1) = 97 and (buffer at: 2) = 98 id: 21);
 
-        # A dropped File closes; one still held keeps its exclusive write open.
-        locked := dir + "\\locked.txt";
+        # A dropped File closes; one still held is exclusive, on Windows.
+        locked := dir + "/locked.txt";
         failures := failures + (self check: (self openAndDrop: locked) and (self openAndDrop: locked) id: 14);
         keep := File open: locked mode: FileMode write ifFailed { [e] return 53; };
         denied := IoError other;
         File open: locked mode: FileMode write ifFailed { [e] denied := e; };
-        failures := failures + (self check: denied = IoError accessDenied id: 15);
+        failures := failures + (self check: denied = (if isExclusive { IoError accessDenied } else { IoError other }) id: 15);
         keep close;
         failures := failures + (self check: (self openAndDrop: locked) id: 16);
-        held := dir + "\\held.txt";
+        held := dir + "/held.txt";
         failures := failures + (self check: (self holdThenFail: held) isFalse and (self openAndDrop: held) id: 20);
 
         # A failure passed on through an error section.
-        copied := dir + "\\copy.txt";
+        copied := dir + "/copy.txt";
         copyError := IoError other;
         self copy: notes to: copied ifFailed { [e] copyError := e; };
-        self copy: dir + "\\nothing.txt" to: copied ifFailed { [e] copyError := e; };
+        self copy: dir + "/nothing.txt" to: copied ifFailed { [e] copyError := e; };
         failures := failures + (self check: copyError = IoError notFound and (self lengthOf: copied) = 11 id: 19);
 
         # Clocks.

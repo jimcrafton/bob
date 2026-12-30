@@ -16,6 +16,20 @@ target_link_libraries(bobRuntimeProgram PRIVATE bobrt bobLibcStub)
 # Beside the real libc: found by its name in the system's folders, not in the build's.
 set_target_properties(bobRuntimeProgram PROPERTIES SKIP_BUILD_RPATH ON)
 
+# Libraries for it to load, beside it.
+foreach(name Plugin PluginNeedsFunction PluginNeedsLibrary Elsewhere)
+    add_library(bobTest${name} SHARED plugin.cpp)
+    target_compile_options(bobTest${name} PRIVATE -fno-stack-protector -Wall -Wextra -Werror)
+    target_link_options(bobTest${name} PRIVATE -nostdlib)
+    set_target_properties(bobTest${name} PROPERTIES SKIP_BUILD_RPATH ON)
+endforeach()
+target_link_libraries(bobTestPlugin PRIVATE c)
+target_compile_definitions(bobTestPluginNeedsFunction PRIVATE NEEDS_FUNCTION)
+target_compile_definitions(bobTestPluginNeedsLibrary PRIVATE NEEDS_LIBRARY)
+target_compile_definitions(bobTestElsewhere PRIVATE ELSEWHERE)
+target_link_libraries(bobTestPluginNeedsLibrary PRIVATE bobTestElsewhere)
+add_dependencies(bobRuntimeProgram bobTestPlugin bobTestPluginNeedsFunction bobTestPluginNeedsLibrary)
+
 add_executable(bobRuntimeTests runtimeTests.cpp)
 target_compile_options(bobRuntimeTests PRIVATE -Wall -Wextra -Werror)
 # So that it also runs where glibc is older than the one here (the CI job's glibc 2.34 container).

@@ -1,10 +1,14 @@
 // Runs the program beside it (program.cpp) and checks its output, its errors and how it ends.
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -24,7 +28,7 @@ enum class Reader { all, none, interrupting };
 
 // `none` closes the pipe the program writes to; `interrupting` leaves it full for a while and sends signals,
 // which a write must survive.
-Result run(const std::vector<std::string>& arguments, Reader reader = Reader::all)
+Result run(const std::vector<std::string>& arguments, Reader reader = Reader::all, const char* input = "/dev/null")
 {
     int out[2];
     int err[2];
@@ -35,6 +39,7 @@ Result run(const std::vector<std::string>& arguments, Reader reader = Reader::al
     const pid_t child = fork();
     if (child == 0) {
         signal(SIGPIPE, SIG_DFL);
+        dup2(open(input, O_RDONLY), 0);
         dup2(out[1], 1);
         dup2(err[1], 2);
         for (int file : {out[0], out[1], err[0], err[1]}) {
@@ -97,6 +102,37 @@ void check(const char* name, const Result& result, int code, const std::string& 
                 result.output.c_str(), result.errors.c_str());
 }
 
+std::string contentsOf(const char* path)
+{
+    std::string text;
+    if (FILE* file = std::fopen(path, "r")) {
+        for (int c = std::fgetc(file); c != EOF; c = std::fgetc(file)) {
+            text += static_cast<char>(c);
+        }
+        std::fclose(file);
+    }
+    return text;
+}
+
+// The program's `files` in a new folder: `folder/locked` and `secret` can't be used, `loop` leads to itself.
+Result runFiles()
+{
+    char name[] = "/tmp/bobRuntimeTestsXXXXXX";
+    if (mkdtemp(name) == nullptr) {
+        std::perror("mkdtemp");
+        std::exit(2);
+    }
+    const std::filesystem::path folder(name);
+    std::filesystem::create_directories(folder / "folder" / "locked");
+    std::filesystem::create_symlink("loop", folder / "loop");
+    close(open((folder / "secret").c_str(), O_WRONLY | O_CREAT, 0));
+    chmod((folder / "folder" / "locked").c_str(), 0500);
+    Result result = run({"files", name, geteuid() == 0 ? "root" : "user"});
+    chmod((folder / "folder" / "locked").c_str(), 0700);
+    std::filesystem::remove_all(folder);
+    return result;
+}
+
 }
 
 int main(int argc, char** argv)
@@ -123,5 +159,14 @@ int main(int argc, char** argv)
     check("messages and the class registry", run({"classes"}), 0, end, "");
     check("a message the class doesn't have", run({"unknown"}), 101, "",
           "bob: '(unnamed class: reflect level 'none')' doesn't understand 'x'\nbob: runtime trap: message not understood\n");
+    check("files", runFiles(), 0, end, "");
+    check("clocks", run({"clocks"}), 0, end, "");
+    check("input", run({"input"}, Reader::all, "/proc/version"), 0, contentsOf("/proc/version") + end, "");
+    check("no input", run({"input"}), 0, end, "");
+    const std::string beside = std::filesystem::path(program).parent_path().string() + "/";
+    check("libraries",
+          run({"libraries", beside + "libbobTestPlugin.so", beside + "nothing.so", beside + "libbobTestPluginNeedsFunction.so",
+               beside + "libbobTestPluginNeedsLibrary.so", "/proc/version", "", "libm.so.6"}),
+          0, "plugin loaded\nloaded\nnotFound\nnotFound\nnotFound\nother\nnotFound\nloaded\n" + end, "");
     return failures == 0 ? 0 : 1;
 }
