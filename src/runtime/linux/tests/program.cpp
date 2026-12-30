@@ -452,25 +452,52 @@ ThreadOptions optionsWith(const char* name, uint64_t stackSize = 0, int32_t prio
     return {bytesOf(name), lengthOf(name), stackSize, priority, processors};
 }
 
+// Opened once, by one thread for others. It may be gone as soon as a waiter has seen it open.
+class Gate {
+public:
+    void open()
+    {
+        bob::runtime::atomic::store(&isOpen_, 1);
+        bob::runtime::platformWakeAll(&isOpen_);
+    }
+    void wait() const
+    {
+        while (bob::runtime::atomic::load(&isOpen_) == 0) {
+            bob::runtime::platformWaitWhile(&isOpen_, 0, -1);
+        }
+    }
+
+private:
+    volatile uint32_t isOpen_ = 0;
+};
+
+void sleepOneMillisecond()
+{
+    const volatile uint32_t never = 0;
+    bob::runtime::platformWaitWhile(&never, 0, 1000000);
+}
+
 // Runs `body` on a thread of its own and waits for it.
 struct Run {
     bool (*body)();
-    int64_t done;
+    Gate done;
     bool good;
 };
 
 bool onThread(const ThreadOptions* options, bool (*body)())
 {
     using namespace bob::runtime;
-    Run run = {body, platformEventCreate(), false};
+    Run run = {body, {}, false};
     const auto entry = [](void* argument) {
         auto* mine = static_cast<Run*>(argument);
         mine->good = mine->body();
-        platformEventSet(mine->done);
+        mine->done.open();
     };
-    const bool good = platformThreadStart(entry, &run, options, nullptr) == ThreadStart::started && platformEventWait(run.done, -1) && run.good;
-    platformEventClose(run.done);
-    return good;
+    if (platformThreadStart(entry, &run, options, nullptr) != ThreadStart::started) {
+        return false;
+    }
+    run.done.wait();
+    return run.good;
 }
 
 bool usesStack()
@@ -566,55 +593,94 @@ int32_t optionsWork()
     return 0;
 }
 
-struct Pair {
-    int64_t event;
-    int64_t semaphore;
-    volatile uint32_t woken;
+struct Sleepers {
+    volatile uint32_t word;
+    volatile uint32_t awake;
+    volatile uint32_t tokens;
+    volatile uint32_t served;
 };
+
+// Until `*word` is `value`.
+void waitUntil(const volatile uint32_t* word, uint32_t value)
+{
+    using namespace bob::runtime;
+    for (uint32_t now = atomic::load(word); now != value; now = atomic::load(word)) {
+        platformWaitWhile(word, now, -1);
+    }
+}
 
 int32_t waitsWork()
 {
     using namespace bob::runtime;
-    Pair pair = {platformEventCreate(), platformSemaphoreCreate(), 0};
+    Sleepers sleepers = {};
     const int64_t start = platformMonotonicNanoseconds();
-    if (platformEventWait(pair.event, 0) || platformEventWait(pair.event, 20000000) || platformMonotonicNanoseconds() - start < 20000000) {
+    errno = 7;
+    platformWaitWhile(&sleepers.word, 1, -1);   // it isn't 1, so this returns
+    platformWaitWhile(&sleepers.word, 0, 0);
+    platformWaitWhile(&sleepers.word, 0, 20000000);
+    platformWakeOne(&sleepers.word);
+    platformWakeAll(&sleepers.word);
+    if (platformMonotonicNanoseconds() - start < 20000000 || errno != 7) {
         return 11;
     }
-    // One set wakes every waiter and stays set; each release lets one through.
+    // One wake of all wakes every sleeper; then each token, with a wake of one, lets one through.
     constexpr uint32_t count = 8;
     for (uint32_t i = 0; i < count; ++i) {
         const auto entry = [](void* argument) {
-            auto* mine = static_cast<Pair*>(argument);
-            if (platformEventWait(mine->event, INT64_MAX)) {
-                atomic::fetchAdd(&mine->woken, 1);
+            auto* mine = static_cast<Sleepers*>(argument);
+            while (atomic::load(&mine->word) == 0) {
+                platformWaitWhile(&mine->word, 0, INT64_MAX);
             }
-            platformSemaphoreRelease(mine->semaphore);
+            atomic::fetchAdd(&mine->awake, 1);
+            platformWakeOne(&mine->awake);
+            for (;;) {
+                const uint32_t tokens = atomic::load(&mine->tokens);
+                if (tokens == 0) {
+                    platformWaitWhile(&mine->tokens, 0, -1);
+                }
+                else if (atomic::compareExchange(&mine->tokens, tokens, tokens - 1) == tokens) {
+                    break;
+                }
+            }
+            atomic::fetchAdd(&mine->served, 1);
+            platformWakeOne(&mine->served);
         };
-        if (platformThreadStart(entry, &pair, nullptr, nullptr) != ThreadStart::started) {
+        if (platformThreadStart(entry, &sleepers, nullptr, nullptr) != ThreadStart::started) {
             return 12;
         }
     }
-    platformEventSet(pair.event);
+    sleepOneMillisecond();
+    atomic::store(&sleepers.word, 1);
+    platformWakeAll(&sleepers.word);
+    waitUntil(&sleepers.awake, count);
     for (uint32_t i = 0; i < count; ++i) {
-        platformSemaphoreWait(pair.semaphore);
+        sleepOneMillisecond();
+        atomic::fetchAdd(&sleepers.tokens, 1);
+        platformWakeOne(&sleepers.tokens);
     }
-    if (pair.woken != count || !platformEventWait(pair.event, 0)) {
+    waitUntil(&sleepers.served, count);
+    if (atomic::load(&sleepers.tokens) != 0) {
         return 13;
     }
-    // The threads may still be in their last release, so the semaphore stays.
-    platformEventClose(pair.event);
-    // Closed by the thread it woke, with the other one still in `platformEventSet`.
-    for (int i = 0; i < 20000; ++i) {
-        static int64_t next = 0;
-        static const int64_t go = platformSemaphoreCreate();
-        if (i == 0 && platformThreadStart([](void*) { for (int j = 0; j < 20000; ++j) { platformSemaphoreWait(go); platformEventSet(next); } }, nullptr, nullptr, nullptr) != ThreadStart::started) {
-            return 14;
+    // Each gate is gone, and its memory the next one's, with the other thread perhaps still about to wake it.
+    static volatile uint32_t turn = 0;
+    static Gate* next = nullptr;
+    constexpr uint32_t rounds = 20000;
+    const auto opener = [](void*) {
+        for (uint32_t i = 1; i <= rounds; ++i) {
+            waitUntil(&turn, i);
+            next->open();
         }
-        const int64_t event = platformEventCreate();
-        next = event;
-        platformSemaphoreRelease(go);
-        platformEventWait(event, -1);
-        platformEventClose(event);
+    };
+    if (platformThreadStart(opener, nullptr, nullptr, nullptr) != ThreadStart::started) {
+        return 14;
+    }
+    for (uint32_t i = 1; i <= rounds; ++i) {
+        Gate gate;
+        next = &gate;
+        atomic::store(&turn, i);
+        platformWakeOne(&turn);
+        gate.wait();
     }
     return 0;
 }
@@ -675,16 +741,15 @@ int32_t handlesWork()
 {
     using namespace bob::runtime;
     static volatile int64_t inside = 0;
-    const auto tell = [](void* event) {
+    const auto tell = [](void* done) {
         inside = platformThreadHandle();
-        platformEventSet(reinterpret_cast<int64_t>(event));
+        static_cast<Gate*>(done)->open();
     };
     const auto start = [tell] {
-        const int64_t done = platformEventCreate();
+        Gate done;
         int64_t handle = 0;
-        platformThreadStart(tell, reinterpret_cast<void*>(done), nullptr, &handle);
-        platformEventWait(done, -1);
-        platformEventClose(done);
+        platformThreadStart(tell, &done, nullptr, &handle);
+        done.wait();
         return handle;
     };
     const int64_t held = start();
@@ -760,12 +825,9 @@ void* callBob(void*)
 // Waits for threads that bob started and nobody can join.
 bool allReleased(uint32_t count)
 {
-    using namespace bob::runtime;
-    const int64_t pause = platformEventCreate();
     for (int i = 0; i < 5000 && bob::runtime::atomic::load(&valuesReleased) < count; ++i) {
-        platformEventWait(pause, 1000000);
+        sleepOneMillisecond();
     }
-    platformEventClose(pause);
     return bob::runtime::atomic::load(&valuesReleased) == count && bob::runtime::atomic::load(&valuesMade) == count;
 }
 
@@ -833,27 +895,26 @@ int32_t foreignThreadsWork()
         bobRelease(bobTaskStartThread(run, nullptr, nullptr, 0, nullptr));
     }
     // Both cleanups run before bob's destructor or after it, so there's one more value or two.
-    const int64_t pause = bob::runtime::platformEventCreate();
     for (int i = 0; i < 5000 && (bob::runtime::atomic::load(&valuesReleased) < expected + 2 * count || bob::runtime::atomic::load(&valuesReleased) != bob::runtime::atomic::load(&valuesMade) || !bobTasksQuiesce()); ++i) {
-        bob::runtime::platformEventWait(pause, 1000000);
+        sleepOneMillisecond();
     }
-    bob::runtime::platformEventClose(pause);
     return bob::runtime::atomic::load(&valuesReleased) >= expected + 2 * count && bob::runtime::atomic::load(&valuesReleased) == bob::runtime::atomic::load(&valuesMade) ? 0 : 8;
 }
 
 // Leaves a thread of C's behind that holds a value and a string.
 void leaveThread()
 {
-    static const int64_t ready = bob::runtime::platformEventCreate();
+    static Gate ready;
+    static Gate never;
     pthread_t thread;
     pthread_create(&thread, nullptr, [](void*) -> void* {
         callBob(nullptr);
         longString();
-        bob::runtime::platformEventSet(ready);
-        bob::runtime::platformEventWait(bob::runtime::platformEventCreate(), -1);
+        ready.open();
+        never.wait();
         return nullptr;
     }, nullptr);
-    bob::runtime::platformEventWait(ready, -1);
+    ready.wait();
 }
 
 // libc's start-up runs the first; `exit` runs the second, and a trap's `_exit` doesn't.

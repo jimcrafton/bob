@@ -196,6 +196,13 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
             addSend(send, put ? SendKind::sliceAtPut : SendKind::sliceAt, selector, type, result);
             return result;
         }
+        if (selector == "swap:with:") {
+            refuseContractChange(send, nullptr, selector);
+            checkArgument(send->arguments[0], types_.int64());
+            checkArgument(send->arguments[1], types_.int64());
+            addSend(send, SendKind::arraySwap, selector, type, types_.voidType());
+            return types_.voidType();
+        }
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
         }

@@ -1,5 +1,6 @@
 // The core: the scalar types' messages, declared in src/core/scalar.bob, which every analysis reads first
 // (docs/semantics.md, "The core"). A send the core declares as an intrinsic becomes the SendKind it names.
+// src/core/containers.bob has generic blocks, which are filled in as an imported module's are.
 
 #include "core.h"
 
@@ -7,10 +8,13 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 
 namespace bob::sema {
 
 namespace {
+
+const std::string hiddenPrefix = "core.";
 
 constexpr Intrinsic intrinsics[] = {
     {"int.add", SendKind::arithmetic, "+"},  {"int.sub", SendKind::arithmetic, "-"},  {"int.mul", SendKind::arithmetic, "*"},
@@ -44,6 +48,9 @@ constexpr Intrinsic intrinsics[] = {
     {"char.ne", SendKind::comparison, "<>"}, {"char.lt", SendKind::comparison, "<"},  {"char.le", SendKind::comparison, "<="},
     {"char.gt", SendKind::comparison, ">"},  {"char.ge", SendKind::comparison, ">="},
 
+    {"array.detach", SendKind::arrayDetach, nullptr}, {"array.reattach", SendKind::arrayReattach, nullptr},
+    {"array.elements", SendKind::arrayElements, nullptr},
+
     {"int.hash", SendKind::hashValue, nullptr}, {"bool.hash", SendKind::hashValue, nullptr}, {"char.hash", SendKind::hashValue, nullptr},
 };
 
@@ -54,17 +61,64 @@ struct ParsedCore {
     bool isValid = false;
 };
 
+ParsedCore parseCore(std::string_view source, ast::NodeId firstId)
+{
+    ParsedCore result;
+    DiagnosticEngine diagnostics;
+    result.parsed = parser::parseSource(source, diagnostics, firstId);
+    result.isValid = diagnostics.errorCount() == 0 && result.parsed.unit != nullptr;
+    return result;
+}
+
 const ParsedCore& parsedCore()
 {
-    static const ParsedCore core = [] {
-        ParsedCore result;
-        DiagnosticEngine diagnostics;
-        // Imported interfaces number their nodes from 1 << 24 up.
-        result.parsed = parser::parseSource(coreSource(), diagnostics, ast::NodeId{0xFF} << 24);
-        result.isValid = diagnostics.errorCount() == 0 && result.parsed.unit != nullptr;
+    // Imported interfaces number their nodes from 1 << 24 up.
+    static const ParsedCore core = parseCore(coreSource(), ast::NodeId{0xFF} << 24);
+    return core;
+}
+
+// No program can write such a selector, so what `implementation` declares can neither be sent from one nor be in its way.
+void hideImplementation(ast::Unit* unit)
+{
+    std::vector<std::pair<ast::Node*, bool>> nodes{{unit, false}};
+    std::vector<std::string*> sent;
+    std::set<std::string> declared;
+    while (!nodes.empty()) {
+        const auto [node, isInside] = nodes.back();
+        nodes.pop_back();
+        const auto section = ast::nodeCast<ast::UnitSection>(node);
+        const bool isHidden = isInside || (section != nullptr && !section->isInterface);
+        if (auto message = ast::nodeCast<ast::MessageDecl>(node); message != nullptr && isHidden && message->parent->kind == ast::NodeKind::extendsDecl) {
+            declared.insert(message->selector);
+            sent.push_back(&const_cast<ast::MessageDecl*>(message)->selector);
+        }
+        else if (auto send = ast::nodeCast<ast::KeywordSend>(node)) {
+            sent.push_back(&const_cast<ast::KeywordSend*>(send)->selector);
+        }
+        else if (auto unary = ast::nodeCast<ast::UnarySend>(node)) {
+            sent.push_back(&const_cast<ast::UnarySend*>(unary)->selector);
+        }
+        for (const ast::ChildRef& child : ast::childrenOf(node)) {
+            nodes.push_back({const_cast<ast::Node*>(child.node), isHidden});
+        }
+    }
+    for (std::string* selector : sent) {
+        if (declared.count(*selector) != 0) {
+            *selector = hiddenPrefix + *selector;
+        }
+    }
+}
+
+const ParsedCore& parsedContainers()
+{
+    static const ParsedCore containers = [] {
+        ParsedCore result = parseCore(containersSource(), (ast::NodeId{0xFF} << 24) + (ast::NodeId{1} << 23));
+        if (result.isValid) {
+            hideImplementation(const_cast<ast::Unit*>(result.parsed.unit));
+        }
         return result;
     }();
-    return core;
+    return containers;
 }
 
 }
@@ -72,6 +126,12 @@ const ParsedCore& parsedCore()
 const SourceFile& coreFile()
 {
     static const SourceFile file("bob:core/scalar.bob", std::string(coreSource()));
+    return file;
+}
+
+const SourceFile& containersFile()
+{
+    static const SourceFile file("bob:core/containers.bob", std::string(containersSource()));
     return file;
 }
 
@@ -120,7 +180,55 @@ void Analyzer::loadCore(const Unit* user)
             }
         }
     }
+    if (!loadContainers()) {
+        problem("'" + containersFile().path() + "' has something other than generic blocks, or syntax errors");
+    }
     unitModule_ = savedModule;
+}
+
+bool Analyzer::loadContainers()
+{
+    if (!parsedContainers().isValid) {
+        return false;
+    }
+    CoreInfo& core = *model_.core;
+    ModuleInfo& module = core.containers;
+    module.name = "core.containers";
+    module.program.name = module.name;
+    module.interfacePath = containersFile().path();
+    module.file = std::make_unique<SourceFile>(containersFile());
+    core.containersUnit = parsedContainers().parsed.unit;
+    unitModule_ = &module;
+    LookupScope scope(*this, Origin{&module, false, ""});
+    const bool exporting = exporting_;
+    bool isValid = true;
+    for (const UnitItem& item : unitItems(core.containersUnit)) {
+        auto block = nodeCast<GenericDecl>(item.node);
+        if (block == nullptr) {
+            isValid = false;
+            continue;
+        }
+        exporting_ = item.inInterface;
+        declareGeneric(block);
+    }
+    exporting_ = exporting;
+    for (const auto& extension : genericExtensions_) {
+        findFilledBlanks(extension->decl->target, *extension, extension->inTarget);
+        auto target = nodeCast<TypeMessage>(extension->decl->target);
+        auto name = target != nullptr ? nodeCast<TypeName>(target->receiver) : nullptr;
+        if (name == nullptr || (name->name != "array" && name->name != "slice")) {
+            isValid = false;
+            continue;
+        }
+        const TypeKind kind = name->name == "slice" ? TypeKind::slice : target->selector == "of:by:" ? TypeKind::fixedArray : TypeKind::array;
+        for (const Node* member : extension->decl->members) {
+            if (auto message = nodeCast<MessageDecl>(member); message != nullptr && message->selector.rfind(hiddenPrefix, 0) != 0) {
+                core.offered.push_back({kind, message});
+            }
+        }
+    }
+    coreExtensions_ = genericExtensions_.size();
+    return isValid;
 }
 
 bool Analyzer::declareCoreMessage(const Type* type, const MessageDecl* decl)

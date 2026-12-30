@@ -1,0 +1,21 @@
+# bench: sort 200,000 strings with the core's `sort`, then check the order
+program sortStrings, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        items: array of: string;
+        seed: int64 := 1;
+        for i in 1 to: 200000 {
+            seed := (seed * 16807) % 2147483647;
+            items add: "customer-\(seed)" + (if seed % 2 = 0 { "-ab" } else { "" });
+        }
+        items sort;
+        total: int64 := 0;
+        for i in 1 to: items count - 1 {
+            if (items at: i) < (items at: i - 1) {
+                return 1;
+            }
+            total := (total * 31 + ((items at: i) bytes at: 9)) % 1000003;
+        }
+        return total asInt32;
+    }
+}

@@ -53,6 +53,7 @@ extern "C" const char* const bobTrapReasonText[] = {
     "a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it",
     "work for an executor that isn't running",
     "an executor was run twice at the same time",
+    "changed an array while it was being sorted",
 };
 extern "C" const int32_t bobTrapReasonCount = sizeof(bobTrapReasonText) / sizeof(bobTrapReasonText[0]);
 static_assert(sizeof(bobTrapReasonText) / sizeof(bobTrapReasonText[0]) == bob::abi::trapReasonCount);

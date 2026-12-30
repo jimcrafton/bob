@@ -137,10 +137,11 @@ enum class TrapReason : int32_t {
     // phase 30
     executorNotRunning = 33, // work for an executor that no thread runs, or whose `run:` has ended
     executorBusy = 34,       // `run:` of an executor that a thread runs already
+    changedWhileSorted = 35, // the block of a `sort:` put something into the array being sorted
 };
 
 // One past the last reason: the size of bobTrapReasonText, which has a text for each (0: an unknown one).
-inline constexpr int32_t trapReasonCount = 35;
+inline constexpr int32_t trapReasonCount = 36;
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.
 // `body` is a `check that:` in ordinary code; it has no guard, so the built-in enum

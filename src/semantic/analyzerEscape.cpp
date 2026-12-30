@@ -817,6 +817,7 @@ private:
             pointerSites_.push_back(site);
             return;
         }
+        case SendKind::arrayElements:
         case SendKind::pointerAdvance:
         case SendKind::pointerCast:
         case SendKind::pointerSlice:
@@ -830,6 +831,7 @@ private:
         case SendKind::sliceCount:
         case SendKind::sliceIsEmpty:
         case SendKind::sliceAt:
+        case SendKind::arraySwap:
         case SendKind::portFromInteger:
         case SendKind::portCast:
         case SendKind::portIn:

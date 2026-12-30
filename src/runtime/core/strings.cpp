@@ -321,7 +321,7 @@ int32_t bobStringCompare(const BobStr* a, const BobStr* b)
 
 uint64_t bobStringHash(const BobStr* s)
 {
-    return bob::runtime::elementHash(&stringElement, s);
+    return bob::runtime::hashBytes(stringBytes(s), stringCount(s));
 }
 
 bool bobStringEquals(const BobStr* a, const BobStr* b)

@@ -93,6 +93,7 @@ add_executable(bobTests
     astTests.cpp
     debugInfoTests.cpp
     debuggerTests.cpp
+    docTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
@@ -147,6 +148,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
+    BOB_TEST_REPOSITORY_DIR="${PROJECT_SOURCE_DIR}"
     BOB_TEST_PDBUTIL="${BOB_TEST_PDBUTIL}"
     BOB_TEST_DEBUGGERS_DIR="${BOB_TEST_DEBUGGERS_DIR}"
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"

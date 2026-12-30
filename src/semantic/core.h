@@ -11,6 +11,9 @@ namespace bob::sema {
 std::string_view coreSource();
 // The same, under the path tools know it by: `bob:core/scalar.bob`, which is no file.
 const SourceFile& coreFile();
+// And of src/core/containers.bob, `bob:core/containers.bob`: the arrays' messages that are written in bob.
+std::string_view containersSource();
+const SourceFile& containersFile();
 
 // What `@[intrinsic: "int.add"]` stands for: how codegen makes such a send.
 struct Intrinsic {

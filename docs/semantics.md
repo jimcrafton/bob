@@ -1,6 +1,6 @@
 # bob semantics (as implemented)
 
-What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-28 (phase 30 and generics). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
+What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-29 (phase 30, generics, sorting, and steps 0 to 3 of the Linux port). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
 
 ## Limits
 These keep every analysis inside an 8 MB stack, in Debug and Release alike (`docs/grammar.md` "Limits" has the parser's).
@@ -110,7 +110,7 @@ A send whose message declares no result answers the instance the message operate
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
 - **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
-  ```
+  ```bob
   msg do: (f: block { int32 -> bool }) {
       for v in items {
           if (f run: v) isFalse {
@@ -143,7 +143,7 @@ A send whose message declares no result answers the instance the message operate
   - Containers of blocks are keyed by shape and labels together, so `array of: block { width: int32 -> int32 }` keeps its labels.
   - Python: `Type.parameters` gives a block's or C function's parameters as `(label, type)`, with `''` when unlabelled.
 - **Explicit context entries (D18, P19-08c).** `{ … } context: [count: 0]` gives the block variables of its own, for state kept between runs or a snapshot of a value when the block is made (C++ `[count = 0]() mutable`):
-  ```
+  ```bob
   msg counter -> block { -> int32 } {
       return { count := count + 1; return count; } context: [count: 0];
   }
@@ -266,7 +266,7 @@ A send whose message declares no result answers the instance the message operate
 - **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
 
 **Abstract messages** (P27-03; proposals-classes §1.9)
-```
+```bob
 class Shape {
     public { name: string; }
     msg area -> real64;
@@ -290,7 +290,7 @@ class Circle inherits Shape { msg area -> real64 { return 3.0; } msg grow: (by: 
 - **Interfaces** write `@[abstract]` on the message, which source can't (`sema.invalidAttribute`). In `@[unbuildable:]`, a selector without fields is one that an abstract class can't be sent.
 
 **Class values** (P24-04; proposals-classes §1.3)
-```
+```bob
 cls := Dog;                      # a Class of: Dog
 kind: Class of: Animal := cls;
 a := kind named: "Rex";          # a Dog, typed Animal
@@ -466,10 +466,10 @@ There's no `new` (design §4.3a).
 **Reference counting (ARC)** (atomic counts)
 - Variables and fields own one reference. Parameters and `self` are borrowed.
 - Message results and `new` are owned (+1).
-- An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends.
+- An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends. A container, or a tuple or optional holding one, is let go sooner: as soon as the send that used it has its answer, unless that answer holds a pointer or slice. So `items at: i put: (items at: j)` finds nobody else holding `items` and changes it in place (`Generator::releaseContainersOf`).
 - Assignments retain the new value and release the old one.
 - A variable is released when its scope ends (phase 18, "Scope exit" below), by any route out of it. Variables declared in a loop are released at the end of each pass.
-- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source.
+- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source. Not so the container of a built-in read (`count`, `at:`, `first`, `includes:` …) whose arguments only read and calculate: nothing can change its source meanwhile, so it's read without a reference (`Generator::changesNothing`). The same goes for a string that's only compared (`a < b`, `(xs at: i) = name`): read from a variable, a field or an array element that nothing changes before the comparison, it isn't retained (`Generator::emitCompared`).
 - When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
 - An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
@@ -494,6 +494,11 @@ There's no `new` (design §4.3a).
 - In the runtime, weak and unowned references count in the upper bits of the header's `flags`. When the strong count reaches 0 the object is destroyed (its fields released), and its memory is kept until the last weak or unowned reference lets go. The object header also has a stack flag (`bobObjectIsOnStack` in the runtime), set for stack objects and stack environments. `obj isOnStack` reads it.
 - Interfaces (`.bobi`) carry `@[weak]` and `@[unowned]` on exported fields.
 - **Leak report:** at exit, the runtime prints `bob: leak: N object(s), M bytes still allocated at exit` to stderr if anything is still alive. The test harness requires every program to report nothing, except `leakCycle.bob`, which checks that the report works.
+
+**Stored blocks and their targets** **[Proposed]** (roadmap P41-06; nothing is built yet, and no API follows it so far)
+- A core or library API that keeps a block beyond the call (a timer, an observer, a delegate, `connect: target do:`) takes the block's target separately, holds it weakly, and passes it into the block. So ordinary code doesn't write `@[weak]`, and the target and the block don't keep each other alive.
+- The rule arrives with phase 41's timers, the first such API. The newui port's delegates follow it (NB-5).
+- Open: its exact wording, and which existing APIs change.
 
 **Reflection** (phase 8, design §9: 8a levels, 8b introspection, 8c invocation)
 - Every class has a reflection level: `none`, `identity`, `introspect` or `invoke`. It's `introspect` unless the class says `@[reflect: level]` or the unit header does (`@[reflect: none] program p, …`), which sets the default for the unit's classes. A value that isn't a level is `sema.invalidAttribute`.
@@ -627,7 +632,7 @@ There's no `new` (design §4.3a).
 
 ### Flow narrowing (P12-12, 2026-11-29)
 Where the flow proves an optional **local or parameter** holds a value, reading it gives the value's type. Its declared type doesn't change, so it can still be assigned nil.
-```
+```bob
 while cursor <> nil {
     total := total + cursor value;     # cursor: Link here
     cursor := cursor next;             # assigning a Link? ends it until the next check
@@ -666,7 +671,7 @@ return list value;                     # narrowed for the rest of the message
 
 ### `supports:` (P25-01, 2026-12-26)
 `obj supports: T` asks whether an object is a `T`, a class (or a subclass of it) or a protocol. It's a `bool`, and narrows like `x <> nil`:
-```
+```bob
 if a supports: Barker { a bark; }                    # a: Animal
 if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
 ```
@@ -685,7 +690,7 @@ if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
 - **Code:** `SendKind::objectSupports`, `classInfo` the type asked about. It loads `isa` and calls `bobClassIsKindOf` (the superclass chain) or `bobClassConforms` (the class's conformance list). Both exist at every reflection level and in freestanding programs; classes copied into several images match by identity. It never fails, allocates or keeps the object.
 
 ### `case` over classes (P25-02, 2026-12-26)
-```
+```bob
 case shape of {
     Ring: { return shape hole; }                     # a more specific class goes first
     Circle: { return shape radius; }
@@ -772,12 +777,15 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - An empty container is a null pointer, so declaring one allocates nothing.
 - Mutating sends need a variable or field as the receiver (`sema.notAssignable`).
 - An argument or operand read before a later part of the same expression changes the variable keeps the value it had: `f: xs with: (xs add: 3) count` passes `xs` without the 3 (`SemanticModel::heldReads`).
-- `for` and `do:` keep their own reference to the container while they run, so the body can reassign the variable safely.
+- Reading a container in the statement that changes it doesn't make the change copy it: `items at: i put: (items at: i - 1)` and `items add: items count` work in place, whether `items` is a variable, a field, captured by a block, or `self` in a `@[mutating]` message.
+- `s := s + …` appends in place when nothing else holds the string, for a field (`text := text + line`) as for a variable. If a later part changes `s`, the result still starts with what `s` held before (`s := s + s cut`).
+- `for` and `do:` keep their own reference to the container while they run, so the body can reassign the variable safely, and a change to it copies it first. So the elements can't go away either, and the loop's variable has no reference of its own to one, unless a block captures it (`Generator::borrowedLocals_`).
 
 | Messages | Containers |
 |---|---|
 | `count` (`int64`), `isEmpty` | all |
 | `at:`, `at:put:` | arrays and fixed arrays (index), dictionaries and hashtables (key; `at:` gives `V?`) |
+| `swap: i with: j` | arrays and fixed arrays: exchanges two elements |
 | `add:`, `includes:`, `first`, `last`, `removeLast` | arrays (`first`/`last`/`removeLast` trap when empty) |
 | `at:ifAbsent: { return default; }`, `includesKey:`, `removeKey:`, `keys`, `values`, `keysDo:`, `keysAndValuesDo: { [k, v] }` | dictionaries and hashtables |
 | `add:`, `remove:`, `includes:` | sets |
@@ -799,6 +807,9 @@ Every type that can be a key (`canBeKey`) answers `hash -> uint64`: integers and
 
 **Runtime representation**
 - Strings, arrays and tables are runtime buffers with an object header (`src/shared/objectModel.h`), counted by the leak report.
+- **Writing an element** (`xs at: i put: v`) copies the array first when something else holds it too. At -O1 and above the usual case, an array nobody else holds, is checked inline, and only once for as long as nothing can share the array (`uniqueArrays.cpp`): after a write, the next ones to the same variable skip the check until the code calls another message or a block, counts a reference that isn't a string's, or stores a reference somewhere. So a loop that only reads and writes elements checks on its first pass. What a program does is the same; only the repeated question goes.
+- **`xs swap: i with: j`** checks both indexes (and that the array isn't shared) before it changes anything, then exchanges the elements in place. The array holds both before and after, so no reference is counted: that's what it saves over reading both and writing them back. `i` and `j` may be the same. An extension can't declare it on an array (`sema.extensionClash`). It's `@[noalloc]` on a fixed array only, as a dynamic one may have to be copied first.
+- **Array memory in the IR.** Reads of an array's variable, of its header, and element accesses of numbers (over one byte) and strings carry TBAA tags as three kinds of memory that don't overlap, so LLVM needn't read the variable and the count again after each write. Accesses through pointers have no tag. Bytes don't either: an array of them may be a pool that other things are placed in.
 - Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes (kind 0), string contents (kind 1) or its own `equals` and `hash` callbacks (kind 2, payload enums).
 
 ## Compile time (phase 6)
@@ -884,7 +895,7 @@ The model is Object Pascal's units (design §11.5).
   - field initializers marked `@[initialized]`;
   - protocol defaults marked `@[default]`;
   - generic blocks as source (§ Generics, "In modules");
-  - a header with its own fingerprint and those of the interfaces it was compiled against.
+  - a header with its own fingerprint and those of the interfaces it was compiled against, and outside the fingerprint what `--make` needs: `built:` (options and compiler) and `runs:` (the modules whose code its compile-time code ran).
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
 **Importing**
@@ -905,7 +916,7 @@ The model is Object Pascal's units (design §11.5).
 - Names inside a module's namespaces follow the rules below.
 
 ## Namespaces (design §11.5a, 2026-11-30)
-```
+```bob
 program app, 1.0.0
 import io, 1.0;
 use io.net;                     # open a namespace
@@ -1009,7 +1020,8 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 | `p asUIntPtr` | `uint64` | The address |
 | `p slice: n` | `slice of: T` | Traps (`value out of range`) on a negative count. Not from a `volatilePointer`: a slice reads with ordinary loads |
 | `s count`, `s isEmpty` | `int64`, `bool` | |
-| `s at: i`, `s at: i put: v` | `T` / — | Bounds-checked (`index out of range`) |
+| `s at: i`, `s at: i put: v`, `s swap: i with: j` | `T` / — / — | Bounds-checked (`index out of range`) |
+| `s sort`, `s sort: before` | — | See [Sorting](#sorting-arrays-p33-05) |
 | `for x in s { }` | | Each element in order |
 
 **Rules for `address`** (all compile errors)
@@ -1043,12 +1055,12 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
 ## The core
-`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
+`src/core/scalar.bob` declares the messages of the scalar types in bob, and `src/core/containers.bob` [sorting](#sorting-arrays-p33-05). The rest of this section is about the first. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
 - **Integers:** the operators, `abs`, `hash`, `negated` (signed ones only), `min:`, `max:`, `wrapAdd:` and its family, `incr`/`decr`, the conversions, and `seconds` and the other durations.
 - **Reals:** the operators (no `%`), `abs`, `negated`, `sqrt`, `min:`, `max:`, `incr`/`decr` and the conversions.
 - **`bool`:** `and`, `or`, `xor`, `=`, `<>`, `hash` and `isFalse`. **`char`:** the comparisons, `hash`, `value`, `asString` and the class side's `fromValue:`.
 - **Still the compiler's own**, because bob can't write their types or they are really control flow: pointers, ports, `asPointer`, `asPort`, `to:do:`, `timesRepeat:` and `printString`. So are the messages of enums, distinct types and subranges themselves (`value`, `succ`, …).
-```
+```bob
 extends int32 {
     @[intrinsic: "int.add"] msg + (other: int32) -> int32;
     msg min: (other: int32) -> int32 {
@@ -1068,7 +1080,29 @@ extends int32 {
 - **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
 - **Cost:** about 2 ms for each unit, on a 16 ms compile of a small program. There's no cache.
 - **In tools:** `SendInfo::core` is the declaration a send uses, and `SemanticModel::coreMessagesOf(type, classSide)` lists what a type understands. Go-to-definition, hover, completion and the Python module use them. The core is no file, so its path is `bob:core/scalar.bob` ([tooling.md](tooling.md#the-core)). The parsed core is shared by every analysis in a process. Errors never point into it.
-- `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
+- `sema.badCore` means that the core itself is wrong. Only someone changing it can see that.
+
+### Sorting arrays (P33-05)
+`src/core/containers.bob` declares two messages in bob, for arrays, fixed arrays and slices (the last two since P33-06). The compiler still has their other messages built in.
+```bob
+numbers sort;                                    # the smallest first; T needs '<'
+jobs sort: { [a, b] return a rank < b rank; };   # any T: the block says whether 'a' goes before 'b'
+weekdays sort;                                   # a fixed array, by any index type: the smallest gets the first index
+(p slice: 100) sort;                             # a slice: sorts the memory it's a view of
+```
+- **Both sort in place and answer nothing**, so an array or fixed array they're sent to has to be something that can change, as for any `@[mutating]` message (`sema.notAssignable`). A slice needn't be, since it's written through, as by `at:put:`; so a slice that's a parameter can be sorted, and a contract can't sort one (`sema.contractChanges`). An array that shares its elements is copied first, as by any write.
+- **They aren't stable:** elements that compare equal may change places.
+- **Without `<`**, `sort` is `sema.genericRequirement`, and the error suggests `sort:`. A class has `<` if it declares one; a record can't.
+- **Time:** at most about `n log n` comparisons whatever the input (introsort: a quicksort that hands over to a heap sort when it divides badly). Nothing is allocated, except the copy of a shared array. `@[noalloc]` code can sort slices, and fixed arrays of plain data. It can't sort an array, which might be copied, or a fixed array of references.
+- **A block that contradicts itself** (random answers, say) gives some order or traps with index out of range. It never reads outside the array. `<=` in place of `<` still ends in order. With NaNs in an array of reals, the order says nothing, but no element is lost.
+- **A block that uses the array being sorted** finds its variable empty: `count` is 0 and `at:` traps. If the block puts anything there, the program traps when the sort ends (`changed an array while it was being sorted`), because it would be lost. A fixed array or a slice has no such moment: the block sees the elements as far as they're sorted, and what it writes there stays.
+- **Not for** the other containers, which have no order to change.
+- **How it's built:** the file has generic blocks (`generic [T: type] { extends array of: T { … } }`), and every analysis declares them as it does an imported module's (`Analyzer::loadContainers`). A unit makes its own copy of the code for each element type it sorts, when it first does. So these sends are `extensionCall`s, and they count as filled-in generics for `--explain-generics`.
+- **What its `implementation` section declares is hidden:** those selectors get the prefix `core.`, which no program can write (`hideImplementation`). A program can't send them, and may use the same names on arrays itself. Errors don't mention them either.
+- **They can't be replaced.** An `extends array of: T` that declares `sort` or `sort:` is `sema.extensionClash`. Programs can't extend fixed arrays or slices at all.
+- **One sort does all three.** The algorithm is written for `slice of: T`. A fixed array sorts a slice of its own elements. An array is first taken out of its variable, with a copy of its elements if it shares them (`detached`), then a slice of it is sorted, and it's put back (`reattach:`). So the memory can't move or be freed while the slice is in use. These helpers are hidden intrinsics of the core (`array.detach`, `array.elements`, `array.reattach`). Only in the core can a slice hold references; a program still gets `sema.invalidPointee`.
+- **The sort is there twice**, for `<` and for a block. Calling a block for each comparison costs more, above all for strings, which are retained for each call because the block might let go of them. `Core.BothSortsAreAlike` keeps the two alike.
+- **In tools** its path is `bob:core/containers.bob`. Like the rest of the core it has no debug info, so a debugger steps over a sort. A breakpoint in its block works.
 
 ## Built-in messages
 What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
@@ -1098,7 +1132,7 @@ programs.
 
 ## Unions (phase 12, design §6.9 step 3)
 A `@[union] record` is C's union: every field starts at offset 0, so the fields are different views of the same bytes.
-```
+```bob
 record Parts { low: uint32; high: int32; }
 @[union] record Quad { parts: Parts; whole: int64; }       # LARGE_INTEGER
 
@@ -1125,7 +1159,7 @@ r := Quad whole: 42;                      # created from one field, the rest zer
 
 ## Bit-fields (phase 12, design §6.9 step 6)
 `@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.
-```
+```bob
 record Flags {
     @[bits: 3] ready: uint32;     # bits 0-2: 0..7
     @[bits: 7] count: uint32;     # bits 3-9
@@ -1151,7 +1185,7 @@ x := f.count;                     # a uint32, 0..127
 
 **Variadic C functions (design §6.9 step 6)**
 - `@[extern: "C", variadic: n]` on an import calls a C variadic function: its first `n` parameters are the C function's fixed ones, and the rest are passed as its variadic arguments. Each binding declares the arguments one use passes, so several can share a C symbol through `@[symbol:]`:
-  ```
+  ```bob
   @[extern: "C", variadic: 2] msg sprintf: (buffer: pointer to: uint8) format: (string) n: (int32) x: (real64) -> int32;
   @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: (buffer: pointer to: uint8) format: (string) s: (string) -> int32;
   ```
@@ -1294,7 +1328,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - `bobc` takes `.obj` and `.lib` inputs after the `.bob` (or `.ll`) one. A program links them; a module adds `.obj` files to its static library, so its importers link nothing extra (a `.lib` given for a module is an error: link it into the program). `-c` takes none. Their C functions are imported with `@[extern: "C"]` (§ C functions).
 
 ## Interrupt handlers (phase 9e, design §6.8)
-```
+```bob
 class Kernel {
     @[interrupt] msg timer: (frame: pointer to: InterruptFrame) { … }
     @[interrupt: 14] msg pageFault: (frame: pointer to: InterruptFrame) errorCode: (uint64) { … }
@@ -1337,7 +1371,7 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 - Not done: `swapgs` / entry from user mode, IST stacks, saving the full register state.
 
 ## Freestanding programs (phase 9f, design §6.4)
-```
+```bob
 extends Platform {
     unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
     msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
@@ -1366,7 +1400,7 @@ extends Platform {
 - A trap writes `bob: runtime trap: <reason>` through `write:` (stream 2), then calls `halt:` with the reason number (`abi::TrapReason`, e.g. 8 for index out of range).
 
 ## Console, File and Clock (design §10.3)
-```
+```bob
 Console printLine: "n = " + n printString;
 line := Console readLine;                                     # string?, nil at the end of input
 text := File readText: path ifFailed { [e] return 2; };      # string; e: IoError
@@ -1435,7 +1469,7 @@ msg load: (path: string) -> int64 {
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed { }` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
 ## Tasks and durations (design §10.4, stages 1–4)
-```
+```bob
 t := { return self sumTo: n; } start;                  # Task of: int64, running on another thread
 total := t wait;                                       # blocks until done
 maybe := t wait: 500 milliseconds;                     # int64?, nil if still running
@@ -1452,7 +1486,7 @@ jobs: array of: [Task of: string];
 - `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
-```
+```bob
 total := Tasks run: { [group]
     a := group start: { return self sumTo: n; };
     b := group start: { return self sumTo: m; };
@@ -1469,7 +1503,7 @@ total := Tasks run: { [group]
 - Runtime: `bobTaskGroupCreate` (with the group's pool, or null), `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it and the pool, frees the group). The group is used only by the code running the block, so it takes no lock.
 
 **`TaskPool`** (design §10.4 decision 9): workers that tasks can be started on, to cap how many run at once or keep blocking work off the default pool.
-```
+```bob
 io := TaskPool threads: 4;
 t := io start: { return self fetch: url; };     # Task of: string
 ```
@@ -1483,7 +1517,7 @@ t := io start: { return self fetch: url; };     # Task of: string
 - Runtime: `bobTaskPoolCreate` and `bobTaskStartIn`. Freestanding programs have no threads, so a pool has no workers and `start:` runs the block in place.
 
 **`@[atomic]` and `@[mutex]` fields** (stage 6, design §10.4 decision 7) are class fields that many tasks can use at once.
-```
+```bob
 class Stats {                                    # shareable: every field is @[atomic] or @[mutex]
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
@@ -1510,7 +1544,7 @@ class Stats {                                    # shareable: every field is @[a
   - **A two-step update** (`hits := hits + 1`, `s hits: s hits + 1`, anything that reads the field it assigns) is `sema.atomicUpdate`, pointing to `add:`.
   - Other messages see the loaded value.
   - **Reading gives a value, not the cell.** The field is a cell only while it's the receiver of one of the updates above. Anywhere else, naming it loads it once:
-    ```
+    ```bob
     x := stats hits;        # x is an ordinary int64: the value at this moment
     x add: 1;               # sema.unknownMessage: x is a copy, not the field
     stats hits add: 1;      # the field itself, one atomic step
@@ -1539,13 +1573,13 @@ class Stats {                                    # shareable: every field is @[a
   - `s release` hands a unit straight to the first waiter.
   - Other messages are `sema.unknownMessage`.
 - **Runtime** (`core/locks.cpp`): `bobMutexLock`/`bobMutexUnlock`/`bobMutexWait` and `bobSemaphoreCreate`/`Acquire`/`Release`.
-  - Waiters queue first in, first out, each on its own event.
+  - Waiters queue first in, first out, each on its own `Signal` (see Tasks, "Waiting").
   - A default-pool worker that waits is replaced, as in `wait`.
 - **Interfaces** write `@[atomic]`/`@[mutex]` on fields.
 - **Compile-time code** can't use them (`sema.invalidAtomic` / `sema.invalidMutex`).
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
-```
+```bob
 @[async] msg total: (values: array of: int64) -> int64 { … }
 t := async self total: numbers;     # Task of: int64
 sum := t wait;
@@ -1574,7 +1608,7 @@ sum2 := (async self total: more) wait;
   The interface writes `@[async]`, and importers call the module's `.start`.
 
 **`@[shareable]` classes** (stage 4, design §10.4 decision 6): an object other tasks may use, whose messages run one at a time.
-```
+```bob
 @[shareable] class Counter {
     public { total: int64 := 0; }
     private { msg add: (n: int64) { total := total + n; } }
@@ -1618,7 +1652,7 @@ sum2 := (async self total: more) wait;
 - **Runtime:**
   - `bobTurnEnter`/`bobTurnLeave` wrap each outside call.
   - `bobTaskStartOn` queues an async message.
-  - Leaving hands the turn straight to the first waiter: a thread's event is set, or a queued task goes to the pool.
+  - Leaving hands the turn straight to the first waiter: a waiting thread is signalled, or a queued task goes to the pool.
   - Waiting threads on pool workers are replaced, as in `wait`.
   - `platformCurrentThread` identifies the owner.
 - **Interfaces** write `@[…, shareable]` / `extensionsInside` on the class.
@@ -1632,7 +1666,7 @@ sum2 := (async self total: more) wait;
 - **Arguments:** the `Duration` argument can't be a bare literal (`sema.durationNeedsUnit`: write `5 milliseconds`). Other messages are `sema.unknownMessage`.
 
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
-```
+```bob
 @[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 t := async self load: "app.cfg";                   # Task of: Config fails: ConfigError
 c := t wait ifFailed { [e] Config defaults };     # or the message's error section
@@ -1647,7 +1681,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
 - **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
 
 **Thread options** (P26-02, 2026-12-27) say how a task's own thread runs.
-```
+```bob
 audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
 Tasks run: { [group]
     group start: { self pumpMessages; } onNewThread: (ThreadOptions apartment: ComApartment sta);
@@ -1681,7 +1715,7 @@ Tasks run: { [group]
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
-```
+```bob
 @[shareable] class Log { private { owner: ThreadId := Thread current; } }
 check that: Thread current = uiThread;
 ```
@@ -1695,7 +1729,7 @@ check that: Thread current = uiThread;
 - **Runtime:** `bobThreadCurrent`, from `platformThreadNumber`. `@[shareable]` turns keep using the OS's number.
 
 **Native handles** (P26-03, 2026-12-27) are for C functions that want the thread itself.
-```
+```bob
 audio := { self renderLoop; } startOnNewThread;
 unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
 kept := audio duplicateNativeHandle;      # a NativeThread, which closes its handle itself
@@ -1720,7 +1754,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
 
 **Thread-local variables** (P26-04, 2026-12-27): each thread has its own.
-```
+```bob
 @[threadLocal] scratch: array of: uint8;
 @[threadLocal] hits := 1;
 ```
@@ -1757,7 +1791,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage, or a `pthread_key` destructor on Linux (`platformThreadRoom`). Windows runs its callbacks once, so what a later one makes is cleaned up at `DLL_THREAD_DETACH`: a program has a TLS callback for that (`win64Start.cpp`), a DLL its entry.
 
 **Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
-```
+```bob
 @[executor] ui;                                          # at unit level; may be in an interface or a namespace
 @[runsOn: ui] msg redraw { … }                           # runs only on ui's thread
 @[runsOn: ui, async] msg rename: (t: string) { … }       # can be sent from anywhere
@@ -1787,7 +1821,7 @@ ui run: {                                                # this thread is `ui` f
 - **Compiler and runtime:** `ExecutorInfo`, `MessageInfo::executor`, `analyzerExecutors.cpp` (`checkExecutors` walks the unit when it has no other errors). Each executor is one global, `bob.<unit>.executor.<name>` (`BobExecutor`), which the unit that declares it defines. `core/executors.cpp` has the queue.
 
 **`@[runsOn: ui]` classes** (P30-01, 2026-12-27). Only `ui`'s thread uses the objects, so they need no turns or locks, but any thread may hold and pass them.
-```
+```bob
 @[runsOn: ui] class Label {
     public { title: string; }
     msg destroy { … }                                    # always on ui
@@ -1822,13 +1856,15 @@ ui run: {                                                # this thread is `ui` f
 - As a distinct type it mixes only with itself.
 
 **Runtime.**
-- A compiler-generated thunk calls the block and stores its result in the task. Completion is a manual-reset event, so `wait: d` maps to `WaitForSingleObject` with the timeout rounded up to milliseconds.
+- A compiler-generated thunk calls the block and stores its result in the task. Completion is a word in the task (`Signal`).
+- **Waiting** (`core/waiting.h`): every wait, for a task, a turn, a lock, a `Semaphore`, or work for a pool or executor, is on a word in memory. A thread spins for up to 5 µs, then sleeps (`WaitOnAddress`), and the one that changes the word calls the OS only when somebody sleeps there. On one processor nobody spins. No task, pool or executor has a kernel object of its own. A timeout is measured with the monotonic clock and never ends early; it's rounded up to milliseconds.
 - **The default pool** (`bobTaskStart`): one worker per processor, started on the first `start`.
-  - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
-  - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
+  - Idle workers sleep until a task is queued, and take them first in, first out. At most two of them spin at once.
+  - "Per processor" counts those the process may use (its affinity), not all the machine has.
+  - When a worker sleeps in `wait`, the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
   - `group start:` and `@[async]` sends use the pool too, unless the group or the task names a `TaskPool`.
 - **`startOnNewThread`** (`bobTaskStartThread`, `bobTaskStartThreadWith` with options) creates one thread for the task, which ends with it, and traps if it can't.
-- Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
+- Once a task has started, the allocator and method caches take a lock, which spins briefly and then sleeps. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
 - Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.
 
@@ -1870,6 +1906,8 @@ ui run: {                                                # this thread is `ui` f
   - Extensions in `implementation` are private to the module.
 
 ## Generics (docs/bob-proposal-generics.md)
+The rules. [generics.md](generics.md) explains them with diagrams, and compares them with C++, Swift and Rust.
+
 A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis and reference counting know nothing of generics, and code generation only that another module may make the same class (In modules, below).
 - **Filling in.** One type, or a list in brackets with one item for each blank, in order or by name (all or none). A tuple says so: `Delegate of: tuple [sender: View, at: Point]`. Without the word, a generic with one blank answers "'Delegate' has one blank; to fill it with a tuple, write 'tuple [sender: View, at: Point]'", with a fix-it. The analyzer reports that one, so if the file has syntax errors too, `bobc --fix` needs a second run. Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
 - **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.
@@ -1906,7 +1944,7 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - In an `interface`, `View` has to be there or imported (`sema.privateInInterface`), and importers fill the block in with classes of their own if `View` is `@[open]`.
   - **How:** while the block is checked, `M` is a class of its own that inherits `View` (`ClassInfo::blankNumber`, `SemanticModel::blankClasses`, `Analyzer::resolveBlankClasses`), so the usual rules for classes apply. The listed messages that `View` lacks are sent as any blank's are (`checkBlankSend`). In a filled-in copy, `supports:` and `case` don't report what's always or never true for that one type (`isInFilledCopy`).
 - **A blank as a key** (GN10, `Analyzer::missingForKey`): a `K` can be a hashtable key, a set element and the argument of `includes:` when its `requires` lists both of these, in classes and in `extends` (`extends set of: K`, `extends hashtable keys: K values: V`) alike. So can a tuple that holds one.
-  ```
+  ```bob
   requires K {
       msg = (other: K) -> bool;
       msg hash -> uint64;
@@ -1957,7 +1995,7 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
 - A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
-```
+```bob
 extends Point { @[mutating] msg moveBy: (d: int32) { x := x + d; y := y + d; } }
 extends int32 { @[mutating] msg double { self := self * 2; } }
 
@@ -1968,7 +2006,7 @@ q := p moveBy: 1;   # q is p's new value
 - **`self` is the receiver's own storage**, a variable or field of the sender, not a copy. Bare field names, `self.x := v` and `self := v` assign to it. `self := v` on any other `self` is `sema.assignToReadOnly`. A block in the message shares it.
 - **Where the attribute goes:** an instance message of an extension of a value type. On a message of an object, a unit or a protocol, with `@[static]` or with `@[async]` it's `sema.invalidMutating`.
 - **What can be sent one:** a variable, a field (of `self`, of another object of the class, of a record, or through a pointer), or an element of a fixed array of one of those. Anything else is `sema.notAssignable`, with the reason: a parameter, a loop variable or a block parameter, a constant, an answer of a message (except an accessor with a setter, below), an element of an array or hashtable, `self` in a message that isn't `@[mutating]`. So is an `@[atomic]` field, which would be read and written in two steps. The receiver's type must be exactly T: a handle whose *base* has the message is refused, since the variable would end up holding a base handle.
-- **Through accessors** (P23-01b): `p position moveBy: 3` reads `position`, changes the value and sends `position:=` with it. The built-in messages that change a container or set (`add:`, `at:put:`, `remove:`, `removeKey:`, `removeLast`) work the same way: `bag items add: 3`.
+- **Through accessors** (P23-01b): `p position moveBy: 3` reads `position`, changes the value and sends `position:=` with it. The built-in messages that change a container or set (`add:`, `at:put:`, `swap:with:`, `remove:`, `removeKey:`, `removeLast`) work the same way: `bag items add: 3`.
   - `p` is evaluated once and kept alive, then the arguments are evaluated, and only then is the value read, changed and stored. So a change the arguments make to `p position` isn't lost.
   - **A generated accessor** changes the field in place, with no copy. **A hand-written pair** runs the getter and the setter once each. A container then has two owners while it's changed, so every `bag items add: 3` copies it: in a loop, build the container in a variable and set it once, or give the class a message that adds.
   - The setter is found as for `p position := v`: a message, an extension's, or a public field. Without one it's `sema.notAssignable`. So are: a getter or setter that can fail; types that don't fit; an `@[atomic]` field; and any `@[shareable]` object other than `self` in its own messages, since the read and the write would be two turns.
@@ -1998,7 +2036,7 @@ q := p moveBy: 1;   # q is p's new value
 - **Code:** `SendKind::step`, with `+` or `-` in `op` (`Generator::emitStep`); on an atomic field, the lock operation `atomic add:` or `atomic subtract:`.
 
 ## Error handling (design §5.6 item 4, stages 1–2)
-```
+```bob
 msg digit: (n: int32) -> int32 {
     if n < 0 { fail ParseError empty; }       # this message fails with ParseError
     return n;
@@ -2082,7 +2120,7 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - in Python, `Message.failure`.
 
 ### `defer` (phase 18, design §5.6 item 4.6)
-```
+```bob
 base := self pages: count;
 defer ifFailed { [e] self free: base; }      # only when the scope is left by a failure
 file := self open: path;
@@ -2096,14 +2134,14 @@ defer { file close; }                        # every exit, in reverse
 
 ### Error-return traces (design §5.6 item 4, decision 1)
 A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:
-```
+```bob
 v := parser term: 0 ifFailed { [e]
     Console writeTrace;          # to stderr, allocates nothing
     -1
 };
 steps := Console trace;          # array of: TraceStep, oldest first
 ```
-```
+```text
 bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
@@ -2120,7 +2158,7 @@ bob: error trace, oldest first:
 - **Code generation** (`recordTrace`, codegenFailures.cpp). Sema records a `TraceSite` per step in `SemanticModel::traceSites` (`noteTraceSite`). Codegen writes each as a private constant laid out as `TraceStep` (strings are immortal literals) and calls `bobTraceFail` (a `fails` step) or `bobTraceStep` with it on that path, after the failure is known, so a send that succeeds pays nothing. The runtime (`core/traces.cpp`) keeps pointers to the constants in a fixed buffer in the thread's state, the same per-thread record that names a pool worker's pool. `Console trace` copies the steps into a new array.
 
 ## Contracts (design §5.6 item 3)
-```
+```bob
 msg push: (v: int32) -> int32 {
     pre { before := items count; check that: v >= 0; }
     items add: v;
@@ -2147,21 +2185,21 @@ msg pop -> int32 {
 - Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
 
 **A failed plain check traps**, with this report, and exits 101 (hosted):
-```
+```text
 bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
 ```
 - The text is the condition's source, or the `because:` text. The location is the `check`.
 - The runtime function is `bobContractFailed(part, message, text, file, line, column)`, and the trap reason is `contractFailed`.
 
 **Checks in ordinary code** (assertions, P12-13, 2026-11-29): `check that: cond [because: "text"]` works in any message body, block or `error` section, not only in `pre`/`post`.
-```
+```bob
 msg pop -> int32 {
     check that: items count > 0 because: "pop needs an item";
     return items removeLast;
 }
 ```
 - True carries on. False traps like a plain contract check, with the part named `check`, and exits 101:
-  ```
+  ```text
   bob: check failed in 'Stack pop': pop needs an item (stack.bob:3:5)
   ```
   The part is `abi::ContractPart::body` (2). The built-in `ContractPart` enum keeps only `pre` and `post`, since a body check has no guard.
@@ -2182,7 +2220,7 @@ msg pop -> int32 {
 - A removed check isn't evaluated. When `post` is compiled but a plain `pre` isn't (a guard post), pre's statements still run for their locals, with its checks removed.
 
 **Protocols and overrides** (design §5.6 item 3, decision 6):
-```
+```bob
 @[protocol] class Meter {
     msg level -> int32 { post { [r] check that: r >= 0; } }          # still a requirement
     @[fails: MeterError] msg take: (n: int32) -> int32 {
@@ -2245,7 +2283,7 @@ Where it's used:
 `EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
 
 ## `@[noalloc]` (phase 16, proposals.md §1)
-```
+```bob
 @[noalloc] type ByteHandler := block { uint8 };
 class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }

@@ -61,7 +61,7 @@ size_t errorsIn(Workspace& workspace)
     return errors;
 }
 
-// What a rename gives must apply, and leave as many errors and as many references as there were.
+// What a rename gives must apply, add no errors, and leave as many references as there were.
 void renameAt(Workspace& workspace, const std::vector<std::string>& paths, const std::vector<std::string>& texts, size_t document, size_t offset,
               uint64_t random)
 {
@@ -110,7 +110,8 @@ void renameAt(Workspace& workspace, const std::vector<std::string>& paths, const
     for (const auto& [name, text] : changed) {
         after.open(name, text, 1);
     }
-    require(errorsIn(after) == errorsIn(workspace));
+    // Fewer when the old name clashed with another.
+    require(errorsIn(after) <= errorsIn(workspace));
     // At a label that names the parameter too, a position can come to be the message's.
     const auto again = after.references(path, positionAt(changed.at(path), std::min(moved, changed.at(path).size())), true);
     const bool renamedParameter = std::any_of(rename.files.begin(), rename.files.end(), [](const auto& file) {

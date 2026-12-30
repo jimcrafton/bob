@@ -187,7 +187,7 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
             generic->isBuilt = generic->isBuilt && generic->block != block;
         }
     }
-    if (generics_.empty() && genericExtensions_.empty()) {
+    if (generics_.empty() && genericExtensions_.size() == coreExtensions_) {
         return;
     }
     const bool exporting = exporting_;
@@ -404,7 +404,7 @@ void Analyzer::fillInUses(const Node* root)
                 copyType(node, *generic, lookupCopy_->arguments);
             }
         }
-        const std::vector<ChildRef> children = childrenOf(node);
+        const ChildList children = childrenOf(node);
         for (auto child = children.rbegin(); child != children.rend(); ++child) {
             if (!fillsIn || child->node != receiver) {
                 pending.push_back(child->node);

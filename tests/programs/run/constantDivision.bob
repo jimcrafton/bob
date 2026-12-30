@@ -1,0 +1,22 @@
+# expect-exit: 0
+# Dividing by a constant other than 0 and -1 can't trap, and is compiled without the checks.
+program constantDivision, 1.0.0
+{
+    msg half: (value: int32) -> int32 { return value / 2; }
+    msg byMinusThree: (value: int32) -> int32 { return value / -3; }
+    msg byOne: (value: int32) -> int32 { return value / 1; }
+    msg byMinusOne: (value: int32) -> int32 { return value / -1; }
+    msg rest: (value: int32) -> int32 { return value % 7; }
+    msg restOfMinusOne: (value: int32) -> int32 { return value % -1; }
+
+    msg main: (args: array) -> int32 {
+        lowest: int32 := -2147483647;
+        lowest := lowest - 1;
+        if (self half: lowest) <> -1073741824 or (self half: -7) <> -3 { return 1; }
+        if (self byMinusThree: lowest) <> 715827882 or (self byMinusThree: 7) <> -2 { return 2; }
+        if (self byOne: lowest) <> lowest or (self byMinusOne: 9) <> -9 { return 3; }
+        if (self rest: lowest) <> -2 or (self rest: -8) <> -1 or (self rest: 15) <> 1 { return 4; }
+        if (self restOfMinusOne: 5) <> 0 { return 5; }
+        return 0;
+    }
+}

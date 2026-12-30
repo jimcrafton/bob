@@ -208,22 +208,19 @@ bool elementsEqual(const BobElementType* type, const void* a, const void* b)
     return sameBytes(a, b, type->size);
 }
 
-// Over the key's bytes (a string's contents for strings), eight at a time:
-// multiply-xorshift per word, the length mixed in, then MurmurHash3's fmix64
-// finalizer so the low bits the probe uses depend on every input bit.
-uint64_t elementHash(const BobElementType* type, const void* element)
+constexpr uint64_t multiplier = 0x9E3779B97F4A7C15ull;
+
+// What hashBytes answers for the `count` (at most 8) bytes in `word`.
+uint64_t hashWord(uint64_t word, uint64_t count)
 {
-    const uint8_t* bytes = static_cast<const uint8_t*>(element);
-    uint64_t count = type->size;
-    if (type->kind == 2) {
-        return mixHash(type->hash(element));
-    }
-    if (type->kind == 1) {
-        const auto* s = static_cast<const BobStr*>(element);
-        bytes = stringBytes(s);
-        count = stringCount(s);
-    }
-    constexpr uint64_t multiplier = 0x9E3779B97F4A7C15ull;
+    uint64_t hash = (count * multiplier ^ word) * multiplier;
+    return mixHash(hash ^ hash >> 29);
+}
+
+// Eight bytes at a time: multiply-xorshift per word, the length mixed in, then
+// MurmurHash3's fmix64 finalizer so the low bits the probe uses depend on every input bit.
+uint64_t hashBytes(const uint8_t* bytes, uint64_t count)
+{
     uint64_t hash = count * multiplier;
     uint64_t left = count;
     while (left >= 8) {
@@ -243,6 +240,29 @@ uint64_t elementHash(const BobElementType* type, const void* element)
         hash ^= hash >> 29;
     }
     return mixHash(hash);
+}
+
+// The usual integer keys come first: in a big table, lookups overlap their cache misses,
+// and each instruction here limits by how much (docs/benchmarks.md, "What moved since November").
+uint64_t elementHash(const BobElementType* type, const void* element)
+{
+    if (type->kind == 0 && type->size == 8) {
+        uint64_t word;
+        std::memcpy(&word, element, 8);
+        return hashWord(word, 8);
+    }
+    if (type->kind == 0 && type->size == 4) {
+        uint32_t word;
+        std::memcpy(&word, element, 4);
+        return hashWord(word, 4);
+    }
+    if (type->kind == 2) {
+        return mixHash(type->hash(element));
+    }
+    if (type->kind == 1) {
+        return bobStringHash(static_cast<const BobStr*>(element));
+    }
+    return hashBytes(static_cast<const uint8_t*>(element), type->size);
 }
 
 }

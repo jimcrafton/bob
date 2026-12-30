@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast/ast.h"
+#include "nodeMap.h"
 #include "parser/parser.h"
 #include "source/sourceFile.h"
 #include "types.h"
@@ -269,7 +270,7 @@ struct MessageInfo {
     // it. An imported or C message is trusted.
     bool noalloc = false;
     // The effect analysis, for every message with a body: whether running it may allocate,
-    // given blocks that don't (`allocationReason` says where, as "a → b: what"), and which
+    // given blocks that don't (allocationReasonOf says where, as "a → b: what"), and which
     // block parameters it runs during the call (pass-through, proposals §1.9).
     bool mayAllocate = false;
     std::string allocationReason;
@@ -790,6 +791,10 @@ enum class SendKind : uint8_t {
     arrayFirst,
     arrayLast,
     arrayRemoveLast,
+    arraySwap,         // swap:with:, also on fixed arrays and slices
+    arrayDetach,       // the core's: an array that owns its elements alone, taken out of its variable
+    arrayReattach,     // the core's: puts it back into the variable, which must still be empty
+    arrayElements,     // the core's: a slice of an array's or a fixed array's elements
     dictionaryKeys,
     dictionaryValues,
     inlineDo,          // do:, keysDo:, keysAndValuesDo: with a literal block (op = selector)
@@ -982,6 +987,8 @@ bool mayRun(const SendInfo& send, const MessageInfo* message);
 bool mayRunUnseen(const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
+// Why running it may allocate, or empty.
+std::string allocationReasonOf(const MessageInfo& message);
 
 // Whether code of `code` can use what `declaring` keeps private: on any object if it's the same class, on `self` in a subclass.
 bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf);
@@ -1049,7 +1056,7 @@ struct ModuleInfo {
     ProgramInfo program;
     Type* type = nullptr;
     std::string text;
-    std::unique_ptr<parser::ParsedUnit> parsed;
+    std::shared_ptr<const parser::ParsedUnit> parsed;   // may be an InterfaceCache's
     // `text` under the module's source path: what a place in one of its generic blocks is found in.
     std::unique_ptr<SourceFile> file;
     // The line of each of its generic blocks in the source (`lines:` in its interface).
@@ -1064,6 +1071,10 @@ struct CoreInfo {
     std::unordered_map<const Type*, ExtensionInfo> types;
     std::vector<std::unique_ptr<MessageInfo>> owned;
     std::vector<std::unique_ptr<LocalInfo>> locals;
+    // src/core/containers.bob: generic blocks, filled in as an imported module's are, and what they offer each kind of type.
+    ModuleInfo containers;
+    const ast::Unit* containersUnit = nullptr;
+    std::vector<std::pair<TypeKind, const ast::MessageDecl*>> offered;
 };
 
 // The built-in number behind a distinct type or a subrange; any other type itself.
@@ -1138,28 +1149,28 @@ public:
     // In declaration order (imported modules' first), so interfaces are written stably.
     std::vector<std::unique_ptr<ExtensionInfo>> extensions;
 
-    std::unordered_map<ast::NodeId, const Type*> expressionTypes;
+    NodeMap<const Type*> expressionTypes;
     // What each written type (and each part of one) stands for; the error type when it didn't resolve.
-    std::unordered_map<ast::NodeId, const Type*> typeNodes;
+    NodeMap<const Type*> typeNodes;
     // The unit's own written names of types and constants (a TypeName, an Identifier, a qualified FieldAccess): the
     // declaration each resolved to, an alias's own and not what it stands for. It may be in an imported interface.
-    std::unordered_map<ast::NodeId, const ast::Node*> nameDeclarations;
+    NodeMap<const ast::Node*> nameDeclarations;
     // A class's name (or a class-side `self`) used as a value, a `Class of: C`: the class it names.
     std::unordered_map<ast::NodeId, const ClassInfo*> classValues;
     // The same for a `use x { A, B }` line's names, in order; null for one that isn't there.
     std::unordered_map<ast::NodeId, std::vector<const ast::Node*>> useDeclarations;
-    std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
-    std::unordered_map<ast::NodeId, const LocalInfo*> localRefs;
+    NodeMap<const BlockInfo*> blocks;
+    NodeMap<const LocalInfo*> localRefs;
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md
     // "Optionals"): typed as the value, unwrapped by codegen.
     std::unordered_set<ast::NodeId> narrowedReads;
     // Reads of a local that `supports:` narrowed: every type its object is known to have there. The read's own
     // type is the one its use needs, else the first.
     std::unordered_map<ast::NodeId, std::vector<const Type*>> supportedReads;
-    std::unordered_map<ast::NodeId, SendInfo> sends;
-    std::unordered_map<ast::NodeId, const FieldInfo*> fieldRefs;
+    NodeMap<SendInfo> sends;
+    NodeMap<const FieldInfo*> fieldRefs;
     // Bare identifiers inside instance messages that name a field of self.
-    std::unordered_map<ast::NodeId, const FieldInfo*> selfFieldRefs;
+    NodeMap<const FieldInfo*> selfFieldRefs;
     std::unordered_map<ast::NodeId, std::vector<CaseRange>> caseRanges;
     std::unordered_set<ast::NodeId> implicitDeclarations;
     // `case` statements that cover every value of their subject (no `else` needed).
@@ -1215,6 +1226,10 @@ public:
     // Set by the driver: the options the unit was built with (driver::moduleStamp), which its
     // interface records as `built:` (outside the fingerprint) so `bobc --make` can tell.
     std::string buildStamp;
+    // The imported modules whose code the unit's compile-time code ran, with every module those were
+    // compiled against: a change to one's code, not only to its interface, can change this unit's
+    // (`runs:` in an interface, outside the fingerprint). Set by compiletime::evaluate.
+    std::set<std::string> modulesRun;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.
     std::unordered_set<const LocalInfo*> stackOnlyLocals;
     // Block functions whose environment lives in the creating frame, because the
@@ -1274,6 +1289,8 @@ public:
     const RecordInfo* recordNamed(std::string_view name) const;
     ClassInfo* classNamed(std::string_view name) const;
     ConstantInfo* constantNamed(std::string_view name) const;
+    // How long this analysis spent on the core before the unit's own declarations (`bobc --time-phases`).
+    int64_t coreNanoseconds = 0;
     ModuleInfo* moduleNamed(std::string_view name) const;
     EnumInfo* enumNamed(std::string_view name) const;
     const NamedTypeInfo* namedType(std::string_view name) const;
@@ -1283,6 +1300,10 @@ public:
     const MessageInfo* coreMessage(const Type* type, const std::string& selector, bool classSide = false) const;
     // Every message of the core that a value of `type` understands, or with `classSide` its name, in the core's order.
     std::vector<const MessageInfo*> coreMessagesOf(const Type* type, bool classSide) const;
+    // The same of the core's generic blocks, which have no MessageInfo until one is sent.
+    std::vector<const ast::MessageDecl*> coreGenericMessagesOf(const Type* type, bool classSide) const;
+    // Whether it was filled in from one of the core's generic blocks.
+    bool isFromCore(const Origin& origin) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

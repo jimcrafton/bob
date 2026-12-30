@@ -417,23 +417,40 @@ void Analyzer::checkLongChains()
     struct Item {
         MessageInfo* message = nullptr;
         ConstantInfo* constant = nullptr;
-        std::vector<size_t> uses;
+        size_t name = 0;
+        std::vector<size_t> uses;   // names
         size_t next = 0;
         int own = 0;
         int height = 0;
         bool entered = false;
     };
+    // Every declaration of one name. A use of the name counts as a use of them all, and is
+    // answered from here: a link for each pair is too many when each class has the message.
+    struct Name {
+        std::vector<size_t> items;
+        size_t entered = 0;   // all before it are
+        int height = 0;       // the highest of them
+    };
     std::vector<Item> items;
-    std::unordered_map<std::string, std::vector<size_t>> named;
+    std::vector<Name> names;
+    std::unordered_map<std::string, size_t> named;
+    auto addItem = [&](const std::string& name) -> Item& {
+        const size_t index = named.try_emplace(name, names.size()).first->second;
+        if (index == names.size()) {
+            names.emplace_back();
+        }
+        names[index].items.push_back(items.size());
+        Item& item = items.emplace_back();
+        item.name = index;
+        return item;
+    };
     for (const auto& message : model_.messages) {
         if (message->decl != nullptr && message->decl->body != nullptr && !message->imported) {
-            named[message->selector].push_back(items.size());
-            items.emplace_back().message = message.get();
+            addItem(message->selector).message = message.get();
         }
     }
     for (const auto& constant : model_.constants) {
-        named[constant->name].push_back(items.size());
-        items.emplace_back().constant = constant.get();
+        addItem(constant->name).constant = constant.get();
     }
     auto checkItem = [&](Item& item) {
         if (item.message != nullptr) {
@@ -443,6 +460,10 @@ void Analyzer::checkLongChains()
             checkConstant(item.constant);
         }
         item.height = 0;
+    };
+    auto raise = [&](Item& item, int height) {
+        item.height = std::max(item.height, height);
+        names[item.name].height = std::max(names[item.name].height, item.height);
     };
     auto findUses = [&](Item& item) {
         std::unordered_set<size_t> seen;
@@ -472,12 +493,8 @@ void Analyzer::checkLongChains()
                 name = &keyword->selector;
             }
             auto found = name != nullptr ? named.find(*name) : named.end();
-            if (found != named.end()) {
-                for (size_t use : found->second) {
-                    if (seen.insert(use).second) {
-                        item.uses.push_back(use);
-                    }
-                }
+            if (found != named.end() && seen.insert(found->second).second) {
+                item.uses.push_back(found->second);
             }
             for (const ast::ChildRef& child : ast::childrenOf(node)) {
                 pending.push_back({child.node, level + 1});
@@ -496,19 +513,29 @@ void Analyzer::checkLongChains()
                 findUses(item);
             }
             if (item.next < item.uses.size()) {
-                Item& used = items[item.uses[item.next]];
-                if (!used.entered) {
-                    stack.push_back(item.uses[item.next]);
+                Name& used = names[item.uses[item.next]];
+                while (used.entered < used.items.size() && items[used.items[used.entered]].entered) {
+                    ++used.entered;
+                }
+                if (used.entered < used.items.size()) {
+                    stack.push_back(used.items[used.entered]);
                     continue;
                 }
                 if (used.height > 0 && used.height + item.own >= longChain) {
-                    checkItem(used);
+                    used.height = 0;
+                    for (size_t index : used.items) {
+                        Item& each = items[index];
+                        if (each.height > 0 && each.height + item.own >= longChain) {
+                            checkItem(each);
+                        }
+                        used.height = std::max(used.height, each.height);
+                    }
                 }
-                item.height = std::max(item.height, used.height);
+                raise(item, used.height);
                 ++item.next;
                 continue;
             }
-            item.height += item.own;
+            raise(item, item.height + item.own);
             stack.pop_back();
         }
     }
@@ -823,7 +850,8 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         if (pointee == types_.error()) {
             return pointee;
         }
-        if (!isPointee(pointee)) {
+        const bool isCoreView = container == "slice" && lookupCopy_ != nullptr && model_.isFromCore(Origin{nullptr, false, "", lookupCopy_});
+        if (!isPointee(pointee) && !isCoreView) {
             error(message->arguments[0], "sema.invalidPointee",
                   "a pointer or slice points at plain data (numbers, characters, enums, records, fixed arrays, pointers), not a '" +
                       typeName(pointee) + "'; reference-counted values can't be reached through a pointer");

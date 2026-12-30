@@ -50,7 +50,7 @@ bool namesParam(const GenericDecl* block, const Node* node)
     if (paramNamed(block, node) != nullptr) {
         return true;
     }
-    const std::vector<ChildRef> children = childrenOf(node);
+    const ChildList children = childrenOf(node);
     return std::any_of(children.begin(), children.end(), [&](const ChildRef& child) { return namesParam(block, child.node); });
 }
 
@@ -110,6 +110,9 @@ void Analyzer::findFilledBlanks(const Node* target, const GenericItem& item, std
     std::vector<const Node*> parts;
     if (auto message = nodeCast<TypeMessage>(target)) {
         parts = containedTypes(message);
+        if (!parts.empty() && message->selector == "of:by:") {
+            parts.push_back(message->arguments[1]);
+        }
         auto name = nodeCast<TypeName>(message->receiver);
         if (parts.empty() && name != nullptr && message->selector == "of:" && genericIn(name->name, item) != nullptr) {
             parts.push_back(message->arguments[0]);
@@ -187,6 +190,11 @@ void Analyzer::checkExtensionClashes()
                     auto message = nodeCast<MessageDecl>(member);
                     if (message != nullptr && message->selector == selector) {
                         LookupScope scope(*this, Origin{nullptr, false, "", later.own});
+                        if (model_.core != nullptr && earlier.origin.module == &model_.core->containers) {
+                            error(message->selectorRange, "sema.extensionClash",
+                                  "'" + typeName(later.own->extended) + "' already understands '" + selector + "'; an extension adds new messages and can't replace one");
+                            break;
+                        }
                         error(message->selectorRange, "sema.redeclared",
                               "'" + typeName(later.own->extended) + "' already has '" + selector + "' from another generic block" +
                                   (earlier.origin.module != nullptr ? " in module '" + earlier.origin.module->name + "'" : ""));
@@ -278,6 +286,10 @@ bool Analyzer::matchTarget(const Node* target, const Type* type, const GenericIt
                               : name->name == "slice"      ? TypeKind::slice
                                                            : TypeKind::pointer;
         if (plain->kind != kind) {
+            return false;
+        }
+        // Another index type is told apart once the copy is made.
+        if (kind == TypeKind::fixedArray && paramNamed(item.block, message->arguments[1]) != nullptr && !matchTarget(message->arguments[1], plain->key, item, arguments)) {
             return false;
         }
         return contained.size() == 1 ? matchTarget(contained[0], plain->inner, item, arguments)

@@ -1,0 +1,24 @@
+# bench: 100,000 small tasks (100 steps of a random number generator each) on a TaskPool of 8 threads, all started, then all waited for
+program tasksSmall, 1.0.0
+{
+    msg work: (seed: int64) -> int64 {
+        value := seed;
+        for i in 1 to: 100 {
+            value := (value * 16807) % 2147483647;
+        }
+        return value % 1000;
+    }
+
+    msg main: (args: array) -> int32 {
+        pool := TaskPool threads: 8;
+        tasks: array of: [Task of: int64];
+        for i in 1 to: 100000 {
+            tasks add: (pool start: { return self work: i; });
+        }
+        total: int64 := 0;
+        for task in tasks {
+            total := total + task wait;
+        }
+        return (total % 1000003) asInt32;
+    }
+}

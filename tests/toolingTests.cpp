@@ -586,6 +586,10 @@ TEST(ToolingDeep, LongChainsOfDeclarations)
                  Chain{"@[constant] K0 := 1;", "@[constant] K# := K^ + 1;", ""},
                  Chain{"msg m0 -> int32 { return 1; }", "msg m# -> int32 { return p m^; }", ""},
                  Chain{"@[noalloc] msg m0 -> int32 { return 1; }", "@[noalloc] msg m# -> int32 { return p m^; }", ""},
+                 // One name for every message of the chain, then two in turns.
+                 Chain{"class C0 { @[static] msg next -> int32 { return 1; } }", "class C# { @[static] msg next -> int32 { return C^ next; } }", ""},
+                 Chain{"class C0 { @[static] msg a -> int32 { return 1; } @[static] msg b -> int32 { return 2; } }",
+                       "class C# { @[static] msg a -> int32 { return C^ b; } @[static] msg b -> int32 { return C^ a; } }", ""},
              }) {
             const auto each = [&](int i) { return numbered(chain.each, i); };
             EXPECT_EQ(codesOf(unitOf(chainOf(300, false, chain.first, each))), "") << chain.each;
@@ -808,6 +812,27 @@ TEST(ToolingThreads, FourWorkspacesAnswerAsOneDoes)
             EXPECT_EQ(answer[i], expected[i]);
         }
     }
+}
+
+TEST(Tooling, RunProgramsHaveNoErrors)
+{
+    int programs = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / "run")) {
+        if (entry.path().extension() != ".bob") {
+            continue;
+        }
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::ostringstream text;
+        text << in.rdbuf();
+        const std::string path = entry.path().generic_string();
+        Workspace workspace;
+        workspace.open(path, text.str(), 1);
+        for (const auto& problem : workspace.diagnostics(path)) {
+            EXPECT_NE(problem.severity, bob::tooling::Severity::error) << path << ": " << problem.message;
+        }
+        ++programs;
+    }
+    EXPECT_GT(programs, 150);
 }
 
 TEST(Tooling, ASessionOutlivesItsDocument)

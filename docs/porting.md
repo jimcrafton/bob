@@ -1,14 +1,60 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
+
+## Linux port status
+As of 2026-12-29. Steps 0 to 3 of the plan's 8 are done; step 4, calls to C, is next. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
+
+**In one sentence:** `bobc` on Windows makes Linux programs that run on glibc 2.34 or later, threads included; `bobc` doesn't run on Linux yet.
+
+```mermaid
+flowchart LR
+    S0["0: shared code<br/>builds with clang"]:::done --> S1["1: programs<br/>from Windows"]:::done
+    S1 --> S2["2: files,<br/>clocks"]:::done
+    S2 --> S3["3: threads"]:::done
+    S3 --> S4["4: C calls"]:::next
+    S4 --> S5["5: bobc<br/>on Linux"]
+    S5 --> S6["6: debugging"]
+    S5 --> S7["7: shared<br/>libraries"]
+    classDef done fill:#d5f0d9,stroke:#2e7d32,color:#000
+    classDef next fill:#fff0c2,stroke:#b27a00,color:#000
+```
+
+| Step | Tasks | State |
+|---|---|---|
+| 0. Shared runtime code and the tooling libraries build with clang | LX-01, LX-02 | ✅ |
+| 1. Linux programs made on Windows | LX-03 to LX-06 | ✅ |
+| 2. Files, console input, clocks | LX-07 | ✅ |
+| 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
+| 4. C calls: records by value, small integers | LX-12 to LX-14 | **next** |
+| 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
+| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | not started |
+| 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
+
+**What a Linux program can and can't do today:**
+
+| Feature | On Linux |
+|---|---|
+| The language: classes, generics, failures, contracts, reflection | works |
+| Strings, containers, bob's own allocator, the leak report, traps | works |
+| Files, console, clocks | works; [semantics.md](semantics.md#console-file-and-clock-design-103) lists the small differences |
+| Modules | work as static libraries; each is compiled for one system (`sema.otherTarget`) |
+| `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
+| Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
+| `@[links:]`, `--dll`, `Library load:`, `-g` | refused by `bobc`, with the task that brings them |
+| Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
+
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 202 of the 203 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
+
+To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part).
 
 ## 1. The layers
 
 A bob executable is three things linked together:
 
-```
+```text
  ┌─────────────────────────────────────────────┐
  │ the program: LLVM output of bobc            │  target triple, data layout, C ABI,
  │                                             │  interrupt stubs, Cpu/port instructions
@@ -21,7 +67,7 @@ A bob executable is three things linked together:
  └─────────────────────────────────────────────┘
 ```
 
-A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; the Linux CI job checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
+A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; `tools/check.py` checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
 
 ## 2. What the platform layer provides
 
@@ -38,8 +84,9 @@ A port touches the bottom layer (always) and the compiler's target description (
 | `platformFileOpen(path, pathCount, mode, error)`, `platformFileRead`, `platformFileWrite`, `platformFileSeek`, `platformFileSize`, `platformFileClose` | `File` (`core/io.cpp`, design §10.3) | Handles are opaque nonzero `int64` values (0 = not open). Paths are UTF-8, not NUL-terminated. On failure, set `*error` to an `abi::IoError` code: map the OS's "not found", "access denied" and "exists" errors, everything else `other`. Read returns 0 at the end, -1 on failure; write writes everything. Linux: `open`/`read`/`write`/`lseek`/`fstat`/`close`, `errno` mapped the same way. |
 | `int64_t platformReadInput(uint8_t*, uint64_t)` | `Console readLine` | Standard input as UTF-8, 0 at the end. Windows converts console input from UTF-16 (`ReadConsoleW`); a pipe passes bytes through. Linux: `read(0, …)`. |
 | `void* platformLoadLibrary(path, pathCount, error)` | `Library load:` (`core/objects.cpp`, design §6.9) | Maps a bob DLL and runs its entry (which registers its classes); answers its image handle, the same value the DLL's entry receives. On failure, null and `*error` an `abi::IoError` (`notFound` when the file or one it needs is missing). Libraries are never unloaded. Freestanding: always fails with `other`, since `Library load:` is rejected there; a freestanding program uses `Library loadImage:` instead, which the runtime's own PE loader serves (`platform/freestanding/freestandingLibrary.cpp`, no platform function). Linux: `dlopen`. |
-| `ThreadStart platformThreadStart(entry, argument, options, handle)`, `platformApartmentOpen`, `platformApartmentClose`, `platformEventCreate`, `platformEventSet`, `platformEventWait(event, timeoutNanoseconds)`, `platformEventClose` | `Task` (`core/tasks.cpp`, design §10.4) | Start `entry(argument)` on a new thread and answer `started`, `none` (the platform has no threads; the runtime then runs it in place), `failed` or `badProcessor` (both trap). `options` may be null; otherwise set its name, stack size, priority and processors before `entry` runs. The apartment functions are COM's (`CoInitializeEx`, `CoUninitialize`); elsewhere, return false and do nothing. A manual-reset event per task: set once, waited on with a timeout (< 0 is for ever), true when set. Windows: `CreateThread`, `CreateEventW`, `SetEvent`, `WaitForSingleObject`. Linux: `pthread_create`, and a mutex with a condition variable for the event. Once a thread exists, `pageHeap` and the method caches lock (`SpinLock` in `runtimeInternal.h`). |
-| `platformProcessorCount`, `platformSemaphoreCreate`, `platformSemaphoreRelease`, `platformSemaphoreWait`, `platformSemaphoreClose`, `platformThreadValue`, `platformSetThreadValue` | Task pools (`core/tasks.cpp`): the default pool and `TaskPool` | How many workers the default pool runs (at least 1). A counting semaphore starting at 0: release adds one, wait blocks until it can take one, and close frees it once a released `TaskPool`'s last worker has left. One thread-local pointer for the whole runtime: the thread's state (a worker's pool, its heap, its leak counts, the error-return trace), set on the main thread by `bobThreadMain`, which the platform's entry calls first; null on a thread that C started, until it enters bob. Until a second thread exists the runtime doesn't read it at all. Windows: `GetSystemInfo`, `CreateSemaphoreW`/`ReleaseSemaphore`/`WaitForSingleObject`/`CloseHandle`, `TlsAlloc`/`TlsGetValue`/`TlsSetValue`. Linux: `sched_getaffinity`, a mutex with a condition variable, and `thread_local`. With no threads, return 1 and make the rest no-ops: tasks then run in place. |
+| `ThreadStart platformThreadStart(entry, argument, options, handle)`, `platformApartmentOpen`, `platformApartmentClose` | `Task` (`core/tasks.cpp`, design §10.4) | Start `entry(argument)` on a new thread and answer `started`, `none` (the platform has no threads; the runtime then runs it in place), `failed` or `badProcessor` (both trap). `options` may be null; otherwise set its name, stack size, priority and processors before `entry` runs. The apartment functions are COM's (`CoInitializeEx`, `CoUninitialize`); elsewhere, return false and do nothing. Windows: `CreateThread`. Linux: `pthread_create`. Once a thread exists, `pageHeap` and the method caches lock (`SpinLock` in `runtimeInternal.h`). |
+| `platformWaitWhile(word, value, timeoutNanoseconds)`, `platformWakeOne(word)`, `platformWakeAll(word)` | Every wait (`core/waiting.cpp`): tasks, turns, locks, pools, executors | Sleep if `*word` is `value`, comparing and going to sleep in one step, until a wake of that address or the timeout (< 0 is for ever). It may return early for no reason; the caller looks again. The runtime spins before it calls this and wakes only when a thread sleeps, so these need no spinning of their own. A wake uses only the address: the memory may be gone. Windows: `WaitOnAddress`, `WakeByAddressSingle`, `WakeByAddressAll`, looked up in `kernelbase.dll`. Linux: `futex` with `FUTEX_WAIT_PRIVATE` (its timeout is on the monotonic clock) and `FUTEX_WAKE_PRIVATE`. With no threads: do nothing. |
+| `platformProcessorCount`, `platformThreadValue`, `platformSetThreadValue` | Task pools (`core/tasks.cpp`): the default pool and `TaskPool` | How many workers the default pool runs (at least 1): the processors the process may use. One thread-local pointer for the whole runtime: the thread's state (a worker's pool, its heap, its leak counts, the error-return trace), set on the main thread by `bobThreadMain`, which the platform's entry calls first; null on a thread that C started, until it enters bob. Until a second thread exists the runtime doesn't read it at all. Windows: `GetProcessAffinityMask`, `GetSystemInfo`, `TlsAlloc`/`TlsGetValue`/`TlsSetValue`. Linux: `sched_getaffinity`, and `thread_local`. With no threads, return 1 and make the rest no-ops: tasks then run in place. |
 | `platformHasThreads`, `platformThreadHasValue`, `platformThreadRoom(size, ended)` | Threads that C started (`core/tasks.cpp`) | Whether there can be more than one thread. Whether the calling thread's value is set, keeping the OS's error value. Zeroed memory from outside bob's heap that becomes the calling thread's value, with a function to call on that thread as it ends, but not when the process ends or the code is unloaded. Windows: `HeapAlloc`, `FlsAlloc`'s callback, `RtlDllShutdownInProgress`. Linux: `pthread_key_create`'s destructor. With no threads: false, true and null. |
 | `platformCurrentThread` | `@[shareable]` turns (`core/tasks.cpp`) | A nonzero number unique to the calling thread while it runs: which thread is inside an object, for the re-entry and own-queue traps. Windows: `GetCurrentThreadId() + 1`. Linux: the address of a `thread_local`. With no threads: 1. |
 | `platformThreadHandle`, `platformThreadHandleDuplicate`, `platformThreadHandleClose`, and `platformThreadStart`'s `handle` | `nativeHandle`, `NativeThread` (`core/tasks.cpp`) | The native handle of the calling thread, open until it ends; a new handle to the same thread; closing one. 0 on failure, which traps. `platformThreadStart` leaves the new thread's handle open when asked for it. Windows: `DuplicateHandle`, fiber-local storage, `CloseHandle`. Linux: `pthread_self`, and a count of holders (§3.3). With no threads: 0. |
@@ -97,7 +144,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
 ### 3.3 Linux x86-64 (built in part)
-The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux port (LX)". A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
+[Linux port status](#linux-port-status) says what's done. A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
 
 `platform/linux/`:
 - `linuxStart.S`: `_start`, which calls libc's `__libc_start_main` with `bobLinuxMain`. libc then initialises itself and any C libraries.
@@ -105,8 +152,8 @@ The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux 
 - `linuxMemory.cpp`: the page source for `pageHeap.cpp`. `mmap` gives zeroed pages, `mremap` grows a run in place or moves it, `madvise(MADV_DONTNEED)` decommits, and recommitting needs nothing.
 - `linuxConsole.cpp`: `write`, again when a signal interrupts it. A trap ends with `_exit(101)`.
 - `linuxThreads.cpp`: the only file that uses `pthread`.
-  - Events and semaphores are a mutex and a condition variable, and timeouts go by the monotonic clock.
-  - Their memory, and the record of each thread, comes from pages the file keeps for itself, never given back: a thread frees some after its bob heap has gone, and one that sets an event may still be in `pthread_mutex_unlock` when the thread it woke has closed the event.
+  - Sleeping on a word is the `futex` system call, through libc's `syscall`. Timeouts go by the monotonic clock.
+  - The record of each thread comes from pages the file keeps for itself, never given back: a thread lets go of its own after its bob heap has gone.
   - A new thread sets its own name and priority, and its creator waits for that. If the priority is refused, the thread ends without running its entry. Stack size and processors are set before it's created.
   - A handle is the `pthread_t`. The thread and each holder count as a reference, and the last one to go detaches the thread, which never waits.
   - The thread's value and number are `thread_local`, in the initial-exec model, so reading them calls nothing. `pthread_key` is only for its destructor (`platformThreadRoom`). A thread that bob started clears its value once its entry returns, so a C library's destructor that calls bob after that registers it as one of C's.

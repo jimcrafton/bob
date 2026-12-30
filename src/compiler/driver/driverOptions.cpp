@@ -102,6 +102,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--explain-generics") {
             options.explainGenerics = true;
         }
+        else if (arg == "--time-phases") {
+            options.timePhases = true;
+        }
         else if (arg.size() == 3 && arg.starts_with("-O") && arg[2] >= '0' && arg[2] <= '3') {
             options.optLevel = arg[2] - '0';
         }
@@ -152,6 +155,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
                        std::string(value) + "'";
             }
             options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
+        }
+        else if (takeValue(arg, "--interface-ready=", options.interfaceReady)) {
         }
         else if (takeValue(arg, "--compare-interface=", options.compareInterface)) {
         }
@@ -457,6 +462,7 @@ const char* driverUsage()
            "  --explain-dispatch      report how each message send is compiled (intrinsic, inlined, direct, block call)\n"
            "  --explain-effects       report whether each message may allocate, and why (@[noalloc])\n"
            "  --explain-generics      report how much code each filled-in generic class adds to this unit\n"
+           "  --time-phases           report how long parsing, the core, analysis, LLVM and the link took\n"
            "  -v, --verbose           print the link command\n"
            "  --linker=<path>         lld-link to use, or ld.lld for Linux (default: found at build time, then PATH)\n"
            "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib, or libbobrt.a and libc.so.6 for\n"

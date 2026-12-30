@@ -5,8 +5,10 @@
 #include "target.h"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bob::sema {
@@ -22,6 +24,34 @@ struct InterfaceText {
     std::string path;     // what the interface is called in locations (the .bobi it would be)
     std::string text;     // as writeInterface writes it
     std::string source;   // the module's source file
+};
+
+// Interfaces read from disk, kept for the next analysis: `bobc --make` analyzes one module after another, and each reads
+// those of all the modules before it. For analyses one after another, while the files stay as they are.
+class InterfaceCache {
+public:
+    struct Entry {
+        std::string text;
+        parser::ParsedUnit parsed;   // of `text`
+    };
+
+    std::shared_ptr<const Entry> find(const std::string& path) const
+    {
+        auto known = entries_.find(path);
+        return known != entries_.end() ? known->second : nullptr;
+    }
+    void add(const std::string& path, std::shared_ptr<const Entry> entry) { entries_[path] = std::move(entry); }
+    // Parses with node ids no other interface has, in the cache or not.
+    parser::ParsedUnit parse(std::string_view text, DiagnosticEngine& diagnostics)
+    {
+        parser::ParsedUnit parsed = parser::parseSource(text, diagnostics, nextId_);
+        nextId_ += static_cast<ast::NodeId>(parsed.arena->size());
+        return parsed;
+    }
+
+private:
+    std::map<std::string, std::shared_ptr<const Entry>> entries_;
+    ast::NodeId nextId_ = SemanticModel::kFirstModuleId;
 };
 
 struct AnalyzeOptions {
@@ -53,6 +83,8 @@ struct AnalyzeOptions {
     std::optional<TargetSystem> target;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
+    // Shared with other analyses; optional.
+    InterfaceCache* cache = nullptr;
     // Keeps what only tools ask for: SemanticModel::blockModel and genericOffers.
     bool forTools = false;
 };

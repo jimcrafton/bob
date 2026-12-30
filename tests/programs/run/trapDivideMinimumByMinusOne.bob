@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: overflow
+program trapDivideMinimumByMinusOne, 1.0.0
+{
+    msg negate: (value: int32) -> int32 { return value / -1; }
+    msg main: (args: array) -> int32 {
+        lowest: int32 := -2147483647;
+        lowest := lowest - 1;
+        return self negate: lowest;
+    }
+}

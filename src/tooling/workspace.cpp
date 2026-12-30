@@ -1496,6 +1496,12 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
         result.push_back(Location{core.path(), rangeIn(core, nameRangeOf(target->decl)), {}, std::nullopt});
         return result;
     }
+    // A unit's generic blocks are analyzed apart, with a core of their own; the parsed one is shared.
+    if (session.model().core != nullptr && session.model().core->containersUnit == root) {
+        const SourceFile& core = sema::containersFile();
+        result.push_back(Location{core.path(), rangeIn(core, nameRangeOf(target->decl)), {}, std::nullopt});
+        return result;
+    }
     // The code of the unit's generic blocks has read the interfaces for itself.
     std::vector<const sema::ModuleInfo*> modules;
     for (const sema::SemanticModel* model : {&session.model(), static_cast<const sema::SemanticModel*>(session.model().blockModel.get())}) {
@@ -1527,8 +1533,12 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
 
 std::optional<std::string> Workspace::builtinSource(const std::string& path)
 {
-    const SourceFile& core = sema::coreFile();
-    return keyOf(path) == keyOf(core.path()) ? std::optional<std::string>(core.text()) : std::nullopt;
+    for (const SourceFile* core : {&sema::coreFile(), &sema::containersFile()}) {
+        if (keyOf(path) == keyOf(core->path())) {
+            return std::string(core->text());
+        }
+    }
+    return std::nullopt;
 }
 
 namespace {
@@ -1792,7 +1802,7 @@ Completions Workspace::complete(const std::string& path, Position position)
             }
             for (const sema::MessageInfo* each : extension->messageList) {
                 const bool instance = extension->methods.count(each->selector) > 0;
-                if (instance != classSide) {
+                if (instance != classSide && !model.isFromCore(each->origin)) {   // offered below, sent or not
                     add(each->selector, "message", messageDetail(sema::typeName(type), each));
                 }
             }
@@ -1811,6 +1821,9 @@ Completions Workspace::complete(const std::string& path, Position position)
                 if (isWord(declared->selector.front())) {   // not `+`
                     add(declared->selector, "message", messageDetail(sema::typeName(type), declared, sema::coreResult(type, declared)));
                 }
+            }
+            for (const MessageDecl* declared : model.coreGenericMessagesOf(type, classSide)) {
+                add(declared->selector, "message", sema::typeName(type) + ">>" + declared->selector);
             }
         }
         if (!classSide && sema::isBlock(type) && !type->labels.empty()) {

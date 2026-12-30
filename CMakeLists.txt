@@ -78,6 +78,7 @@ endif()
 # Microsoft's Win32 metadata for bobimport's `metadata` front end (docs/bobimport.md),
 # fetched from NuGet once: Windows.Win32.winmd, not tracked.
 set(BOB_WIN32_METADATA_VERSION "71.0.45-preview")
+set(BOB_WIN32_METADATA_SHA256 "c26f8ac7190dcd5599d074b534c5e2c1860cca84e107a63090ac22aceb7ad556")   # of the .nupkg: changes with the version
 set(BOB_WIN32_METADATA "${PROJECT_SOURCE_DIR}/3rdparty/win32metadata/Windows.Win32.winmd" CACHE FILEPATH "Windows.Win32.winmd (NuGet Microsoft.Windows.SDK.Win32Metadata)")
 option(BOB_FETCH_WIN32_METADATA "Download Windows.Win32.winmd when it isn't there" ON)
 if(NOT EXISTS "${BOB_WIN32_METADATA}" AND BOB_FETCH_WIN32_METADATA)
@@ -86,7 +87,14 @@ if(NOT EXISTS "${BOB_WIN32_METADATA}" AND BOB_FETCH_WIN32_METADATA)
     file(DOWNLOAD "https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.Win32Metadata/${BOB_WIN32_METADATA_VERSION}"
          "${bobMetadataPackage}" STATUS bobMetadataStatus)
     list(GET bobMetadataStatus 0 bobMetadataCode)
+    # Not DOWNLOAD's EXPECTED_HASH, which also stops configuring when there's no network.
     if(bobMetadataCode EQUAL 0)
+        file(SHA256 "${bobMetadataPackage}" bobMetadataHash)
+        if(NOT bobMetadataHash STREQUAL BOB_WIN32_METADATA_SHA256)
+            file(REMOVE "${bobMetadataPackage}")
+            message(FATAL_ERROR "bob: the downloaded Win32 metadata isn't the expected package (SHA-256 ${bobMetadataHash}, not ${BOB_WIN32_METADATA_SHA256}). "
+                "Configure again, or with -DBOB_FETCH_WIN32_METADATA=OFF to go without it.")
+        endif()
         set(bobMetadataDir "${PROJECT_BINARY_DIR}/win32metadata")
         file(ARCHIVE_EXTRACT INPUT "${bobMetadataPackage}" DESTINATION "${bobMetadataDir}" PATTERNS "Windows.Win32.winmd" "sdk_license.txt")
         get_filename_component(bobMetadataTarget "${BOB_WIN32_METADATA}" DIRECTORY)

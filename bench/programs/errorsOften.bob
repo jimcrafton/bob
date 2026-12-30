@@ -1,0 +1,28 @@
+# bench: 2,000,000 messages of which 50% fail, through one that passes the failure on, handled with ifFailed
+program errorsOften, 1.0.0
+{
+    enum ParseError { empty; tooBig; }
+
+    class Reader {
+        public { limit: int64; }
+        @[fails: ParseError] msg read: (n: int64) -> int64 {
+            if n % limit = 0 {
+                fail ParseError tooBig;
+            }
+            return n * 3;
+        }
+        @[fails: ParseError] msg readTwice: (n: int64) -> int64 {
+            return (self read: n) + 1;
+            error { fail; }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        reader := Reader limit: 2 + args count;
+        total: int64 := 0;
+        for i in 1 to: 2000000 {
+            total := total + (reader readTwice: i ifFailed { [e] (if e = ParseError tooBig { 7 } else { 1 }) });
+        }
+        return (total % 1000003) asInt32;
+    }
+}

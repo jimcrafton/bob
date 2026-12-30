@@ -35,6 +35,7 @@ set(bobCoreSources
     core/locks.cpp
     core/unicode.cpp
     core/trap.cpp
+    core/waiting.cpp
 )
 set(bobSharedPlatformSources
     crt/crtSupport.cpp

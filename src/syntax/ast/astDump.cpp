@@ -100,7 +100,7 @@ void dumpJsonNode(std::string& out, const Node* node, const char* role, const So
         first = false;
     }
     out += "},\n";
-    std::vector<ChildRef> children = childrenOf(node);
+    ChildList children = childrenOf(node);
     if (children.empty()) {
         out += indent + "  \"children\": []\n";
     }

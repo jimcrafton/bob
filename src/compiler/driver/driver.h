@@ -2,8 +2,11 @@
 
 #include "diagnostics/diagnostics.h"
 #include "driver/driverOptions.h"
+#include "driver/phaseTimes.h"
+#include "driver/programRecord.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -18,6 +21,7 @@ struct Unit;
 }
 
 namespace bob::sema {
+class InterfaceCache;
 class SemanticModel;
 struct AnalyzeOptions;
 }
@@ -40,8 +44,8 @@ struct MakeResult {
 using CompileHere = std::function<int(const DriverOptions&)>;
 
 // Delphi's make mode: builds the modules `options.inputPath` imports, directly or not, whose
-// source is found and that are out of date (every one with `buildAll`), each after the
-// modules it imports. Up to `options.jobs` compile at once in child `bobc` processes
+// source is found and that are out of date (every one with `buildAll`), each once the
+// interfaces of the modules it imports are written. Up to `options.jobs` compile at once in child `bobc` processes
 // (`options.compilerPath`); with one job, or no compiler path, they compile one after
 // another through `compileHere`. Diagnostics go to `err`, each module's together.
 MakeResult makeModules(const DriverOptions& options, const CompileHere& compileHere, llvm::raw_ostream& err);
@@ -64,11 +68,26 @@ struct InterfaceHeader {
     std::string version;
     std::vector<std::pair<std::string, std::string>> depends;
     std::vector<std::string> links;
+    // Modules whose code its compile-time code ran (SemanticModel::modulesRun).
+    std::vector<std::string> runs;
 };
 
 InterfaceHeader readInterfaceHeader(const std::string& path);
 
 // ---------------------------------------------------------------------------
+
+// What a unit's link takes besides its own object: `@[links:]`, and each imported module's.
+struct LinkNeeds {
+    struct Module {
+        std::string name;
+        std::string interfacePath;
+        std::string dll;
+        std::vector<std::string> links;
+    };
+
+    std::vector<std::string> links;
+    std::vector<Module> modules;
+};
 
 class Driver {
 public:
@@ -84,29 +103,41 @@ private:
     int buildBobInput(const DriverOptions& options);
     int runIrInput(const DriverOptions& options);
     int runBobSource(const DriverOptions& options);
+    // Why --make must compile the program again, or nothing when its kept object still fits.
+    std::optional<std::string> staleProgram(const DriverOptions& options, const std::optional<ProgramRecord>& record) const;
+    int linkKeptProgram(const DriverOptions& options, const ProgramRecord& record);
     // `--depfile`: `primaryOutput_` and every file in `readFiles_`.
     int writeDepFile(const DriverOptions& options);
     int produceOutput(const DriverOptions& options, const std::function<std::optional<std::string>(const std::string&)>& emitObject,
                       const std::vector<std::string>& libraries = {}, const std::function<void(struct LinkJob&)>& configure = {});
+    // Writes a module's interface before its code, for --make (DriverOptions::interfaceReady).
+    std::optional<std::string> writeInterfaceFirst(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
+                                                   const std::string& libraryPath);
     int buildModule(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
                     const std::function<std::optional<std::string>(const std::string&)>& emitObject);
     // A bob DLL's new interface against the one it replaces, or --compare-interface's (sema.breakingChange).
     int compareInterfaces(const DriverOptions& options, const sema::AnalyzeOptions& analyzeOptions, const ast::Unit& unit, const SourceFile& file,
                           const std::string& interfaceText);
     // Copies bobrt.dll and the imported bob DLLs next to an image that shares the runtime.
-    int copySharedDlls(const DriverOptions& options, const sema::SemanticModel& model, const std::string& outputPath);
+    int copySharedDlls(const DriverOptions& options, const LinkNeeds& needs, const std::string& outputPath);
     // The `.def` inputs and every `@[links:]` (the unit's, and for a program each imported
     // module's): import libraries made next to `outputPath` or found, in `libraries`.
-    // A module records its `.def` inputs in `model->links` for its interface.
+    // A module's `.def` inputs join `needs->links`, for its interface.
     std::optional<std::string> resolveLinks(const DriverOptions& options, const std::string& outputPath, bool isModule,
-                                            sema::SemanticModel* model, std::vector<std::string>& libraries);
+                                            LinkNeeds* needs, std::vector<std::string>& libraries);
 
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
     bool diagnosticsJson_ = false;
+    PhaseTimes phases_;
     // For --depfile: what this run wrote, and every file it read.
     std::string primaryOutput_;
     std::vector<std::string> readFiles_;
+    // With --make, where the program's object is kept; else empty.
+    std::string keptObject_;
+    std::string keptRecord_;
+    // With --make: what the modules' analyses in this process read, and the program's.
+    std::shared_ptr<sema::InterfaceCache> interfaces_;
 };
 
 }

@@ -1,5 +1,13 @@
 # bob: streams
 
+> **Renumbered 2026-12-29.** §7 uses the core proposal's phase numbers. `docs/roadmap.md` has them as:
+>
+> | Here | Roadmap |
+> |---|---|
+> | Phase 31, steps 1, 2 and 4 | Phase 38: P38-01 to P38-04 |
+> | Phase 31, step 3 (`Console out`, `error`) | P41-01 |
+> | Phase 35 (`FileWriter`, `FileReader`, the `close` lint) | P43-03 |
+
 Written 2026-12-14 against `main` at `7599f71` (P19-06). A companion to `bob-proposal-compiletime-core.md`, which places the stream protocols in the core (`core.streams`, §2.3 there) because the `printOn:` hook takes one. Code uses the D7 parameter syntax. Nothing is built (still true 2026-12-28). Since then, blocks run with `run:`, `ifFailed` lost its colon (`ifFailed { … }`), and there's no `new` for ordinary objects, so the examples need those changes.
 
 ---

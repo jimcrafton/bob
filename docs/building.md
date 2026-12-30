@@ -5,13 +5,13 @@
 |---|---|---|
 | Visual Studio 2026 (MSVC `cl`, MASM `ml64`) | building the compiler, runtime and tests | VS developer environment (`vcvars64.bat`) |
 | CMake ≥ 3.30, Ninja | build system | bundled with Visual Studio |
-| LLVM 22.1 or later (presets use 23.1.2), Debug and Release builds | code generation library (`bobCompiler`), `llvm-dlltool` | `BOB_LLVM_ROOT` (set by the presets) |
+| LLVM 23.1.2 (22.1.7 is the oldest tried), Debug and Release builds | code generation library (`bobCompiler`), `llvm-dlltool` | `BOB_LLVM_ROOT` (set by the presets) |
 | `lld-link` | linking bob programs | `C:\Program Files\LLVM\bin` (found at configure time, else PATH, else `--linker=`) |
 | GoogleTest 1.15.2 | `bobTests`, `bobToolingTests` | downloaded by CMake `FetchContent` at configure time |
 
 Debug builds of bob must link against the **Debug** LLVM build and Release builds against the **Release** build. MSVC's debug and release C runtimes and STL layouts can't be mixed, which is why the presets point at different LLVM roots.
 
-The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases works as the Release root (it includes `lib/cmake/llvm`; the `LLVM-<version>-win64.exe` installer does not). LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
+The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. [Building LLVM](#building-llvm) has the commands to build a small Release LLVM from source. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
 
 ## Presets
 | Preset | Build type | LLVM root |
@@ -20,6 +20,22 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 | `x64-release` | RelWithDebInfo | `D:/code/LLVM-23.1.2` |
 | `x64-tooling-debug` | Debug | none: [only the tooling libraries](#only-the-tooling-libraries) |
 | `x64-tooling-release` | RelWithDebInfo | none |
+
+### Building LLVM
+This makes a Release LLVM with only what bob's build and tests use. It takes about 15 minutes with 24 processors. From a VS developer prompt, in an
+empty folder:
+```text
+curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/llvm-project-23.1.2.src.tar.xz
+mkdir source
+C:\Windows\System32\tar.exe -xf llvm-project-23.1.2.src.tar.xz -C source --strip-components 1 --exclude "*/test/*" --exclude "*/unittests/*" --exclude "*/mlgo-utils/*.py" "*/llvm" "*/lld" "*/clang" "*/libc" "*/cmake" "*/third-party" "*/libunwind"
+cmake -S source/llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:/code/LLVM-23.1.2 ^
+  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_DIA_SDK=OFF ^
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF ^
+  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-headers;llvm-libraries;cmake-exports;lld;llvm-dlltool;llvm-pdbutil;libclang;libclang-headers"
+cmake --build build --target install-distribution
+```
+The files `tar` leaves out are ones Windows can't unpack, or that nothing here needs. `BOB_LLVM_ROOT` is then the install prefix.
 
 ### LLVM in a different place on this machine
 Set an environment variable to the LLVM root (the folder that holds `lib/cmake/llvm`). It wins over the preset's path, so the presets can stay shared between machines:
@@ -40,7 +56,7 @@ To see which compiler built an LLVM, look at the `CMAKE_CXX_COMPILER` path (it n
 
 ## Command line
 From a VS developer prompt (`vcvars64.bat`):
-```
+```text
 cmake --preset x64-debug
 cmake --build --preset x64-debug
 out\build\x64-debug\bin\bobTests.exe
@@ -72,7 +88,7 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 
 - **The tooling libraries and `bobToolingTests`.** Module scanning is turned off, as bob has no C++ modules and Ubuntu's
   clang has no `clang-scan-deps` beside it:
-  ```
+  ```text
   cmake -S . -B out/build/linux-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON
   cmake --build out/build/linux-tooling && out/build/linux-tooling/bin/bobToolingTests
@@ -82,22 +98,21 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 - **The runtime for Linux programs**, a project of its own in `src/runtime/linux`. It makes `libbobrt.a` and `libc.so.6`
   (a stub that only stands in for the system's libc in a link) in `out/build/linux-release/lib`, which is what
   `bobc --runtime-dir=` wants. Its tests link a small program as `bobc` does and check how it starts, prints and ends:
-  ```
+  ```text
   cd src/runtime/linux && cmake --preset linux-release && cmake --build --preset linux-release
   ctest --test-dir ../../../out/build/linux-release --output-on-failure
   ```
   A libc function the runtime starts to use goes in both `platform/linux/libc.map`, under the glibc version that
   introduced it (at most 2.34), and `libcStub.cpp`.
-
 - **Data races: `tests/threadSanitizer.sh [times] [at once]`**, in WSL. It runs the programs that use threads, and the
   runtime's own thread tests, under ThreadSanitizer, with the runtime and the code `bobc` generates both checked. It
   needs a release build of `bobc`, and `opt` from the LLVM that build uses. Run it after changing `core/tasks.cpp`,
-  `locks.cpp`, `executors.cpp`, `threadLocals.cpp`, `pageHeap.cpp` or `linuxThreads.cpp`: once takes about 40 seconds.
+  `waiting.cpp`, `locks.cpp`, `executors.cpp`, `threadLocals.cpp`, `pageHeap.cpp` or `linuxThreads.cpp`: once takes about 40 seconds.
 
 - **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
   static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
   x86-64 Linux with glibc 2.34 or later, WSL included:
-  ```
+  ```text
   bobc --target=linux -c app.bob          # → app.o
   bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
   bobc --target=linux --runtime-dir=out/build/linux-release/lib app.bob    # → app
@@ -121,9 +136,34 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
-`.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if
-anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the
-runtime for Windows and `bobTests` still need MSVC.
+The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
+
+## Checks before pushing
+bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
+```text
+python tools/check.py              # everything
+python tools/check.py --quick      # no sanitizers, no fuzzing
+python tools/check.py --windows    # only the Windows part; --linux: only the Linux part
+```
+It prints a line for each step, with its time, and exits with 1 if one failed. The whole output of each step is in
+`out/check`. The Windows and Linux parts run at the same time, each with half the processors; the sanitizers and the fuzzing wait for the Windows part.
+
+| Part | Steps |
+|---|---|
+| Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
+| Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
+| | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
+| | the tooling libraries with clang, `bobToolingTests`, and every `run` program through the analyzer (`Tooling.RunProgramsHaveNoErrors`) |
+| | not in quick mode: `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) with four processes. An input that fails is kept in `out/fuzz/found` |
+
+- **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
+- **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
+- **Nor is ThreadSanitizer:** `tests/threadSanitizer.sh` ([Linux](#linux)).
+- **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
+  builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
+  is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.
+- **A pre-push hook** runs quick mode before each `git push`. To install it, once for each clone:
+  `git config core.hooksPath tools/hooks`. `git push --no-verify` goes without it.
 
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
@@ -143,7 +183,7 @@ runtime for Windows and `bobTests` still need MSVC.
 
 ## Using bobc on bob source
 A `program` unit compiles to an executable. `bobc --help` lists every option:
-```
+```text
 bobc prog.bob                      # → prog.exe
 bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
 bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
@@ -154,6 +194,7 @@ bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of comp
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --explain-effects prog.bob    # also report which messages may allocate, and why
 bobc --explain-generics prog.bob   # also report how much code each filled-in generic class adds
+bobc --time-phases prog.bob        # also report how long each phase of the compile took
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
 bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)
@@ -178,7 +219,7 @@ bobc --dump-ast=json prog.bob      # syntax tree, JSON (see docs/tooling.md)
 bobc --version                     # bobc's version, then the id of its front end
 ```
 A `module` or `lib` unit builds into a static library plus its interface. Build the modules first, then the program that imports them:
-```
+```text
 bobc geometry.bob                  # → geometry.lib + geometry.bobi
 bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
@@ -190,13 +231,13 @@ After changing only a module's implementation, rebuild just that module. If its 
 
 ### Make mode
 `--make` does those steps itself, like Delphi's compiler: one command builds the program and every module it imports, directly or not, in dependency order.
-```
+```text
 bobc --make app.bob                          # builds geometry, then shapes, then app
-bobc --make -j8 app.bob                      # up to 8 modules at once (default: one per processor)
+bobc --make -j8 app.bob                      # up to 8 modules at once, also --jobs=8 (default: one per processor)
 bobc --make --unit-output-dir=out app.bob    # modules' .lib and .bobi go to out\, not beside their source
 bobc --build-all app.bob                     # rebuild every module that has source
 bobc --make --depfile=app.d app.bob          # also write a Makefile rule naming every file read (Ninja, CMake)
-bobc --make -v app.bob                       # say what is compiled and why, and what is up to date
+bobc --make -v app.bob                       # or --verbose: say what is compiled and why, and what is up to date
 ```
 - **Finding modules.** `import geometry` looks in the importing file's directory, then in each `--module-path`, for `geometry.bob`, else `geometry.bobi`. A module with source can be rebuilt. One with only an interface (a shipped library, a `--dll=bob` lib) is used as it is.
 - **What is out of date.** A module is compiled again when:
@@ -204,12 +245,14 @@ bobc --make -v app.bob                       # say what is compiled and why, and
   - its source, or a `.def` it links, is newer than its `.lib`;
   - an interface it was compiled against now has another fingerprint, its imports' imports included (what would otherwise be `sema.staleModule`);
   - it imports a module it didn't before;
+  - its compile-time code ran a module that was built again. The interface records which (`runs: "geometry"`, outside the fingerprint): a changed body there can change a constant here, with no interface saying so.
   - it was built with other options, or by another `bobc`. The interface records both as `built: "O2 cpu=baseline profile=hosted … compiler=e94ad2080872a082"`, outside the fingerprint. The compiler's id is a hash of the sources that decide a module's code: the front end, the code generator, `src/shared`, the runtime and the LLVM version (`cmake/compilerId.cmake`). Debug and release builds of the same sources have the same id.
 
   Fingerprints decide, not file times. A change to a module's implementation only rebuilds that module, and its `.bobi` is left untouched (`bobc` never rewrites an interface with the same text), so nothing that imports it is rebuilt.
+- **The program itself** follows the same rules. `--make` keeps the program's object (`app.bobp.obj`) and a record of what it was compiled from (`app.bobp`), in `--unit-output-dir` or beside the output. When its source, the options, the compiler and every interface it saw are the same, `bobc` only links; its warnings appear when it's compiled, not each time. Both files can be deleted at any time. With `-c`, `--dll`, `--lint`, `--dump-llvm` or `--explain-…` the program is always compiled.
 - **bob DLLs.** A module last built with `--dll=bob` (its `.bobi` says so) is out of date for the same reasons, and `--make` builds it as a DLL again, with the program's options. The first time, build it with `--dll=bob` yourself: `--make` makes a static library of a module that has no `.bobi` yet. It doesn't know about `.obj` or `.lib` files you gave on that command line, so build such a DLL yourself. After switching a module between a static library and a DLL, use `--build-all` once: modules that import it were compiled for the other kind, and don't link (`undefined symbol: class.…`).
 - **Without source.** `--make` can't rebuild a module that has only an interface. When another `bobc` built it, the import is the warning `sema.otherCompiler`, with `--make` or without: get a copy of the library built by this version.
-- **Parallel.** A module compiles as soon as everything it imports is built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
+- **Parallel.** A module compiles as soon as the interfaces of everything it imports are written, which is before their code is generated: a module that another waits for writes its `.bobi` right after its analysis. So even modules that each import the one before overlap. When only one module can start and others wait for it, `bobc` works out its interface in its own process, where it has already read those of the modules before it, and a child then compiles the code. A module with compile-time code is always left to its child. Two kinds wait for their imports' code as well: a module whose compile-time code runs some of it, and a bob DLL, which links it. An interrupted build leaves a `.bobi` with no `.lib`, which counts as not built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
 - **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces` and toolchain options. `--subsystem`, `--dll` and `-c` apply only to the input.
 - **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
 - **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
@@ -227,7 +270,7 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). Both tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
 
-bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
+bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. Configuring stops if the package isn't the one `BOB_WIN32_METADATA_SHA256` names; change both together. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
 
 The `bob` Python module (`bob.cp313-win_amd64.pyd`) is built when `3rdparty/python` holds a Python 3.13 x64 with `include/` and `libs/` (python-build-standalone, not tracked; copy it in, as for curvy). Without it, the module is skipped and so is `Python.ModuleScriptPasses`. See `docs/python.md`.
 
@@ -235,13 +278,30 @@ Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 `tests/programs/unicode/GraphemeBreakTest.txt` is Unicode's conformance data for grapheme clusters. `Unicode.GraphemeBreakConformance` runs every case against the runtime's segmenter (`src/runtime/core/unicode.cpp`, compiled into `bobTests` too).
 
+## The documentation's tests
+`tests/docTests.cpp`, in `bobTests`, checks `README.md` and `docs/` (`--gtest_filter=Docs*`, about a second):
+- **Examples.** The code blocks of the current documents say what they hold, after the ``` that opens them:
+
+  | Block | Checked how |
+  |---|---|
+  | `bob` | a whole unit is compiled, and linked if it's a program. It can import the modules shown before it in the same document. Fragments, and code with `…` for what's left out, are only parsed |
+  | `bob excerpt` | parsed only: a whole unit that leaves out things it needs |
+  | anything else, such as `text` or `cpp` | not checked. `text` is for commands and output |
+
+  A block that doesn't say is an error. Programs aren't run, so what a comment says they print isn't checked.
+- **Links** lead to a file and a heading that exist, and [README.md](README.md) lists every file in `docs/`.
+- **Diagnostic codes:** each one in `src/` is in `semantics.md`, `tooling.md` or `bob.md`, and those name none that's gone.
+- **Options:** each long option in `bobc --help` is in this file, and the commands shown use options that exist.
+
+`design.md`, the `bob-*` files and the `proposals*` files keep the syntax of their time, so only their links are checked.
+
 ## Fuzzing
 `tests/fuzz` is a CMake project of its own: a libFuzzer target over `bob::tooling` (open, diagnostics, classes, outline,
 semantic tokens, complete, hover, definition, references, rename). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
 (`_MSVC_STL_HARDENING=1`), which the libraries that tools link must not have: a failed check is a `__fastfail`, which
 nothing can catch. It needs LLVM's `clang-cl` (19 is tested) and no LLVM libraries. From a VS developer prompt, with
 `clang-cl` on the path:
-```
+```text
 cd tests\fuzz
 cmake --preset x64-fuzz
 cmake --build --preset x64-fuzz
@@ -254,10 +314,12 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
 - A crash is written to `out/fuzz/found`. Run `bobFuzz.exe <file>` to see it, and `-minimize_crash=1` to shrink it. Each one becomes a
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
+- **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
+  `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
 
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:
-```
+```text
 cl /std:c++20 /EHsc /O2 tools\unicodegen\unicodegen.cpp /Fe:unicodegen.exe
 unicodegen.exe tools\unicodegen\ucd src\runtime\core\unicodeTables.inc
 ```
@@ -265,7 +327,7 @@ Update `tests/programs/unicode/GraphemeBreakTest.txt` to the same Unicode versio
 
 ## Using bobc on LLVM IR (phase 0)
 `bobc` accepts hand-written LLVM IR that defines `i32 @bobMain()`:
-```
+```text
 bobc hello.ll                  # → hello.exe
 bobc -c hello.ll -o hello.obj  # object only
 bobc -v hello.ll               # also print the lld-link command
@@ -273,12 +335,12 @@ bobc -v hello.ll               # also print the lld-link command
 Programs are linked with `/entry:bobStart /nodefaultlib` against `bobrt.lib` and `kernel32.lib` only. The resulting exe imports nothing but kernel32.
 
 `.obj` and `.lib` files after the input are linked in too: assembled code (design §6.7) or more import libraries. A module packs its `.obj` inputs into its own static library:
-```
+```text
 ml64 /c /Fo switch.obj switch.asm
 bobc kernel.bob switch.obj      # a program: linked into kernel.exe
 bobc tasks.bob switch.obj       # a module: switch.obj goes into tasks.lib
 ```
 Runtime functions available to IR in phase 0:
-```
+```text
 declare void @bobRuntimeWrite(i32 %stream, ptr %bytes, i64 %count)   ; stream 1 = stdout, 2 = stderr; UTF-8 bytes
 ```

@@ -4,7 +4,7 @@
 checked with WinDbg's engine (`dbgeng`), which `cdb`, WinDbg and codetools share. Visual Studio reads the same PDB but
 hasn't been tried.
 
-```
+```text
 bobc -g prog.bob                   # → prog.exe + prog.pdb
 bobc -g --make app.bob             # the modules too, each with its own debug information
 bobc -g --dll mathlib.bob          # → mathlib.dll + mathlib.pdb
@@ -22,7 +22,7 @@ bobc -g --profile=uefi boot.bob    # → boot.efi + boot.pdb
 ## With cdb or WinDbg
 Both come with the Windows SDK's "Debugging Tools for Windows". They look for the PDB where the image says it is, and
 bob source by its full path.
-```
+```text
 cdb -lines prog.exe
 0:000> l+t; l+s                                  step by source line, and show the lines
 0:000> .reload /f prog.exe                       load its symbols
@@ -129,7 +129,7 @@ the columns, so the header's code has to be in one place; marking part of it wou
   can show them, and `[bytes]` has their bytes. Both stop at a NUL inside a string.
 - **Modules built without `-g`,** or by a `bobc` from before Natvis: their classes show the fields of the variable's type.
 - **Evaluating bob expressions.** Debuggers evaluate C++: `self->size.w`, not `self size w`.
-- **Stepping into construction.** `Shape new` goes through generated code, so step-into passes over the `init` it calls.
+- **Stepping into construction.** `Shape name: …` goes through generated code, so step-into passes over the `init` it calls.
   Set a breakpoint in the `init`.
 - **Closing braces.** A message that ends in `return` has no code at its brace, so you can't stop there. Nor has the last
   arm of an `if`.

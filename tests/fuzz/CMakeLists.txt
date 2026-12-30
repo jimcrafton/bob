@@ -4,21 +4,29 @@
 cmake_minimum_required(VERSION 3.30)
 project(bobFuzz LANGUAGES CXX)
 
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
-    message(FATAL_ERROR "bobFuzz builds with clang-cl (tests/fuzz/CMakePresets.json)")
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "bobFuzz builds with clang-cl on Windows and clang on Linux (tests/fuzz/CMakePresets.json)")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # AddressSanitizer has no debug CRT.
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 
-# Not inlined: with AddressSanitizer, clang 19 unwinds wrongly out of an inlined function that only throws (Parser::fail).
-add_compile_options(-fsanitize=address -fsanitize=fuzzer-no-link /Ob0)
-# libFuzzer's own library is built without the STL's container annotations, so nothing here can have them.
-add_compile_definitions(_MSVC_STL_HARDENING=1 _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION
-                        _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+if(NOT MSVC)
+    # UndefinedBehaviorSanitizer too, and leaks are findings.
+    add_compile_options(-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=address,undefined)
+    add_compile_definitions(_GLIBCXX_ASSERTIONS=1)
+else()
+    # Not inlined: with AddressSanitizer, clang 19 unwinds wrongly out of an inlined function that only throws (Parser::fail).
+    add_compile_options(-fsanitize=address -fsanitize=fuzzer-no-link /Ob0)
+    # libFuzzer's own library is built without the STL's container annotations, so nothing here can have them.
+    add_compile_definitions(_MSVC_STL_HARDENING=1 _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION
+                            _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+endif()
 
 set(bobSource "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 foreach(library syntax semantic tooling)
@@ -28,6 +36,11 @@ target_compile_options(bobSyntax PUBLIC -Wno-missing-field-initializers)
 
 add_executable(bobFuzz fuzzWorkspace.cpp)
 target_link_libraries(bobFuzz PRIVATE bob::tooling)
+
+if(NOT MSVC)
+    target_link_options(bobFuzz PRIVATE -fsanitize=fuzzer)   # and its stack is the shell's: `ulimit -s 65536`
+    return()
+endif()
 
 # CMake calls the linker itself, so what clang-cl would add for -fsanitize=fuzzer,address is spelled out.
 execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--print-resource-dir OUTPUT_VARIABLE bobClangResources OUTPUT_STRIP_TRAILING_WHITESPACE)

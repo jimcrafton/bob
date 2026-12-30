@@ -70,6 +70,9 @@ char Lexer::peek(uint32_t ahead) const
 TokenStream Lexer::tokenize()
 {
     TokenStream stream;
+    // About what code has: growing would copy them again and again.
+    stream.tokens.reserve(text_.size() / 5);
+    stream.trivia.reserve(text_.size() / 5);
     uint32_t triviaBegin = 0;
     if (text_.substr(0, 3) == "\xEF\xBB\xBF") {
         stream.trivia.push_back({TriviaKind::whitespace, {0, 3}});

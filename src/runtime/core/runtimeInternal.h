@@ -36,7 +36,7 @@ void releasePointer(void* element);
 // then the runtime's locks are free: a single-threaded program pays one branch.
 extern volatile bool multithreaded;
 
-// A spin lock that's a no-op while the program has one thread.
+// A lock (waiting.h `lockWord`) that's a no-op while the program has one thread.
 class SpinLock {
 public:
     void lock();
@@ -58,10 +58,7 @@ private:
     SpinLock& lock_;
 };
 
-// tasks.cpp: wait on an event or a semaphore (a default-pool worker that blocks is replaced while it
-// waits), and how many tasks are started and not finished.
-bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
-void waitForSemaphore(int64_t semaphore);
+// tasks.cpp: how many tasks are started and not finished.
 uint32_t runningTasks();
 // A task that isn't queued anywhere yet, and running one that was queued on an executor, on the executor's thread.
 BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
@@ -131,5 +128,6 @@ void sumLiveCounts(int64_t& objects, int64_t& bytes);
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);
 uint64_t elementHash(const BobElementType* type, const void* element);
+uint64_t hashBytes(const uint8_t* bytes, uint64_t count);
 
 }

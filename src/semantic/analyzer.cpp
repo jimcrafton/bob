@@ -3,6 +3,7 @@
 #include "lint/lint.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string_view>
 #include <utility>
 
@@ -136,12 +137,14 @@ void Analyzer::run(const Unit* unit)
             linksAttribute(attribute, model_.links);
         }
     }
+    const auto coreStarted = std::chrono::steady_clock::now();
     loadCore(unit);
+    model_.coreNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - coreStarted).count();
     // Imported modules' declarations first (they come from their interfaces),
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
     collect(unit);
-    std::unordered_set<const Node*> seenAttributes;
+    NodeSet seenAttributes;
     checkAttributeNames(unit, seenAttributes);
     checkUseNames();
     exporting_ = false;
@@ -1171,9 +1174,9 @@ void Analyzer::misplacedAttribute(const Attribute* attribute, const std::string&
 
 // An attribute nothing reads would be silently ignored, so a misspelling (or one bob
 // doesn't have) is an error.
-void Analyzer::checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen)
+void Analyzer::checkAttributeNames(const Node* node, NodeSet& seen)
 {
-    if (node == nullptr || !seen.insert(node).second) {
+    if (node == nullptr || !seen.insert(node->id)) {
         return;
     }
     if (node->kind == NodeKind::attribute) {
@@ -2901,6 +2904,11 @@ void Analyzer::ensureChecked(MessageInfo* message)
 {
     int& state = checkState_[message];
     if (state != 0) {
+        return;
+    }
+    // Nothing to check, and importing makes thousands of them.
+    if (message->imported && (message->decl == nullptr || message->decl->body == nullptr)) {
+        state = 2;
         return;
     }
     DepthScope depth(*this, message->decl != nullptr ? message->decl->selectorRange : SourceRange{}, 2);

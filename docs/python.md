@@ -40,7 +40,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **Functions**
 - `bob.analyze(path, module_paths=[], freestanding=False, entry="")` → `Unit`. Raises `ValueError` if the file can't be read. `freestanding=True` is `--profile=freestanding`, with `entry` as the `--entry` symbol.
 - `bob.analyze_source(text, path="<source>", module_paths=[], freestanding=False, entry="")` → `Unit`.
-- `bob.core_source()` → the bob source that declares the scalar types' messages (semantics.md, "The core"), whose path is `bob:core/scalar.bob`.
+- `bob.core_source(path="bob:core/scalar.bob")` → the text of a file of bob's core (semantics.md, "The core"): the scalar types' messages, or with `"bob:core/containers.bob"` `sort` and `sort:` for arrays, fixed arrays and slices. Raises `ValueError` for any other path.
 - `bob.__version__`.
 
 **`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `blocks` (every block literal, in source order), `class_named(name)`.
@@ -52,7 +52,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **`Field`:** `name`, `type`, `owner`, `is_public`, `is_read_only` (in `readable { }`; `is_public` is true too), `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
 **`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_open` (subclasses in other modules may override it), `is_abstract` (no body: abstract, or required by a protocol), `is_mutating`, `is_async`, `executor` (the name of the one it runs on, from `@[runsOn:]` on it or its class, or `None`), `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `extends` (the type whose `extends` declares it, or `None`), `path`, `line`, `column`.
-- `path` is the file that declares it: the unit's own, an imported module's `.bobi`, or `bob:core/scalar.bob`. `line` and `column` are in that file.
+- `path` is the file that declares it: the unit's own, an imported module's `.bobi`, or one of the core's (`bob:core/scalar.bob`, `bob:core/containers.bob`). `line` and `column` are in that file.
 
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.

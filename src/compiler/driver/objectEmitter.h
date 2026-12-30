@@ -13,6 +13,8 @@ class Module;
 
 namespace bob::driver {
 
+class PhaseTimes;
+
 // `--cpu=` (docs/semantics.md "Vectors"): baseline, v2, v3, v4 or native. Whether a name
 // is one is `isTargetCpu`.
 bool isTargetCpu(const std::string& cpu);
@@ -21,7 +23,7 @@ bool isTargetCpu(const std::string& cpu);
 // optimization pipeline for `optLevel` (0-3) and writes an object for `cpu` in
 // the target's format (COFF or ELF).
 std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem target, const std::string& objectPath, int optLevel,
-                                          const std::string& cpu = "baseline", bool debugInfo = false);
+                                          const std::string& cpu = "baseline", bool debugInfo = false, PhaseTimes* phases = nullptr);
 
 std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, TargetSystem target, const std::string& objectPath, int optLevel,
                                                 const std::string& cpu = "baseline", bool debugInfo = false);

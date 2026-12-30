@@ -16,4 +16,7 @@ namespace bob::compiletime {
 // isn't the system bobc runs on, reaching their code is `compiletime.otherTarget`.
 bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target = hostSystem);
 
+// Whether compile-time code ran, or would have run, a module with no compiled code next to its interface.
+bool needsMissingLibrary(const sema::SemanticModel& model, TargetSystem target);
+
 }

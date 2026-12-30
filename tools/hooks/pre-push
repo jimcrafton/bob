@@ -1,0 +1,3 @@
+#!/bin/sh
+# Optional (docs/building.md, "Checks before pushing"). `git push --no-verify` goes without it.
+exec python tools/check.py --quick

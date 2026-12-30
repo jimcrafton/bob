@@ -238,7 +238,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic read of the class's introspection table";
     case SendKind::containerAt:
     case SendKind::containerAtPut:
-        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray)
+    case SendKind::arraySwap:
+        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray || send.operandType->kind == TypeKind::slice)
                    ? "tier 0, intrinsic " + std::string(send.operandType->kind == TypeKind::fixedArray ? "unchecked index (the index type is the range)" : "bounds-checked index")
                    : "tier 1, runtime hash lookup";
     case SendKind::portIn:
@@ -367,7 +368,7 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
             }
         }
         if (message->mayAllocate) {
-            text += "may allocate: " + message->allocationReason;
+            text += "may allocate: " + allocationReasonOf(*message);
         }
         else {
             text += std::string("noalloc (") + (message->noalloc ? "declared" : "inferred") + ")";

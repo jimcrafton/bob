@@ -78,6 +78,12 @@ offered = [m.selector for m in meters.result.core_messages]
 check("abs" in offered and "asInt64" in offered and "seconds" not in offered, "what Meters understands: " + str(offered))
 check(stats.message("take").sends[0].core is None, "a lock's message isn't the core's")
 
+sorts = bob.analyze_source("program s, 1.0.0 { msg main: (args: array) -> int32 { a := [2, 1]; a sort; return 0; } }")
+sort = [s for s in sorts.sends if s.selector == "sort"][0].target
+check(sort.path == "bob:core/containers.bob", "where sort is: " + sort.path)
+line = bob.core_source(sort.path).split("\n")[sort.line - 1]
+check(line[sort.column - 1 :].startswith("sort {"), "sort's place in the core: " + line)
+
 add = stats.message("addApples:")
 check([(p.name, str(p.type)) for p in add.parameters] == [("n", "int64")], "parameters")
 check(add.failure is None, "addApples: can't fail")

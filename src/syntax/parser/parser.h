@@ -204,6 +204,13 @@ private:
     int nesting_ = 0;
     bool tooDeepReported_ = false;
     std::vector<int> heights_;   // by node id, from the arena's first; 0 = not measured yet
+    struct Visit {
+        ast::Node* node = nullptr;
+        ast::ChildList children;
+        size_t next = 0;
+        int below = 0;
+    };
+    std::vector<Visit> visits_;   // measure's, kept so that it's allocated once
     ast::Node* pendingPrimary_ = nullptr;
     // What removing an attribute deletes: its whole `@[…]` group, or it and one comma.
     struct AttributeRemoval {

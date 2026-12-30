@@ -140,21 +140,16 @@ void platformApartmentClose()
 {
 }
 
-int64_t platformEventCreate()
-{
-    return 0;
-}
-
-void platformEventSet(int64_t)
+// With no other thread to wake it, a wait would never end; nothing in the runtime reaches one.
+void platformWaitWhile(const volatile uint32_t*, uint32_t, int64_t)
 {
 }
 
-bool platformEventWait(int64_t, int64_t)
+void platformWakeOne(const volatile uint32_t*)
 {
-    return true;
 }
 
-void platformEventClose(int64_t)
+void platformWakeAll(const volatile uint32_t*)
 {
 }
 
@@ -162,23 +157,6 @@ void platformEventClose(int64_t)
 uint32_t platformProcessorCount()
 {
     return 1;
-}
-
-int64_t platformSemaphoreCreate()
-{
-    return 0;
-}
-
-void platformSemaphoreRelease(int64_t)
-{
-}
-
-void platformSemaphoreWait(int64_t)
-{
-}
-
-void platformSemaphoreClose(int64_t)
-{
 }
 
 namespace {

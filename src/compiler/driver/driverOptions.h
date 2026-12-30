@@ -60,6 +60,8 @@ struct DriverOptions {
     bool explainDispatch = false;
     bool explainEffects = false;
     bool explainGenerics = false;
+    // `--time-phases`: how long each phase of the input's own compile took (not the modules --make builds).
+    bool timePhases = false;
     bool syntaxOnly = false;
     // `--lint` reports style findings as warnings and compiles on; `--lint=fix` rewrites
     // the source with their fixes and stops (docs/tooling.md "Lint").
@@ -84,6 +86,12 @@ struct DriverOptions {
     // `--module-interface=name=path`: the interface `import name` reads, ahead of any search.
     // `--make` passes these so each compile reads exactly the interfaces it built.
     std::vector<std::pair<std::string, std::string>> moduleInterfaces;
+    // `--interface-ready=<file>`, which `--make` passes: write the interface as soon as it's known, before
+    // the code, and then make this empty file. An import may have no compiled code yet.
+    std::string interfaceReady;
+    // Not on the command line: `--make` writes a module's interface in its own process. Fails for a module with
+    // compile-time code, which needs a process of its own; reports nothing.
+    bool interfaceOnly = false;
     // `--compare-interface=`: a released version's .bobi, which this bob DLL must stay compatible with.
     std::string compareInterface;
     // `--make` (Delphi's make mode): first build the imported modules whose source is found

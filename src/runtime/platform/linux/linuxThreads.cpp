@@ -4,10 +4,13 @@
 #include "platform.h"
 
 #include <errno.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <time.h>
+#include <unistd.h>
 
 // Threads: the only file that uses pthread (docs/bob-proposal-linux-port.md §3.2).
 
@@ -15,6 +18,7 @@ namespace {
 
 using bob::runtime::ThreadOptions;
 using bob::runtime::ThreadStart;
+namespace atomic = bob::runtime::atomic;
 
 class Locked {
 public:
@@ -27,21 +31,14 @@ private:
     pthread_mutex_t& mutex_;
 };
 
-// An event (`count` is what it was set to, 0 before) or a semaphore.
-struct Waitable {
-    pthread_mutex_t mutex;
-    pthread_cond_t changed;
-    int64_t count;
-};
-
 // A thread that bob started, from before it runs until it has ended and nobody holds its handle. The handle is
 // its pthread_t, which stays valid, and isn't given to another thread, until the thread is detached.
 struct Thread {
     void (*entry)(void*);
     void* argument;
-    // Until `ready` is set; null without options.
+    // Until `*ready` is set; null without options.
     const ThreadOptions* options;
-    Waitable* ready;
+    volatile uint32_t* ready;
     // The thread itself is one.
     uint32_t references;
     pthread_t id;
@@ -49,12 +46,10 @@ struct Thread {
     Thread* previous;
 };
 
-// Memory for both, which isn't from bob's heap: a thread frees some after its own heap has gone. Its pages are
-// never given back, so the thread that sets an event may still be in pthread_mutex_unlock, about to wake
-// somebody at that address, when the thread it woke has closed the event.
+// Their memory, which isn't from bob's heap: a thread lets go of its own after its heap has gone. Its pages are
+// never given back.
 union Slot {
     Slot* next;
-    Waitable waitable;
     Thread thread;
 };
 
@@ -86,50 +81,6 @@ void giveSlot(void* used)
     const Locked locked(slotsLock);
     slot->next = freeSlots;
     freeSlots = slot;
-}
-
-Waitable* makeWaitable()
-{
-    Slot* slot = takeSlot();
-    if (slot == nullptr) {
-        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
-    }
-    Waitable* made = &slot->waitable;
-    pthread_mutex_init(&made->mutex, nullptr);
-    pthread_cond_init(&made->changed, nullptr);
-    made->count = 0;
-    return made;
-}
-
-Waitable* waitableOf(int64_t handle)
-{
-    return reinterpret_cast<Waitable*>(handle);
-}
-
-void closeWaitable(Waitable* waitable)
-{
-    if (waitable != nullptr) {
-        pthread_cond_destroy(&waitable->changed);
-        pthread_mutex_destroy(&waitable->mutex);
-        giveSlot(waitable);
-    }
-}
-
-// Always through the mutex: a waiter that has seen the event set closes it, so nobody may still be setting it.
-void setEvent(Waitable* event, int64_t to = 1)
-{
-    const Locked locked(event->mutex);
-    event->count = to;
-    pthread_cond_broadcast(&event->changed);
-}
-
-int64_t waitForEvent(Waitable* event)
-{
-    const Locked locked(event->mutex);
-    while (event->count == 0) {
-        pthread_cond_wait(&event->changed, &event->mutex);
-    }
-    return event->count;
 }
 
 // The processors the program may use: the first thread's when it starts another. A thread inherits its
@@ -248,8 +199,8 @@ void releaseThread(Thread* thread)
 }
 
 // What `Thread::ready` is set to.
-constexpr int64_t optionsSet = 1;
-constexpr int64_t optionsRefused = 2;
+constexpr uint32_t optionsSet = 1;
+constexpr uint32_t optionsRefused = 2;
 
 void* threadMain(void* argument)
 {
@@ -260,8 +211,10 @@ void* threadMain(void* argument)
             nameThread(options->name, options->nameCount);
         }
         const bool isSet = options->priority == bob::abi::threadOptionUnset || setPriority(options->priority);
-        // From here on the options may be gone, and the record too if that failed.
-        setEvent(thread->ready, isSet ? optionsSet : optionsRefused);
+        volatile uint32_t* ready = thread->ready;
+        // From here on the options and `*ready` may be gone, and the record too if that failed.
+        atomic::store(ready, isSet ? optionsSet : optionsRefused);
+        bob::runtime::platformWakeOne(ready);
         if (!isSet) {
             return nullptr;
         }
@@ -345,15 +298,14 @@ ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const Thre
     if (slot == nullptr) {
         return ThreadStart::failed;
     }
+    volatile uint32_t ready = 0;
     Thread* thread = &slot->thread;
-    *thread = {entry, argument, options, options != nullptr ? makeWaitable() : nullptr, handle != nullptr ? 2u : 1u, {}, nullptr, nullptr};
+    *thread = {entry, argument, options, options != nullptr ? &ready : nullptr, handle != nullptr ? 2u : 1u, {}, nullptr, nullptr};
     // Once created, a thread without options may end, and its record go, as soon as the lock is released.
-    Waitable* ready = thread->ready;
     pthread_t id = {};
     {
         const Locked locked(threadsLock);
         if (!create(thread)) {
-            closeWaitable(ready);
             giveSlot(thread);
             return ThreadStart::failed;
         }
@@ -364,10 +316,11 @@ ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const Thre
         }
         threads = thread;
     }
-    if (ready != nullptr) {
-        const bool isRefused = waitForEvent(ready) == optionsRefused;
-        closeWaitable(ready);
-        if (isRefused) {   // then the record is still here
+    if (options != nullptr) {
+        while (atomic::load(&ready) == 0) {
+            platformWaitWhile(&ready, 0, -1);
+        }
+        if (ready == optionsRefused) {   // then the record is still here
             pthread_join(id, nullptr);
             const Locked locked(threadsLock);
             forgetThread(thread);
@@ -415,75 +368,35 @@ void platformApartmentClose()
 {
 }
 
-int64_t platformEventCreate()
+// The kernel compares the word and puts the thread to sleep in one step. The timeout goes by the monotonic
+// clock, so changing the system's time changes none. These may run between a C call and the program's look at
+// its `errno`, so they leave that alone.
+void platformWaitWhile(const volatile uint32_t* word, uint32_t value, int64_t timeoutNanoseconds)
 {
-    return reinterpret_cast<int64_t>(makeWaitable());
+    const int error = errno;
+    const timespec timeout = {timeoutNanoseconds / 1000000000, timeoutNanoseconds % 1000000000};
+    syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, value, timeoutNanoseconds < 0 ? nullptr : &timeout);
+    errno = error;
 }
 
-void platformEventSet(int64_t event)
+void platformWakeOne(const volatile uint32_t* word)
 {
-    setEvent(waitableOf(event));
+    const int error = errno;
+    syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, 1);
+    errno = error;
 }
 
-// By the monotonic clock, so changing the system's time changes no timeout.
-bool platformEventWait(int64_t handle, int64_t timeoutNanoseconds)
+void platformWakeAll(const volatile uint32_t* word)
 {
-    Waitable* event = waitableOf(handle);
-    if (timeoutNanoseconds < 0) {
-        waitForEvent(event);
-        return true;
-    }
-    int64_t until = 0;
-    if (timeoutNanoseconds > 0 && __builtin_add_overflow(platformMonotonicNanoseconds(), timeoutNanoseconds, &until)) {
-        until = INT64_MAX;
-    }
-    const timespec end = {until / 1000000000, until % 1000000000};
-    const Locked locked(event->mutex);
-    while (event->count == 0) {
-        if (timeoutNanoseconds == 0 || pthread_cond_clockwait(&event->changed, &event->mutex, CLOCK_MONOTONIC, &end) == ETIMEDOUT) {
-            return event->count != 0;
-        }
-    }
-    return true;
-}
-
-void platformEventClose(int64_t event)
-{
-    closeWaitable(waitableOf(event));
+    const int error = errno;
+    syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, INT32_MAX);
+    errno = error;
 }
 
 uint32_t platformProcessorCount()
 {
     const uint32_t count = programProcessors().count;
     return count == 0 ? 1 : count;
-}
-
-int64_t platformSemaphoreCreate()
-{
-    return reinterpret_cast<int64_t>(makeWaitable());
-}
-
-void platformSemaphoreRelease(int64_t handle)
-{
-    Waitable* semaphore = waitableOf(handle);
-    const Locked locked(semaphore->mutex);
-    ++semaphore->count;
-    pthread_cond_signal(&semaphore->changed);
-}
-
-void platformSemaphoreWait(int64_t handle)
-{
-    Waitable* semaphore = waitableOf(handle);
-    const Locked locked(semaphore->mutex);
-    while (semaphore->count == 0) {
-        pthread_cond_wait(&semaphore->changed, &semaphore->mutex);
-    }
-    --semaphore->count;
-}
-
-void platformSemaphoreClose(int64_t semaphore)
-{
-    closeWaitable(waitableOf(semaphore));
 }
 
 void* platformThreadValue()

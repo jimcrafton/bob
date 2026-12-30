@@ -1,5 +1,5 @@
 // @[mutex] fields and Semaphore (design §10.4 decision 7). Both keep a FIFO of
-// waiting threads, each with its own event, and hand the lock (or a unit of the
+// waiting threads, each with its own signal, and hand the lock (or a unit of the
 // count) straight to the first one; a pool worker that waits is replaced, as in
 // `wait`. A @[mutex]'s `waitUntil:then:` parks threads until the next release,
 // which moves them back to the lock's queue to test their condition again.
@@ -11,13 +11,14 @@
 #include "runtimeInternal.h"
 #include "atomics.h"
 #include "intrinsics.h"
+#include "waiting.h"
 
 namespace atomic = bob::runtime::atomic;
 using namespace bob::runtime;
 
 struct BobLockWaiter {
     BobLockWaiter* next;
-    int64_t event;
+    Signal ready;
     uint64_t thread;
 };
 
@@ -40,20 +41,6 @@ void writeError(const char* text)
         ++length;
     }
     bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text), length);
-}
-
-void lockGuard(volatile uint32_t* guard)
-{
-    while (atomic::exchange(guard, 1) != 0) {
-        while (atomic::peek(guard) != 0) {
-            atomic::spinPause();
-        }
-    }
-}
-
-void unlockGuard(volatile uint32_t* guard)
-{
-    atomic::exchange(guard, 0);
 }
 
 void append(BobLockWaiter*& head, BobLockWaiter*& tail, BobLockWaiter* waiter)
@@ -98,19 +85,18 @@ void handOff(BobMutex* mutex)
 {
     if (mutex->head == nullptr) {
         mutex->owner = 0;
-        unlockGuard(&mutex->guard);
+        unlockWord(&mutex->guard);
         return;
     }
     BobLockWaiter* next = pop(mutex->head, mutex->tail);
     mutex->owner = next->thread;
-    unlockGuard(&mutex->guard);
-    platformEventSet(next->event);
+    unlockWord(&mutex->guard);
+    next->ready.set();
 }
 
 void waitForHandOff(BobLockWaiter* waiter)
 {
-    waitForEvent(waiter->event, -1);
-    platformEventClose(waiter->event);
+    waiter->ready.wait(-1);
 }
 
 struct BobSemaphore {
@@ -150,9 +136,9 @@ void bobMutexLock(void* object, const char* name)
 {
     auto* mutex = static_cast<BobMutex*>(object);
     uint64_t me = platformCurrentThread();
-    lockGuard(&mutex->guard);
+    lockWord(&mutex->guard);
     if (mutex->owner == me) {
-        unlockGuard(&mutex->guard);
+        unlockWord(&mutex->guard);
         writeError("bob: the lock of @[mutex] '");
         writeError(name);
         writeError("' was taken again by the thread already holding it (a 'use:' inside its own 'use:')\n");
@@ -160,12 +146,12 @@ void bobMutexLock(void* object, const char* name)
     }
     if (mutex->owner == 0 && mutex->head == nullptr) {
         mutex->owner = me;
-        unlockGuard(&mutex->guard);
+        unlockWord(&mutex->guard);
         return;
     }
-    BobLockWaiter waiter{nullptr, platformEventCreate(), me};
+    BobLockWaiter waiter{nullptr, {}, me};
     append(mutex->head, mutex->tail, &waiter);
-    unlockGuard(&mutex->guard);
+    unlockWord(&mutex->guard);
     waitForHandOff(&waiter);
 }
 
@@ -173,7 +159,7 @@ void bobMutexLock(void* object, const char* name)
 void bobMutexUnlock(void* object)
 {
     auto* mutex = static_cast<BobMutex*>(object);
-    lockGuard(&mutex->guard);
+    lockWord(&mutex->guard);
     while (mutex->parkedHead != nullptr) {
         append(mutex->head, mutex->tail, pop(mutex->parkedHead, mutex->parkedTail));
     }
@@ -188,8 +174,8 @@ void bobMutexWait(void* object, const char* name)
     if (runningTasks() == 0) {
         trapAlone("'waitUntil:' is waiting for the condition on @[mutex]", name);
     }
-    BobLockWaiter waiter{nullptr, platformEventCreate(), platformCurrentThread()};
-    lockGuard(&mutex->guard);
+    BobLockWaiter waiter{nullptr, {}, platformCurrentThread()};
+    lockWord(&mutex->guard);
     append(mutex->parkedHead, mutex->parkedTail, &waiter);
     handOff(mutex);
     waitForHandOff(&waiter);
@@ -214,19 +200,19 @@ void* bobSemaphoreCreate(int64_t count)
 void bobSemaphoreAcquire(void* object)
 {
     auto* semaphore = static_cast<BobSemaphore*>(object);
-    lockGuard(&semaphore->guard);
+    lockWord(&semaphore->guard);
     if (semaphore->count > 0) {
         --semaphore->count;
-        unlockGuard(&semaphore->guard);
+        unlockWord(&semaphore->guard);
         return;
     }
     if (runningTasks() == 0) {
-        unlockGuard(&semaphore->guard);
+        unlockWord(&semaphore->guard);
         trapAlone("'acquire' is waiting for a Semaphore whose count is 0", nullptr);
     }
-    BobLockWaiter waiter{nullptr, platformEventCreate(), platformCurrentThread()};
+    BobLockWaiter waiter{nullptr, {}, platformCurrentThread()};
     append(semaphore->head, semaphore->tail, &waiter);
-    unlockGuard(&semaphore->guard);
+    unlockWord(&semaphore->guard);
     waitForHandOff(&waiter);
 }
 
@@ -321,15 +307,15 @@ int64_t bobDeferredRun()
 void bobSemaphoreRelease(void* object)
 {
     auto* semaphore = static_cast<BobSemaphore*>(object);
-    lockGuard(&semaphore->guard);
+    lockWord(&semaphore->guard);
     if (semaphore->head == nullptr) {
         ++semaphore->count;
-        unlockGuard(&semaphore->guard);
+        unlockWord(&semaphore->guard);
         return;
     }
     BobLockWaiter* next = pop(semaphore->head, semaphore->tail);
-    unlockGuard(&semaphore->guard);
-    platformEventSet(next->event);
+    unlockWord(&semaphore->guard);
+    next->ready.set();
 }
 
 }

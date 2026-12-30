@@ -1,0 +1,187 @@
+# expect-exit: 0
+# The core's `sort` and `sort:` on every size up to 120 and larger ones: random, sorted, reversed, all alike and with many
+# duplicates, of numbers, strings, records and objects; and on McIlroy's adversary ("A Killer Adversary for Quicksort"),
+# which makes any quicksort quadratic, so that the heap sort has to take over.
+program sorting, 1.0.0
+{
+    record Run { start: int32; length: int64; }
+    class Job { public { rank: int64 := 0; name: string := ""; } }
+    type Place := 5 to: 64;
+    enum Day { monday; tuesday; wednesday; }
+    class Board {
+        public { scores: array of: int64; fixed: array of: string by: Place; }
+        msg order { scores sort; }
+        msg orderFixed { fixed sort; }
+    }
+    @[constant] small := self sortedOnes;
+    @[constant] smallFixed := self sortedFixed;
+    msg sortedFixed -> array of: int32 by: [0 to: 2] { ones: array of: int32 by: [0 to: 2] := [3, 1, 2]; ones sort; return ones; }
+    msg sortedOnes -> array of: int32 { ones := [3, 1, 2]; ones sort; return ones; }
+
+    msg made: (count: int64) range: (range: int64) kind: (kind: int64) -> array of: int64 {
+        items: array of: int64;
+        seed: int64 := count * 7 + range;
+        for i in 1 to: count {
+            seed := (seed * 16807 + 1) % 2147483647;
+            items add: (if kind = 0 { seed % range } else if kind = 1 { i } else if kind = 2 { count - i } else { i % range });
+        }
+        return items;
+    }
+    msg sumOf: (items: array of: int64) -> int64 {
+        sum: int64 := 0;
+        for each in items { sum := sum + each * each; }
+        return sum;
+    }
+    msg check: (count: int64) range: (range: int64) kind: (kind: int64) -> bool {
+        items := self made: count range: range kind: kind;
+        sum := self sumOf: items;
+        up := items;
+        up sort;
+        down := items;
+        down sort: { [a, b] return a > b; };
+        if up count <> count or down count <> count or (self sumOf: up) <> sum or (self sumOf: down) <> sum { return false; }
+        for i in 1 to: count - 1 {
+            if (up at: i) < (up at: i - 1) or (down at: i) > (down at: i - 1) { return false; }
+        }
+        return true;
+    }
+
+    # A value is `gas`, above all others, until the sort's questions make the block decide.
+    msg checkAdversary: (count: int64) -> bool {
+        gas := count;
+        values: array of: int64;
+        items: array of: int64;
+        for i in 0 to: count - 1 { values add: gas; items add: i; }
+        solid: int64 := 0;
+        candidate: int64 := 0;
+        asked: int64 := 0;
+        items sort: { [a, b]
+            asked := asked + 1;
+            if (values at: a) = gas and (values at: b) = gas {
+                values at: (if a = candidate { a } else { b }) put: solid;
+                solid := solid + 1;
+            }
+            if (values at: a) = gas { candidate := a; }
+            else if (values at: b) = gas { candidate := b; }
+            return (values at: a) < (values at: b);
+        };
+        for i in 1 to: count - 1 {
+            if (values at: (items at: i)) < (values at: (items at: i - 1)) { return false; }
+        }
+        # Quadratic would be count * count / 4 or so.
+        if asked > count * 100 { return false; }
+        # The same input for `<`, which divides as the block's version does.
+        values sort;
+        for i in 1 to: count - 1 {
+            if (values at: i) < (values at: i - 1) { return false; }
+        }
+        return true;
+    }
+
+    # Fixed arrays, by any index type and of any element, and slices.
+    msg checkFixed -> int32 {
+        board: Board;
+        for i in Place { board fixed at: i put: "a string that isn't inline \(i asInt64 * 37 % 100 + 100)"; }
+        other := board fixed;
+        board orderFixed;
+        for i in 6 to: 64 { if (board fixed at: i) < (board fixed at: i - 1) { return 1; } }
+        if (other at: 5) <> "a string that isn't inline 185" { return 2; }
+        board fixed sort: { [a, b] return a > b; };
+        if (board fixed at: 5) <> "a string that isn't inline 199" { return 3; }
+
+        days: array of: string by: Day := ["c", "b", "a"];
+        days sort;
+        if (days at: Day monday) <> "a" or (days at: Day wednesday) <> "c" { return 4; }
+
+        jobs: array of: Job by: [0 to: 3] := [Job rank: 2, Job rank: 0, Job rank: 3, Job rank: 1];
+        jobs sort: { [a, b] return a rank < b rank; };
+        for i in 0 to: 3 { if (jobs at: i) rank <> i { return 5; } }
+
+        numbers: array of: int32 by: [0 to: 199];
+        for i in 0 to: 199 { numbers at: i put: (i * 7919 % 211) asInt32; }
+        # A part of it: what's outside stays.
+        part := unsafe (((numbers address asPointer: int32) advancedBy: 50) slice: 100);
+        part sort;
+        for i in 1 to: 99 { if (part at: i) < (part at: i - 1) { return 6; } }
+        for i in 0 to: 49 { if (numbers at: i) <> i * 7919 % 211 or (numbers at: i + 150) <> (i + 150) * 7919 % 211 { return 7; } }
+        part sort: { [a, b] return a > b; };
+        for i in 1 to: 99 { if (part at: i) > (part at: i - 1) { return 8; } }
+        first := part at: 0;
+        part swap: 0 with: 99;
+        if (part at: 99) <> first { return 9; }
+        numbers sort;
+        for i in 1 to: 199 { if (numbers at: i) < (numbers at: i - 1) { return 10; } }
+
+        none: slice of: int32;
+        none sort;
+        if (smallFixed at: 0) <> 1 or (smallFixed at: 2) <> 3 { return 11; }
+        return 0;
+    }
+    msg main: (args: array) -> int32 {
+        failed := self checkFixed;
+        if failed <> 0 { return 20 + failed; }
+        for count in 0 to: 120 {
+            for kind in 0 to: 3 {
+                for range in 1 to: 9 {
+                    if (self check: count range: range * range * range kind: kind) isFalse { return 1; }
+                }
+            }
+        }
+        for kind in 0 to: 3 {
+            if (self check: 20000 range: 1000000 kind: kind) isFalse or (self check: 20000 range: 5 kind: kind) isFalse { return 2; }
+        }
+        if (self checkAdversary: 20000) isFalse { return 3; }
+
+        # Only the array it's sent to changes.
+        numbers := [5, 3, 9, 1];
+        others := numbers;
+        others sort;
+        if (numbers at: 0) <> 5 or (others at: 0) <> 1 or (others at: 3) <> 9 { return 4; }
+
+        words: array of: string;
+        for i in 1 to: 300 { words add: "item \(i * 7919 % 101)"; }
+        words sort;
+        for i in 1 to: 299 { if (words at: i) < (words at: i - 1) { return 5; } }
+        words sort: { [a, b] return a bytes count < b bytes count; };
+        for i in 1 to: 299 { if (words at: i) bytes count < (words at: i - 1) bytes count { return 6; } }
+
+        runs: array of: Run;
+        for i in 1 to: 300 { run: Run; run.start := (i * 37 % 101) asInt32; run.length := i; runs add: run; }
+        runs sort: { [a, b] return a.start < b.start; };
+        for i in 1 to: 299 { if (runs at: i).start < (runs at: i - 1).start { return 7; } }
+
+        jobs: array of: Job;
+        for i in 1 to: 300 { job: Job; job rank := i * 7 % 13; job name := "job \(i)"; jobs add: job; }
+        calls: int64 := 0;
+        jobs sort: { [a, b] calls := calls + 1; return a rank < b rank; };
+        names: int64 := 0;
+        for i in 0 to: 299 {
+            names := names + (jobs at: i) name bytes count;
+            if i > 0 and (jobs at: i) rank < (jobs at: i - 1) rank { return 8; }
+        }
+        if calls < 299 or names <> 9 * 5 + 90 * 6 + 201 * 7 { return 9; }
+
+        # A field: from outside through its accessors, and from inside.
+        board: Board;
+        board scores := [3, 2, 1];
+        board scores sort;
+        if (board scores at: 0) <> 1 { return 10; }
+        board scores := [6, 5, 4];
+        board order;
+        if (board scores at: 0) <> 4 { return 11; }
+        if (small at: 0) <> 1 or (small at: 2) <> 3 { return 12; }
+
+        # NaN is neither less nor greater: the order says nothing then, but nothing is lost.
+        reals: array of: real64;
+        for i in 1 to: 5000 { reals add: (if i % 3 = 0 { 0.0 / 0.0 } else { (i * 7919 % 1000) asReal64 }); }
+        reals sort;
+        kept: int64 := 0;
+        for each in reals { if each = each { kept := kept + 1; } }
+        if kept <> 3334 { return 13; }
+        # `<=` isn't a "goes before", and still ends in order.
+        equal := self made: 5000 range: 13 kind: 0;
+        equal sort: { [a, b] return a <= b; };
+        for i in 1 to: 4999 { if (equal at: i) < (equal at: i - 1) { return 14; } }
+        return 0;
+    }
+}

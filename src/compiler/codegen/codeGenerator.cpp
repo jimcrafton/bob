@@ -42,6 +42,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         identitySuffix_ = "#" + fingerprint;
     }
 
+    for (const auto& [id, object] : model_.stackObjects) {
+        stackObjectsOf_[object.block != nullptr ? static_cast<const void*>(object.block) : object.message].push_back({id, &object});
+    }
     for (const auto& info : model_.classes) {
         declareClass(info.get());
     }
@@ -88,6 +91,12 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         emitSharedEntry();
     }
     emitCoreMessages();
+    for (llvm::BasicBlock* trap : trapBlocks_) {
+        trap->moveAfter(&trap->getParent()->back());
+    }
+    if (shared_.optimized) {
+        checkArraysOnce(*module_);
+    }
     lowerLargeAggregates(*module_);
     capMemoryAlignment(*module_);
     applyDllStorage(unit);
@@ -927,10 +936,12 @@ llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendI
 
 void Generator::allocateStackObjects(const sema::MessageInfo* message, const sema::BlockInfo* block)
 {
-    for (const auto& [id, object] : model_.stackObjects) {
-        if (object.block != block || (block == nullptr && object.message != message)) {
-            continue;
-        }
+    const auto found = stackObjectsOf_.find(block != nullptr ? static_cast<const void*>(block) : message);
+    if (found == stackObjectsOf_.end()) {
+        return;
+    }
+    for (const auto& [id, stackObject] : found->second) {
+        const sema::StackObject& object = *stackObject;
         StackSlot slot;
         dependOnLayout(object.classInfo, false);
         slot.object = entryAlloca(objectType(object.classInfo), object.local->name + ".stack");
@@ -949,7 +960,7 @@ void Generator::allocateStackObjects(const sema::MessageInfo* message, const sem
 void Generator::initializeObjectHeader(llvm::Value* object, const sema::ClassInfo* info)
 {
     for (const auto& [id, slot] : stackSlots_) {
-        if (slot.object != object) {
+        if (slot.object != object || loops_.empty()) {
             continue;
         }
         llvm::BasicBlock* drop = llvm::BasicBlock::Create(context_, "stack.drop", function_);
@@ -1124,7 +1135,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 
 bool Generator::producesOwned(const Node* node) const
 {
-    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0) {
+    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0 || borrowedReads_.count(node) != 0) {
         return false;
     }
     // Embedded compile-time values are immortal constants or built fresh (+1).
@@ -1224,7 +1235,7 @@ void Generator::releaseLocals()
             builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot)});
             continue;
         }
-        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local)) {
+        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local) && borrowedLocals_.count(local) == 0) {
             dropHeld(builder_.CreateLoad(llvmType(local->type), slot), local->type, local->ownership);
         }
     }
@@ -1302,7 +1313,7 @@ void Generator::cleanScope(size_t index, const FailingExit* failing)
             continue;
         }
         // A block on the stack reads it in place, possibly later: it lives until the function returns.
-        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || !sema::needsCleanup(local->type)) {
+        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || borrowedLocals_.count(local) != 0 || !sema::needsCleanup(local->type)) {
             continue;
         }
         llvm::Type* type = llvmType(local->type);
@@ -1730,6 +1741,14 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitExternImport(message);
         return;
     }
+    // As the core's other messages (emitCoreMessages): its source is no file.
+    if (debug_ != nullptr && model_.isFromCore(message->origin)) {
+        std::unique_ptr<DebugInfo> debug = std::move(debug_);
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        emitMessage(message);
+        debug_ = std::move(debug);
+        return;
+    }
     std::vector<const Type*> paramTypes;
     if (message->self != nullptr) {
         paramTypes.push_back(message->self->type);
@@ -1939,7 +1958,7 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::assignment: {
         auto assignment = static_cast<const Assignment*>(statement);
         const sema::LocalInfo* local = model_.localOf(assignment->target);
-        if (local != nullptr && model_.implicitDeclarations.count(assignment->id) == 0 && emitStringAppend(assignment, local)) {
+        if (emitStringAppend(assignment)) {
             break;
         }
         if (local != nullptr) {
@@ -2668,7 +2687,7 @@ llvm::Value* Generator::emit(const Node* expression)
             if (field != nullptr && field->bitWidth != 0) {
                 return extractBits(value, field);
             }
-            if (sema::needsCleanup(type)) {
+            if (producesOwned(access)) {
                 retainValue(value, type);
             }
             return value;
@@ -2702,7 +2721,10 @@ llvm::Value* Generator::emit(const Node* expression)
         if (send == nullptr) {
             return nullptr;
         }
-        return send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
+        size_t mark = temporaries_.size();
+        llvm::Value* value = send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
+        releaseContainersOf(expression, mark);
+        return value;
     }
     default:
         return nullptr;
@@ -3511,9 +3533,13 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
 
 void Generator::trapIf(llvm::Value* condition, abi::TrapReason reason, const Node* at)
 {
+    if (auto known = llvm::dyn_cast<llvm::ConstantInt>(condition); known != nullptr && known->isZero()) {
+        return;
+    }
     KeepLocation keep(builder_);
-    llvm::BasicBlock* trap = llvm::BasicBlock::Create(context_, "trap", function_);
     llvm::BasicBlock* continuation = llvm::BasicBlock::Create(context_, "cont", function_);
+    llvm::BasicBlock* trap = llvm::BasicBlock::Create(context_, "trap", function_, continuation);
+    trapBlocks_.push_back(trap);
     builder_.CreateCondBr(condition, trap, continuation);
     builder_.SetInsertPoint(trap);
     locate(at);
@@ -3594,6 +3620,9 @@ llvm::Value* Generator::divide(char op, llvm::Value* a, llvm::Value* b, const Ty
     trapIf(builder_.CreateICmpEQ(b, zero), abi::TrapReason::divideByZero);
     if (!type->isSigned) {
         return op == '/' ? builder_.CreateUDiv(a, b) : builder_.CreateURem(a, b);
+    }
+    if (auto known = llvm::dyn_cast<llvm::ConstantInt>(b); known != nullptr && !known->isMinusOne()) {
+        return op == '/' ? builder_.CreateSDiv(a, b) : builder_.CreateSRem(a, b);
     }
     llvm::Value* special = builder_.CreateAnd(builder_.CreateICmpEQ(a, minValue(type)),
                                               builder_.CreateICmpEQ(b, llvm::ConstantInt::getSigned(b->getType(), -1)));

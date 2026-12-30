@@ -510,7 +510,7 @@ items: array of: Part;
 d: dictionary of: int32;
 h: hashtable keys: int32 values: Part;
 ```
-- **[Decided 2026-12-26, built and kept 2026-12-28]** Users can write **generic classes and extensions**, in a block that names the blanks. `bob-proposal-generics.md` has the decisions (GN1–GN8) and `semantics.md` § Generics the rules.
+- **[Decided 2026-12-26, built and kept 2026-12-28]** Users can write **generic classes and extensions**, in a block that names the blanks. `bob-proposal-generics.md` has the decisions (GN1–GN13), `semantics.md` § Generics the rules, and `generics.md` how it works and how it compares with C++, Swift and Rust.
     ```
     generic [T: type, size: int32] {
         requires T { msg < (other: T) -> bool; }
@@ -1493,11 +1493,12 @@ src/runtime/
                (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, locks,
                executors, thread-locals, error traces, traps
   platform/    platform.h (the OS contract), common/ (the page heap), win64/ (entry, console, files, memory, threads,
-               DLLs, kernel32.def, msgSend.asm, chkstk.asm), freestanding/ (Platform hooks, the PE loader)
+               DLLs, kernel32.def, msgSend.asm, chkstk.asm), linux/ (the same over libc), freestanding/
+               (Platform hooks, the PE loader)
   hosted/      the runtime inside bobc, for compile-time code
   crt/         memcpy/memset/memmove/memcmp, _fltused
 ```
-- The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h`. What a new platform (Linux, say) implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
+- The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h` and `core/intrinsics.h`. What a new platform implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
 - Written in a freestanding subset of C++20 (templates, constexpr; no STL, exceptions or RTTI), exposing a C ABI (`bob_*` functions) to generated code.
 - Type descriptors and runtime structs that the compiler must agree on live in one header, `src/shared/abi.h`, used by both compiler and runtime. That fixes scratch-lang's duplicated enum.
 
@@ -1606,7 +1607,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - Not parameters, results or container elements, which would copy them. Share them inside an object.
    - **How such an object crosses [decided 2026-11-28]: inferred.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` is shareable, with no attribute. Its messages run on many tasks at once and take no turn; the fields can only be reached through atomic operations and `use:`. One plain field left makes passing the object to a task the usual `sema.notShareable`, naming the field. Not chosen: an explicit class attribute (`@[concurrent] class`), or allowing the fields only inside `@[shareable]` classes with turn-skipping messages.
    - **A `@[mutex]` field holds values only [decided 2026-11-28]:** anything already shareable (numbers, strings, containers, records, optionals, `@[shareable]` objects). Whatever leaves `use:` is then a copy, so nothing needs an escape check. Ordinary objects behind a mutex may come later, with escape checks on everything reached from the block parameter.
-8. **The runtime builds on threads plus an event to wait on, behind `platform.h`.** Windows: `CreateThread`, events and `WaitForSingleObject` with a timeout. Linux: `clone`/pthreads and futexes. Once a second thread exists, the method caches take a lock; a single-threaded program pays one predictable branch. The allocator gives each thread its own heap (2026-11-29), so allocating takes no lock at all.
+8. **The runtime builds on threads plus a word to wait on, behind `platform.h`** (an event per task until 2026-12-28). Windows: `CreateThread` and `WaitOnAddress`. Linux: `clone`/pthreads and futexes. Once a second thread exists, the method caches take a lock; a single-threaded program pays one predictable branch. The allocator gives each thread its own heap (2026-11-29), so allocating takes no lock at all.
 9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
    - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
    - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.** `startOnNewThread: (ThreadOptions name: …)` sets its name, stack, priority, processors and COM apartment (P26-02).
@@ -1724,7 +1725,7 @@ import core, 1.0;
     - the fingerprint of every interface it was compiled against.
 
   `.bobi` corresponds to Delphi's `.dcu`, except that it's text, and the code is in the `.lib`.
-- **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options or by another `bobc` (the interface's `built:` attribute, outside the fingerprint). Independent modules compile in parallel, each in its own `bobc` process (`-j`). `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
+- **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options or by another `bobc` (the interface's `built:` attribute, outside the fingerprint). Modules compile in parallel, each in its own `bobc` process (`-j`), starting once the interfaces they import are written; a program whose object still fits is only linked. `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
 - **Importing.** `import geometry, 1.4;` finds `geometry.bobi` in the importing file's directory, then in each `--module-path=` directory. `core.io` becomes `core.io.bobi`. Imports are transitive: an interface lists its own imports. Linking a program adds the `.lib` (or `.obj`) next to each interface it imported.
 - **Names.** Imported names are used unqualified (`p := Point x: 1 y: 2;`).
   - A unit's own declarations shadow imported ones, as in Pascal.
@@ -1783,7 +1784,7 @@ As of 2026-12-28 (build instructions: `docs/building.md`):
 ```
 CMakeLists.txt, CMakePresets.json, cmake/   the build, and scripts for the LLVM check, the compiler and front end ids
 src/shared/          abi.h, objectModel.h: names, ids and layouts the compiler and runtime share
-src/core/            scalar.bob: the scalar types' messages in bob, compiled into the front end
+src/core/            scalar.bob, containers.bob: the scalar types' messages and the arrays' sort in bob, compiled into the front end
 src/syntax/          bobSyntax (no LLVM): source, diagnostics, lexer, ast, parser, lint
 src/semantic/        bobSemantic (no LLVM): types, semantic model, analyzer, interface files, query API
 src/tooling/         bobTooling (no LLVM): open documents and what an editor asks about them
@@ -1809,7 +1810,7 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 ### 11.7 Hosted Linux x86-64 **[Decided 2026-12-28, building: `bob-proposal-linux-port.md`, roadmap "Linux port (LX)"]**
 The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
 - **LD1 [Decided 2026-12-28, user]:** hosted Linux programs link libc, but only as the way into the OS. bob keeps its own allocator, strings, containers, number formatting and `memcpy`. Freestanding and UEFI stay libc-free and unchanged.
-- **LD2 [Decided 2026-12-28, user]:** the oldest supported glibc is 2.34 (Ubuntu 22.04, Debian 12, RHEL 9). From that version threads and `dlopen` are in `libc.so.6`, so one generated stub is enough. CI keeps a glibc 2.34 container (AlmaLinux 9) so nothing newer creeps in.
+- **LD2 [Decided 2026-12-28, user]:** the oldest supported glibc is 2.34 (Ubuntu 22.04, Debian 12, RHEL 9). From that version threads and `dlopen` are in `libc.so.6`, so one generated stub is enough. `tools/check.py` runs the runtime's tests in a glibc 2.34 container (AlmaLinux 9), where there's Docker, so nothing newer creeps in.
 - **LD3 [Decided 2026-12-28, user; revised the same day]:** one program supports both systems with a module per system, with the same name and interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on a new built-in name, `Target`. No `#if`. Designed in `bob-proposal-target-and-build-options.md`; `Target`, the `platform/` folder search and build options are built on main (TG-01 to TG-05) and merged into the Linux port, not built on its branch.
 - **LD4 [Decided 2026-12-28, user; revised the same day]:** Windows-only features on Linux.
   - A Windows-only feature, such as `ThreadOptions apartment:`, is a compile error on Linux (`sema.notOnTarget`, naming the systems that have it). Later it's an error only in code the target keeps (`bob-proposal-target-and-build-options.md` §4.2). Every "not available on this target" error, today's `sema.platformHosted` cases included, goes through one function, so that rule is added in one place (TG-02; the Linux values and `sema.notOnTarget` are TG-06, with LX-03).

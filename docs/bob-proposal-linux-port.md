@@ -52,7 +52,7 @@ bob generates its own small import library from a list, as `kernel32.def` does t
 
 Behaviour to settle in code and document:
 - **Broken pipes:** ignore `SIGPIPE` at start-up, so a failed write is an `IoError` instead of ending the program silently.
-- **Events and timeouts:** a mutex and condition variable on the monotonic clock, so changing the system time can't affect `wait:`.
+- **Sleeping and timeouts** *(changed on main in P12-54)*: tasks, locks and pools sleep on a 32-bit word through `platformWaitWhile`, `platformWakeOne` and `platformWakeAll` (`platform.h`), so there are no events or semaphores to provide. `futex` does this, with timeouts on the monotonic clock, so changing the system time can't affect `wait:`.
 - **Opening files:** Linux doesn't lock files opened for writing. The Windows `accessDenied` on a second open won't happen.
 - **Arguments** that aren't valid UTF-8 are converted lossily.
 - **Stack overflow** ends the program with `SIGSEGV` instead of `0xC00000FD`.
@@ -90,8 +90,8 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 
 ### Step 0 — make the shared code portable (S)
 - **LX-01** Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version.
-- **LX-02** The Linux CI job from step 0 of the full review, plus compiling the runtime core with clang.
-- **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass.
+- **LX-02** The Linux checks from step 0 of the full review (`tools/check.py`, on this machine through WSL), plus compiling the runtime core with clang.
+- **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in `tools/check.py`, and the Windows suites still pass.
 
 ### Step 1 — hello from Windows (M)
 - **LX-03** `Target`, `--target=`, ELF objects and archives, `ld.lld`.
@@ -121,7 +121,7 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 ### Step 5 — `bobc` on Linux (M)
 - **LX-15** Build with GCC or clang against LLVM's Linux packages; case-sensitive paths.
 - **LX-16** `hostedRuntime` for Linux. A trap returns with `setjmp`/`longjmp`. A timeout reports the error and ends `bobc`, since Linux has no safe way to kill a thread. The child process in the full review (S1, part 3) replaces both later.
-- **LX-17** `bobTests` running natively in CI.
+- **LX-17** `bobTests` running natively on Linux, as a step of `tools/check.py`.
 - **Done when:** both suites pass on Linux, apart from Windows-only tests, which are listed and not just skipped.
 
 ### Step 6 — debugging (S, then M)
@@ -158,12 +158,12 @@ LD2 and LD4 are needed by step 3, LD5 by step 1. LD3 and LD6 can wait for step 4
 | Records passed wrongly to C | The generated test, and refusing them until it passes |
 | Thread bugs that show up rarely | ThreadSanitizer and repeated runs, before step 3 counts as done |
 | Windows slows down or breaks | Every step ends with both Windows suites passing |
-| Two systems to keep working from now on | A platform function added on one must have a CI failure on the other, not a surprise later |
+| Two systems to keep working from now on | A platform function added on one must fail `tools/check.py` for the other, not a surprise later |
 
 ## 7. Test machines
 - **WSL, Ubuntu 24.04:** everyday work.
 - **The Mac Pro, Fedora 45:** a real machine with a newer glibc. A 2012 Mac Pro's processor should predate AVX, so programs built with `--cpu=v3` won't run there; the default `baseline` will.
-- **A glibc 2.34 container** (AlmaLinux 9) in CI, to hold the oldest supported version.
+- **A glibc 2.34 container** (AlmaLinux 9) in `tools/check.py`, to hold the oldest supported version.
 
 ## 8. Documents to change
 - `porting.md` §3.3: replace the no-libc sketch; add the registry, small integers and bit-fields to §4.

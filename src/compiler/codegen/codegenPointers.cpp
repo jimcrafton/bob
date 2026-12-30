@@ -251,9 +251,13 @@ llvm::Value* Generator::emitPointerSend(const Node* node, const sema::SendInfo& 
         trapIf(builder_.CreateICmpUGE(index, builder_.CreateExtractValue(slice, {1})), abi::TrapReason::indexOutOfRange);
         llvm::Value* address = builder_.CreateInBoundsGEP(llvmType(type->inner), builder_.CreateExtractValue(slice, {0}), {index});
         if (send.kind == SendKind::sliceAt) {
-            return builder_.CreateLoad(llvmType(type->inner), address, "element");
+            llvm::Value* element = builder_.CreateLoad(llvmType(type->inner), address, "element");
+            if (borrowedReads_.count(node) == 0) {
+                retainValue(element, type->inner);   // only the core's slices hold references
+            }
+            return element;
         }
-        builder_.CreateStore(emitAs(arguments[1], type->inner), address);
+        storeReference(address, emitOwnedAs(arguments[1], type->inner), type->inner);
         return nullptr;
     }
     default:

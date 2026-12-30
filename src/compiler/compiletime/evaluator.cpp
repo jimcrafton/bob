@@ -59,6 +59,8 @@ const char* trapText(int32_t reason)
         return "out of memory";
     case abi::TrapReason::doesNotUnderstand:
         return "message not understood";
+    case abi::TrapReason::changedWhileSorted:
+        return "changed an array while it was being sorted";
     case abi::TrapReason::linkedLater:
         return "a call to a C function that only the final program links in";
     default:
@@ -71,8 +73,9 @@ const char* trapText(int32_t reason)
 // imported module's library supplies come from objects or libraries given to the
 // final link: each stands in as a function that stops the evaluation and names itself.
 // So do an imported bob DLL's symbols (`bob.M.…`, `class.M.…`): its code runs against
-// bobrt.dll, so the JIT doesn't load it. And so do those of a module built for another system than
-// bobc runs on (design §11.7, LD5), its data included: a class there answers every send with the same stop.
+// bobrt.dll, so the JIT doesn't load it. So do those of a module whose library isn't there, which `--make`
+// may still be compiling, and those of a module built for another system than bobc runs on (design §11.7,
+// LD5), its data included: a class there answers every send with the same stop.
 class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
 public:
     LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> prefixes, std::set<std::string> otherTargetData)
@@ -335,6 +338,7 @@ private:
                 if (!classes.insert(c).second) {
                     continue;
                 }
+                addModule(c->origin.module);
                 pending.push_back(c->initializer);
                 pending.push_back(c->initMessage);
                 for (const sema::FieldInfo& field : c->fields) {
@@ -351,6 +355,9 @@ private:
             if (message == nullptr || !seen.insert(message).second) {
                 continue;
             }
+            addModule(message->origin.module != nullptr ? message->origin.module
+                      : message->owner != nullptr       ? message->owner->origin.module
+                                                        : nullptr);
             for (sema::ConstantInfo* constant : message->constantsUsed) {
                 result.push_back(constant->item);
             }
@@ -374,6 +381,18 @@ private:
             }
         }
         return result;
+    }
+
+    void addModule(const sema::ModuleInfo* module)
+    {
+        // The core is part of the compiler.
+        if (module == nullptr || model_.moduleNamed(module->name) != module) {
+            return;
+        }
+        model_.modulesRun.insert(module->name);
+        for (const auto& [name, fingerprint] : module->dependencies) {
+            model_.modulesRun.insert(name);
+        }
     }
 
     std::string describe(const CompileTimeItem* item) const
@@ -451,6 +470,9 @@ private:
         if (llvm::Error error = (*jit)->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)))) {
             return fail(item, llvm::toString(std::move(error)));
         }
+        if (needsMissingLibrary(model_, target_)) {
+            return fail(item, "it runs code of an imported module that has an interface but no compiled code next to it");
+        }
         // Compile-time code may call into imported modules: load their code too.
         for (const auto& module : model_.modules) {
             // A bob DLL's code runs against bobrt.dll, not the compiler's runtime.
@@ -479,7 +501,7 @@ private:
         }
         std::vector<std::string> prefixes;
         for (const auto& module : model_.modules) {
-            if (!module->dll.empty() || target_ != hostSystem) {
+            if (!module->dll.empty() || module->libraryPath.empty() || target_ != hostSystem) {
                 prefixes.push_back("bob." + module->name + ".");
                 prefixes.push_back("class." + module->name + ".");
             }
@@ -561,6 +583,14 @@ private:
     std::map<const CompileTimeItem*, int> state_;
 };
 
+}
+
+bool needsMissingLibrary(const sema::SemanticModel& model, TargetSystem target)
+{
+    // Another system's code never runs here, so its library isn't waited for.
+    return target == hostSystem &&
+           std::any_of(model.modules.begin(), model.modules.end(),
+                       [&](const auto& module) { return module->dll.empty() && module->libraryPath.empty() && model.modulesRun.count(module->name) != 0; });
 }
 
 bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target)

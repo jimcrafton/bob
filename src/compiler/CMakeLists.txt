@@ -39,6 +39,7 @@ add_library(bobCompiler STATIC
     codegen/codegenDebugTypes.cpp
     codegen/debugInfo.cpp
     codegen/natvis.cpp
+    codegen/uniqueArrays.cpp
     compiletime/evaluator.cpp
     driver/driver.cpp
     driver/driverOptions.cpp
@@ -47,6 +48,8 @@ add_library(bobCompiler STATIC
     driver/linker.cpp
     driver/natvisFile.cpp
     driver/objectEmitter.cpp
+    driver/phaseTimes.cpp
+    driver/programRecord.cpp
     driver/toolchain.cpp
     "${bobCompilerIdSource}"
 )

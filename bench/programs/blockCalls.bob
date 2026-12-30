@@ -1,0 +1,17 @@
+# bench: a block with a captured variable, passed to a message that runs it 100,000,000 times
+program blockCalls, 1.0.0
+{
+    msg fold: (n: int64) from: (start: int64) with: (step: block { int64, int64 -> int64 }) -> int64 {
+        value := start;
+        for i in 1 to: n {
+            value := step run: [value, i];
+        }
+        return value;
+    }
+
+    msg main: (args: array) -> int32 {
+        modulus: int64 := 2147483647 - args count;
+        total := self fold: 100000000 from: 1 with: { [value, i] return (value * 31 + i) % modulus; };
+        return (total % 1000003) asInt32;
+    }
+}

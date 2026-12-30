@@ -200,61 +200,67 @@ void platformApartmentClose()
     }
 }
 
-int64_t platformEventCreate()
+namespace {
+
+// Windows 8's futex, in KernelBase.dll, which every process has. Not linked against: bobc's own
+// kernel32.lib is all a program needs, and kernel32.dll doesn't export these.
+void* volatile waitOnAddress = nullptr;
+void* volatile wakeByAddressSingle = nullptr;
+void* volatile wakeByAddressAll = nullptr;
+
+template <typename Function>
+Function addressFunction(void* volatile& known, const char* name)
 {
-    return reinterpret_cast<int64_t>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    void* function = known;
+    if (function == nullptr) {
+        function = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), name));
+        known = function;
+    }
+    return reinterpret_cast<Function>(function);
 }
 
-void platformEventSet(int64_t event)
-{
-    SetEvent(reinterpret_cast<HANDLE>(event));
 }
 
-bool platformEventWait(int64_t event, int64_t timeoutNanoseconds)
+void platformWaitWhile(const volatile uint32_t* word, uint32_t value, int64_t timeoutNanoseconds)
 {
     DWORD milliseconds = INFINITE;
     if (timeoutNanoseconds >= 0) {
         // Rounded up, so a short timeout still waits rather than polling.
-        int64_t ms = (timeoutNanoseconds + 999999) / 1000000;
+        const int64_t ms = timeoutNanoseconds / 1000000 + (timeoutNanoseconds % 1000000 != 0 ? 1 : 0);
         milliseconds = ms >= static_cast<int64_t>(INFINITE) ? INFINITE - 1 : static_cast<DWORD>(ms);
     }
-    return WaitForSingleObject(reinterpret_cast<HANDLE>(event), milliseconds) == WAIT_OBJECT_0;
+    using Wait = BOOL(WINAPI*)(volatile VOID*, PVOID, SIZE_T, DWORD);
+    addressFunction<Wait>(waitOnAddress, "WaitOnAddress")(const_cast<uint32_t*>(word), &value, sizeof(value), milliseconds);
 }
 
-void platformEventClose(int64_t event)
+void platformWakeOne(const volatile uint32_t* word)
 {
-    if (event != 0) {
-        CloseHandle(reinterpret_cast<HANDLE>(event));
-    }
+    using Wake = void(WINAPI*)(PVOID);
+    addressFunction<Wake>(wakeByAddressSingle, "WakeByAddressSingle")(const_cast<uint32_t*>(word));
 }
 
+void platformWakeAll(const volatile uint32_t* word)
+{
+    using Wake = void(WINAPI*)(PVOID);
+    addressFunction<Wake>(wakeByAddressAll, "WakeByAddressAll")(const_cast<uint32_t*>(word));
+}
+
+// The ones this process may use: a program started with an affinity has fewer than the machine.
 uint32_t platformProcessorCount()
 {
+    DWORD_PTR usable = 0;
+    DWORD_PTR all = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &usable, &all) && usable != 0) {
+        uint32_t count = 0;
+        for (; usable != 0; usable &= usable - 1) {
+            ++count;
+        }
+        return count;
+    }
+    // A process in several processor groups has no single mask.
     SYSTEM_INFO info;
     GetSystemInfo(&info);
     return info.dwNumberOfProcessors == 0 ? 1 : info.dwNumberOfProcessors;
-}
-
-int64_t platformSemaphoreCreate()
-{
-    return reinterpret_cast<int64_t>(CreateSemaphoreW(nullptr, 0, 0x7fffffff, nullptr));
-}
-
-void platformSemaphoreRelease(int64_t semaphore)
-{
-    ReleaseSemaphore(reinterpret_cast<HANDLE>(semaphore), 1, nullptr);
-}
-
-void platformSemaphoreWait(int64_t semaphore)
-{
-    WaitForSingleObject(reinterpret_cast<HANDLE>(semaphore), INFINITE);
-}
-
-void platformSemaphoreClose(int64_t semaphore)
-{
-    if (semaphore != 0) {
-        CloseHandle(reinterpret_cast<HANDLE>(semaphore));
-    }
 }
 
 namespace {

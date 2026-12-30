@@ -11,6 +11,7 @@ set(BOB_RUNTIME_CORE_SOURCES
     core/strings.cpp
     core/tables.cpp
     core/tasks.cpp
+    core/waiting.cpp
     core/threadLocals.cpp
     core/traces.cpp
     core/locks.cpp

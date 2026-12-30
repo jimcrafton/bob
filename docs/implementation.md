@@ -18,8 +18,8 @@ bob has three parts:
 | Part | Written in | What it is |
 |---|---|---|
 | The compiler, `bobc` | C++20 | reads bob, decides everything it can while compiling, and writes native code through LLVM |
-| The runtime, `bobrt` | C++20 and a little MASM | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
-| The core, `scalar.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …), built into the compiler |
+| The runtime, `bobrt` | C++20 and a little assembly | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
+| The core, `scalar.bob` and `containers.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …) and sorting for arrays, fixed arrays and slices, built into the compiler |
 
 So the runtime itself is **not** written in bob. A bob programmer sees `string`, `array` or `Task` as types with messages, but the compiler turns those messages into inline code or calls to C++ functions. Only the core is bob source, so far.
 
@@ -41,7 +41,7 @@ flowchart TD
         EFF --> MODEL["SemanticModel"]
     end
 
-    CORE["scalar.bob, built into bobc"] --> DECL
+    CORE["the core, built into bobc"] --> DECL
     BOBI["geometry.bobi: imported interfaces"] --> DECL
     PAR --> DECL
 
@@ -79,19 +79,19 @@ The sequence is `Driver::runBobSource` in `src/compiler/driver/driver.cpp`. It r
 Stage 3 is the largest. `Analyzer::run` in `src/semantic/analyzer.cpp` does this, in order:
 1. **Load the core,** then the interfaces of imported modules.
 2. **Collect the unit's own declarations,** then work out enums, named types, records and classes, and the messages of each. Bodies wait, so the order of declarations in a file doesn't matter.
-3. **Check bodies.** Each expression gets its type, and each send its implementation. Results without a declared type are inferred here, and generic classes are filled in as they're used.
+3. **Check bodies.** Each expression gets its type, and each send its implementation. A block's result is inferred here if it isn't declared (a message's never is), and generic classes are filled in as they're used.
 4. **Escape analysis** (`analyzerEscape.cpp`). For each message: may it keep `self` or a parameter after it returns? The answers are recomputed until nothing changes, so recursion works. An object that nothing keeps goes on the stack.
 5. **Effects** (`analyzerEffects.cpp`). Which messages may allocate or touch a reference count? This checks `@[noalloc]`. It also finds messages that can borrow all their references, which are then compiled without any counting.
 
 Steps 4 and 5 run only when there are no errors so far.
 
-**Generics are done early.** `Vector of: int32` makes a copy of the generic class's syntax tree, filled in, with its own node ids. Everything after that sees an ordinary class (`analyzerGenerics.cpp`).
+**Generics are done early.** `Vector of: int32` makes a copy of the generic class's syntax tree, filled in, with its own node ids. Everything after that sees an ordinary class (`analyzerGenerics.cpp`). [generics.md](generics.md#inside-the-bob-compiler) has the whole path, linker included, and compares it with C++, Swift and Rust.
 
 **There's no middle language.** Between the syntax tree and LLVM IR, bob has no representation of its own. The code generator walks the syntax tree and looks each node up in the model. `design.md` §11.1 leaves room for one, should optimizing reference counts ever need it.
 
 ## One program, stage by stage
 Every stage can be looked at with a `bobc` option. Take this program:
-```
+```bob
 program area, 1.0.0
 {
     class Shape {
@@ -111,7 +111,7 @@ program area, 1.0.0
 ```
 
 **1. Tokens,** `bobc --dump-tokens area.bob`. Line 14 is `return square area + 6;`:
-```
+```text
 14:9 kwReturn "return"
 14:16 identifier "square"
 14:23 identifier "area"
@@ -121,7 +121,7 @@ program area, 1.0.0
 ```
 
 **2. Syntax tree,** `bobc --dump-ast area.bob` (or `--dump-ast=json`). `area` is a unary message, so it binds tighter than `+`:
-```
+```text
 statement: Return
   value: Binary selector=+
     receiver: Unary selector=area
@@ -130,7 +130,7 @@ statement: Return
 ```
 
 **3. What the analyzer decided,** `bobc --explain-dispatch area.bob`, shortened here:
-```
+```text
 9:53:  '*' -> tier 0, intrinsic int32 (overflow: trap)
 13:9:  'Square' object 'square' -> stack (it doesn't outlive this frame; no reference counting)
 14:23: 'area' -> tier 1, direct call to 'Square>>area' (the only implementation in the hierarchy below 'Square')
@@ -157,11 +157,11 @@ The message send is a plain call, and `+` is one instruction with an overflow ch
 **6 and 7. Object file and link.** `bobc -v area.bob` prints the linker command: `lld-link /nodefaultlib /entry:bobStart … bobrt.lib kernel32.lib`. The program exits with 42.
 
 ### How a send is compiled
-Everything in bob is a message send, so this is what performance depends on. For each send the analyzer picks the cheapest form that's correct:
+Nearly everything in bob but control flow and assignment is a message send, so this is what performance depends on. For each send the analyzer picks the cheapest form that's correct:
 
 | Tier | When | Becomes |
 |---|---|---|
-| 0 Intrinsic | numbers, `if`, loops, many built-in messages | inline instructions |
+| 0 Intrinsic | arithmetic, field accessors, many built-in messages | inline instructions |
 | 1 Static | only one implementation is possible | a direct call, which LLVM may inline |
 | 1v Vtable | a class with overrides | a load from the class's vtable and an indirect call |
 | 2 Protocol | the receiver is known only by a protocol | a lookup of the class's witness table for that protocol, then a slot |
@@ -201,7 +201,7 @@ An arrow means "uses". Each library is a folder in `src/`, and only `bobCompiler
 - `objectModel.h`: how objects, classes, strings and containers are laid out in memory;
 - `abi.h`: symbol names, trap numbers and other constants.
 
-**Results are kept beside the tree, not in it.** Every syntax node has an id, and the `SemanticModel` maps ids to results: an expression's type, a send's implementation, the variable behind a name. The tree never changes after parsing.
+**Results are kept beside the tree, not in it.** Every syntax node has an id, and the `SemanticModel` maps ids to results: an expression's type, a send's implementation, the variable behind a name. The tree doesn't change after parsing, with two exceptions: the analyzer sets `ForStmt::lowered`, the send behind a `for … in` over your own class, and `FailStmt::lowered`, the caught error that a bare `fail;` reads.
 
 **Rules for the front end.** `bobSyntax`, `bobSemantic` and `bobTooling` run inside editors. So they have no LLVM dependency, never end the process (`BOB_INVARIANT` instead of `assert`), keep no changing global state, and limit recursion. [tooling.md](tooling.md#rules-for-the-libraries-own-code) has the list.
 
@@ -234,12 +234,12 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 `@[constant]` values and `@[compiletime]` code can call ordinary bob messages. There's no interpreter. The same code generator compiles the code, ORC loads it into `bobc` itself, and it runs there. So it means the same thing while compiling as in the program. It runs on a thread of its own: a trap ends that thread and becomes a compile error, as does running for more than 20 seconds. A plain literal skips all this.
 
 ### Living with LLVM
-- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned (23.1.2 in the presets; 22.1 is the oldest accepted).
+- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned to 23.1.2 in the presets. 22.1.7 is the oldest tried; nothing checks the version when you configure.
 - **Builds must match:** a Debug bob needs a Debug LLVM, and both need the same MSVC version. Configuring checks this. [building.md](building.md#llvm-and-the-msvc-version) has the story.
 - **The front end is free of it:** the `x64-tooling-*` presets build and test the front end with no LLVM installed.
 
 ## The runtime
-A bob program links no C runtime. What it needs comes from `bobrt`, a small library in three layers:
+On Windows, a bob program links no C runtime; on Linux it links glibc, only as the way into the OS. What it needs comes from `bobrt`, a small library in three layers:
 ```mermaid
 flowchart TD
     PROG["Your program: machine code from bobc"] --> CORE["Runtime core: src/runtime/core"]
@@ -247,6 +247,7 @@ flowchart TD
     CORE --> PLAT["platform.h: what an operating system must offer"]
     PLAT --> WIN["win64: kernel32.dll"]
     PLAT --> FREE["freestanding: your extends Platform messages"]
+    PLAT --> LIN["linux: libc, only as the way into the OS"]
 ```
 - **`core/`** knows no operating system: objects and reference counts, strings and Unicode, arrays, hash tables, tasks, locks, executors, error traces, traps.
 - **`platform/`** is the only part that does. `platform.h` lists what a system has to provide: memory pages, files, threads, clocks. [porting.md](porting.md) explains how to write another.
@@ -279,6 +280,7 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 | `bobrt.dll` with `bobrtShared.lib` and `bobrtImage.lib` | programs and bob DLLs that share one runtime, so objects can pass between them |
 | `bobrtFreestanding.lib` | kernels and UEFI programs: no operating system, and memory and output go through the program's own `extends Platform` messages |
 | `bobrtHosted.lib` | compile-time code, inside `bobc` |
+| `libbobrt.a` | Linux programs. Built on Linux by a project of its own, `src/runtime/linux` ([how far the port is](porting.md#linux-port-status)) |
 
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 
@@ -287,7 +289,7 @@ For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a
 
 ## What's written in bob
 **The core** (`src/core/scalar.bob`) declares the messages of the integers, reals, `bool` and `char`:
-```
+```bob
 extends int32 {
     @[intrinsic: "int.add"] msg + (other: int32) -> int32;
     msg min: (other: int32) -> int32 {
@@ -302,20 +304,22 @@ extends int32 {
 - `@[intrinsic: "…"]` names code the compiler generates itself. The names are in `analyzerCore.cpp`.
 - A message with a body is ordinary bob.
 
-The build embeds the file in `bobSemantic`, so there's no file to install or lose. Every compile reads it before the unit, for about 2 ms. Editors use it too: go to the definition of `min:` and this is where you land.
+`src/core/containers.bob` has `sort` and `sort:` for arrays, fixed arrays and slices, as generic code that each unit fills in for the types it sorts.
+
+The build embeds both files in `bobSemantic`, so there's no file to install or lose. Every compile reads them before the unit, for about 2 ms. Editors use it too: go to the definition of `min:` and this is where you land.
 
 **Everything else built in** (strings, containers, `Console`, `Task`) is still known to the analyzer in C++, for example in `builtinMessages.cpp`. Moving more of it into bob is a goal, designed in [bob-proposal-compiletime-core.md](bob-proposal-compiletime-core.md).
 
 **Other bob code in the repository** is written the way users write it: the programs in `tests/programs`, among them [a UEFI boot loader and a small kernel](boot.md), and the ones in `examples` and `bench`.
 
 ## Third-party dependencies
-Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables. An ordinary one needs `kernel32.dll` and whatever it imports itself.
+Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables and, if it sorts an array, the core's sort. That one is ported from Microsoft's STL (Apache 2.0 with the LLVM exception, which asks nothing of compiled programs; the notice is in `src/core/containers.bob`). An ordinary one needs `kernel32.dll` and whatever it imports itself.
 
 **Needed to build bob**
 
 | Dependency | Why | How you get it |
 |---|---|---|
-| **LLVM** 22.1 or later | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it |
+| **LLVM** 23.1.2 | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it |
 | **libclang** (part of LLVM) | `bobimport` reads C headers with it. Understanding real Windows headers takes a real C compiler. Only its C interface is used | in the LLVM folder; the build copies `libclang.dll` |
 | **`lld-link`** (part of LLVM) | links bob programs, so users of `bobc` don't need Microsoft's linker | found in LLVM, `C:\Program Files\LLVM\bin` or on the PATH |
 | **`llvm-dlltool`** (part of LLVM) | makes `kernel32.lib` from `kernel32.def`, so programs link without the Windows SDK. That file lists every Windows function the runtime uses | as above; without it, `bobc` falls back to the SDK's library |
@@ -340,11 +344,13 @@ Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md
 | change the syntax | `src/syntax/parser/parser.cpp`, `ast/ast.h`; then [grammar.md](grammar.md) |
 | add an attribute | the analyzer's code for its feature, and the order in `src/syntax/lint/lint.cpp` |
 | add a message to a number type | `src/core/scalar.bob` |
+| change how arrays are sorted | `src/core/containers.bob`, both versions of it |
 | add a message to `string` or a container | `builtinMessages.cpp`, `analyzerContainers.cpp`, `codegenContainers.cpp`, and the runtime if it isn't inline |
 | add a runtime function | `bobRuntime.h` and a file in `src/runtime/core`; `core/runtimeExports.inc`, so compile-time code finds it; the call in `codegen` |
 | change a type rule or an error | the `analyzer*.cpp` for that topic; then [semantics.md](semantics.md) |
 | make sends or objects cheaper | `analyzerEscape.cpp`, `analyzerEffects.cpp`, `ranges.cpp`; check with `--explain-dispatch` and [the benchmarks](benchmarks.md) |
 | improve what editors show | `src/tooling` |
 | run on another system | [porting.md](porting.md) |
+| change how generics are filled in or checked | `analyzerGenerics.cpp`, `analyzerRequirements.cpp`, `analyzerGenericExtensions.cpp`; see [generics.md](generics.md) |
 
 A change to behaviour comes with a test and with its documentation. [The documentation's front page](README.md#working-on-bob) shows the usual round trip.
