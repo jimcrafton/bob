@@ -1,0 +1,59 @@
+# expect-exit: 0
+# A thread of C's that's still there when the program ends, with values of its own: nothing waits for it.
+program foreignThreadAtExit, 1.0.0
+{
+    type Pause := cFunction { -> int32 };
+    type Body := cFunction { uint64 -> uint64 };
+    type OnSemaphore := cFunction { uint64 -> int32 };
+    type MakeSemaphore := cFunction { uint64, int32, uint32 -> int32 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[threadLocal] names: array of: string;
+
+    # A function of libc's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0 name: name;
+        check that: found <> 0;
+        return found;
+    }
+    # `name` is sem_post, sem_wait or sem_trywait, which answer 0 when it's done.
+    unsafe msg semaphore: (semaphore: uint64) do: (name: string) -> bool {
+        call := OnSemaphore fromValue: (self libc: name);
+        check that: call <> nil;
+        return (call run: semaphore) = 0;
+    }
+    # In `room`, the 32 bytes of a sem_t.
+    unsafe msg makeSemaphore: (room: uint64) {
+        make := MakeSemaphore fromValue: (self libc: "sem_init");
+        check that: make <> nil;
+        check that: (make run: [room, 0, 0]) = 0;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    msg stay: (ready: uint64) {
+        names add: "kept " + ready printString;
+        unsafe {
+            self semaphore: ready do: "sem_post";
+            pause := Pause fromValue: (self libc: "pause");
+            check that: pause <> nil;
+            pause run;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        room: array of: uint64 by: [0 to: 3];
+        unsafe {
+            ready := room address asUIntPtr asUInt64;
+            self makeSemaphore: ready;
+            self startThread: { [ready] foreignThreadAtExit stay: ready; return 0; } argument: ready;
+            check that: (self semaphore: ready do: "sem_wait");
+        }
+        t := { return 2; } start;
+        check that: t wait = 2;
+        return 0;
+    }
+}

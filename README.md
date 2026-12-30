@@ -26,7 +26,7 @@ program hello, 1.0.0
 
 **[The full list of features](docs/features.md)** links each one to its explanation, and says what isn't built yet.
 
-**Platforms:** Windows x64, UEFI and bare x86-64. Linux x86-64 is [under way](docs/porting.md#linux-port-status): programs built on Windows run there, without threads yet.
+**Platforms:** Windows x64, UEFI and bare x86-64. Linux x86-64 is [under way](docs/porting.md#linux-port-status): programs built on Windows run there.
 
 ## Building
 You need Visual Studio 2026's C++ tools, CMake 3.30 and LLVM 23.1.2 ([docs/building.md](docs/building.md) says how to get it and point the build at it). From an x64 developer prompt:

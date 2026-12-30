@@ -61,18 +61,47 @@ inline void spinPause()
     _mm_pause();
 }
 
-// Keeps the compiler from reordering memory accesses across it; x86 hardware
-// already keeps stores in order (and loads), which is all the cache needs.
-inline void compilerBarrier()
+// What one thread reads while another may write it, outside a lock. What the writer did before `store` is seen
+// after a `load` that sees the value. x86-64 does this for every move, so only the compiler is held back.
+template <class T>
+inline T load(const volatile T* p)
+{
+    const T value = *p;
+    _ReadWriteBarrier();
+    return value;
+}
+
+// The value alone, for a spin lock to poll: taking the lock then does the ordering.
+inline uint32_t peek(const volatile uint32_t* p)
+{
+    return *p;
+}
+
+template <class T, class Value>
+inline void store(volatile T* p, Value value)
 {
     _ReadWriteBarrier();
+    *p = static_cast<T>(value);
 }
 
 #else
 
-inline void compilerBarrier()
+// See above. `volatile` alone promises nothing between threads here, as it does by MSVC's default.
+template <class T>
+inline T load(const volatile T* p)
 {
-    __asm__ __volatile__("" ::: "memory");
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+
+inline uint32_t peek(const volatile uint32_t* p)
+{
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+
+template <class T, class Value>
+inline void store(volatile T* p, Value value)
+{
+    __atomic_store_n(p, static_cast<T>(value), __ATOMIC_RELEASE);
 }
 
 inline uint32_t exchange(volatile uint32_t* p, uint32_t value)

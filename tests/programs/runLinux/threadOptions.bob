@@ -1,0 +1,112 @@
+# expect-exit: 0
+# `ThreadOptions` (docs/semantics.md "Thread options"): each setting is read back from the system inside the thread.
+# `high` and `realtime` need rights, so only the runtime's own tests ask for them (src/runtime/linux/tests).
+program threadOptions, 0.1.0
+{
+    type NoArguments := cFunction { -> int32 };
+    type OnThread := cFunction { uint64, uint64 -> int32 };
+    type NameOf := cFunction { uint64, uint64, uint64 -> int32 };
+    type SizeOf := cFunction { uint64, pointer to: uint64 -> int32 };
+    type OnRoom := cFunction { uint64 -> int32 };
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "pthread_self"] msg threadSelf -> uint64;
+    @[extern: "C", symbol: "getpriority"] msg niceOf: (which: int32) id: (id: uint32) -> int32;
+
+    # A function of libc's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0 name: name;
+        check that: found <> 0;
+        return found;
+    }
+
+    msg threadName -> string {
+        unsafe {
+            ask := NameOf fromValue: (self libc: "pthread_getname_np");
+            check that: ask <> nil;
+            room: array of: uint8 by: [0 to: 15];
+            check that: (ask run: [self threadSelf, room address asUIntPtr asUInt64, 16]) = 0;
+            return string fromCString: (room address asPointer);
+        }
+    }
+
+    msg niceValue -> int32 { return unsafe (self niceOf: 0 id: 0); }
+
+    msg isIdle -> bool {
+        unsafe {
+            policy := OnRoom fromValue: (self libc: "sched_getscheduler");
+            check that: policy <> nil;
+            return (policy run: 0) = 5;
+        }
+    }
+
+    msg processor -> int32 {
+        unsafe {
+            number := NoArguments fromValue: (self libc: "sched_getcpu");
+            check that: number <> nil;
+            return number run;
+        }
+    }
+
+    msg stackBytes -> uint64 {
+        unsafe {
+            fill := OnThread fromValue: (self libc: "pthread_getattr_np");
+            size := SizeOf fromValue: (self libc: "pthread_attr_getstacksize");
+            free := OnRoom fromValue: (self libc: "pthread_attr_destroy");
+            check that: fill <> nil and size <> nil and free <> nil;
+            attributes: array of: uint64 by: [0 to: 6];
+            at := attributes address asUIntPtr asUInt64;
+            check that: (fill run: [self threadSelf, at]) = 0;
+            bytes: uint64 := 0;
+            check that: (size run: [at, bytes address]) = 0;
+            free run: at;
+            return bytes;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        usual := self niceValue;
+        nothing: ThreadOptions;
+        plain := { return self niceValue = usual and self isIdle isFalse; } startOnNewThread: nothing;
+        check that: plain wait;
+
+        name := { return self threadName; } startOnNewThread: (ThreadOptions name: "zvuk ♪");
+        check that: name wait = "zvuk ♪";
+        # Linux keeps 15 bytes, and the note is the 14th to the 16th.
+        long := { return self threadName; } startOnNewThread: (ThreadOptions name: "thirteen byte♪s");
+        check that: long wait = "thirteen byte";
+
+        small := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 262144);
+        large := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 16777216);
+        check that: small wait = 262144 and large wait = 16777216;
+
+        idleTask := { return self isIdle; } startOnNewThread: (ThreadOptions priority: ThreadPriority idle);
+        check that: idleTask wait;
+        normalTask := { return self niceValue; } startOnNewThread: (ThreadOptions priority: ThreadPriority normal);
+        check that: normalTask wait = usual;
+        # What a low thread starts is low too.
+        lowered := if usual + 10 > 19 { 19 } else { usual + 10 };
+        lowTask := {
+            inner := { return self niceValue; } startOnNewThread;
+            return self niceValue = lowered and inner wait = lowered;
+        } startOnNewThread: (ThreadOptions priority: ThreadPriority low);
+        check that: lowTask wait;
+
+        pinned := { return self processor; } startOnNewThread: (ThreadOptions processors: [0]);
+        check that: pinned wait = 0;
+
+        grouped := Tasks run: { [group]
+            g := group start: { return self threadName; } onNewThread: (ThreadOptions name: "grouped");
+            return g wait;
+        };
+        check that: grouped = "grouped";
+
+        # The options are read when the task starts; changing them later does nothing to it.
+        gate := Semaphore count: 0;
+        options := ThreadOptions name: "first";
+        first := { gate acquire; return self threadName; } startOnNewThread: options;
+        options name := "second";
+        gate release;
+        check that: first wait = "first";
+        return 0;
+    }
+}

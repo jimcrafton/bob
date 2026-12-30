@@ -66,7 +66,7 @@ Tracks beside the phases, each with its own section in §2:
 | Track | What | When |
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
-| LX | Linux x86-64 | Under way: steps 0 to 2 are done, LX-08 is next |
+| LX | Linux x86-64 | Under way: steps 0 to 3 are done; LX-12 is next, after TG-04 |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -399,7 +399,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main since 2026-12-29:** steps 0 to 2, LX-01 to LX-07, merged from the branch `linux-port` (`8b2505e`). Next is step 3. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main since 2026-12-29:** steps 0 to 2, LX-01 to LX-07, merged from the branch `linux-port` (`8b2505e`). Step 3, LX-08 to LX-11, was finished there the same day. Next is step 4, after TG-04. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
@@ -410,11 +410,11 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 1 ✅ | LX-05 | **Done 2026-12-29** (`platform/classRegistry.h`, `platform/linux/msgSend.S`). The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. Classes nothing refers to stay in the registry, as on Windows, where the plan had them drop out (LP §3.3). 168 of the 187 `run` programs pass at `-O0` and `-O2`; the rest need files (1), threads (10), Linux versions (6) or records to C (2) |
 | 1 ✅ | LX-06 | **Done 2026-12-29** (`tests/runProgramTests.cpp`, building.md "Linux"). A test runner that sends Linux programs through WSL; the runtime as its own CMake project built with clang, found with `--runtime-dir`. The programs that don't run yet are listed there with their task: 1 for LX-07 (which now passes), 10 for LX-08, 6 for LX-10, 2 for LX-12. **Done when:** the `run` programs without tasks, files or C functions pass at `-O0` and `-O2`, with the leak check and the same trap exit codes; freestanding and UEFI output unchanged. **Met, so step 1 is done**: 168 programs pass, and the reference images from step 0 differ only in their timestamps |
 | 2 (S) ✅ | LX-07 | **Done 2026-12-29** (`platform/linux/linuxIo.cpp`, semantics.md "Console, File and Clock"). Files, console input, clocks, `dlopen`, with every `IoError` mapped, and tested but for `alreadyExists`, which no `FileMode` can give. `Library load:` itself is LX-22. Open: `File readText:` and `readBytes:` of a `/proc` file are empty, as its size says 0 (`core/io.cpp`). **Done when:** the `io` programs pass. **Met** |
-| 3 (M) | LX-08 | Threads, sleeping on a word (`platformWaitWhile`, which replaced events and semaphores), thread values, names, stack size and processors (`linuxThreads.cpp` only) |
-| 3 | LX-09 | Threads that C started: a `pthread_key` destructor cleans up as each one ends |
-| 3 | LX-10 | Linux versions of the seven Windows-only `run` programs |
-| 3 | LX-11 | The runtime's task and cross-thread tests under ThreadSanitizer. **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports |
-| 4 (M–L) | LX-12 | System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5) |
+| 3 (M) ✅ | LX-08 | **Done 2026-12-29** (`platform/linux/linuxThreads.cpp`; semantics.md, "Thread options" and "Native handles"). Threads, sleeping on a word (`platformWaitWhile`, a futex; events and semaphores until the merge with P12-54), thread values, names, stack size, processors and priorities, and `nativeHandle` as LD4 has it. 179 of the 187 `run` programs pass at `-O0` and `-O2`; the rest need Linux versions (6) or records to C (2). Granted `high` and `realtime` priorities are untested, as they need rights the tests don't have; refused ones are tested |
+| 3 ✅ | LX-09 | **Done 2026-12-29** (semantics.md, "Threads that C started"). A `pthread_key` destructor cleans up as each one ends (`platformThreadRoom`). Tested in the runtime's tests with C's own threads: the values and heaps of ended ones, one that's still there at the end, a leak and a trap on one, and C destructors that call bob before and after bob's own. Fixed with it: such a destructor on a thread that bob started used state that had gone. Windows had the same bug, in a C library's fiber-local storage callback, and lost the values of callbacks that ran after bob's own; both fixed the same day (`win64Threads.cpp`, `win64Start.cpp`, `threadEndCallbacks.bob`). The `run` programs for this are LX-10 |
+| 3 ✅ | LX-10 | **Done 2026-12-29** (`tests/programs/runLinux`, which the runner takes in place of the program of the same name). Linux versions of the seven Windows-only `run` programs, and of `threadEndCallbacks`. The stub got `dlsym`, through which they reach the rest of libc. 187 of the 188 programs run on Linux; `payloadEnumsManaged` waits for LX-12, and so do `externC`'s records by value, `bool` and small integers, which its Linux version leaves out |
+| 3 ✅ | LX-11 | **Done 2026-12-29** (`tests/threadSanitizer.sh`, building.md "Linux"). The runtime's task and cross-thread tests under ThreadSanitizer, with the generated code checked too: 75 programs, 100 times each, no reports, also after the merge with P12-54. Fixed with it: what threads share without a lock was read as plain `volatile`, which clang doesn't order between threads (now `load`, `store` and `peek` in `core/atomics.h`), and as a program ended it read other threads' newest thread-local and a pool's worker count without a lock. **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports |
+| 4 (M–L) | LX-12 | System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5). Then add what `runLinux/externC.bob` leaves out, and take `payloadEnumsManaged` off `notOnLinuxYet` |
 | 4 | LX-13 | Refuse records with bit-fields in a Linux C signature, by value or through a pointer |
 | 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; until then a record by value in a Linux C signature is `sema.unsupported` |
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |

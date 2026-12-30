@@ -1,0 +1,133 @@
+# expect-exit: 0
+# Native thread handles (docs/semantics.md "Native handles"): each one is the thread's pthread_t, and stays that
+# thread's own until the last to hold it lets go. Then what the thread had is given back.
+program nativeHandles, 0.1.0
+{
+    record Seen { thread: uint64; same: bool; }
+    type ClockOf := cFunction { uint64, pointer to: int32 -> int32 };
+    type Body := cFunction { uint64 -> uint64 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "pthread_join"] msg join: (thread: uint64) result: (result: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "pthread_self"] msg threadSelf -> uint64;
+
+    # A function of libc's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0 name: name;
+        check that: found <> 0;
+        return found;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    msg systemId -> uint64 { return unsafe (self threadSelf); }
+
+    # Asks for a thread's clock, which it has until it ends. The answer for one that has ended is ESRCH, but only
+    # while its handle is good.
+    unsafe msg waitForEnd: (handle: uint64) {
+        ask := ClockOf fromValue: (self libc: "pthread_getcpuclockid");
+        check that: ask <> nil;
+        clock: int32 := 0;
+        pause := Semaphore count: 0;
+        for i in 1 to: 20000 {
+            answer := ask run: [handle, clock address];
+            if answer = 3 { return; }
+            check that: answer = 0;
+            { pause release; } start;
+            pause acquire;
+        }
+        check that: false;
+    }
+
+    msg ownHandleIsOwn -> bool {
+        return unsafe (Thread current nativeHandle) = self systemId;
+    }
+
+    # Kept past the task and its thread.
+    msg keptFromTask -> NativeThread {
+        t := { return self systemId; } startOnNewThread;
+        kept := t duplicateNativeHandle;
+        id := t wait;
+        check that: unsafe (kept nativeHandle = id and t nativeHandle = id);
+        return kept;
+    }
+
+    msg useEach {
+        unsafe {
+            check that: self ownHandleIsOwn;
+
+            t := { return self systemId; } startOnNewThread;
+            id := t wait;
+            self waitForEnd: t nativeHandle;
+            check that: t nativeHandle = id;
+
+            named := { return self ownHandleIsOwn; } startOnNewThread: (ThreadOptions name: "named");
+            check that: named nativeHandle <> 0 and named wait;
+            grouped := Tasks run: { [group]
+                g := group start: { return self systemId; } onNewThread: (ThreadOptions name: "g");
+                return g nativeHandle = g wait;
+            };
+            check that: grouped;
+
+            # A pool's worker has a handle too, from inside.
+            pooled := { return self ownHandleIsOwn; } start;
+            check that: pooled wait;
+
+            # This thread's own handle, for another one.
+            me := Thread current duplicateNativeHandle;
+            mine := self systemId;
+            elsewhere := { return unsafe (me nativeHandle); } startOnNewThread;
+            check that: elsewhere wait = mine;
+
+            # No other thread gets the handle while it's kept.
+            kept := self keptFromTask;
+            self waitForEnd: kept nativeHandle;
+            for i in 1 to: 10 {
+                other := { return self systemId; } startOnNewThread;
+                check that: other wait <> kept nativeHandle;
+            }
+
+            seen := Seen thread: 0 same: false;
+            foreign := self startThread: { [at]
+                unsafe {
+                    where: pointer to: Seen := at asPointer;
+                    where.same := nativeHandles ownHandleIsOwn;
+                    where.thread := nativeHandles systemId;
+                }
+                return 0;
+            } argument: seen address asUIntPtr asUInt64;
+            check that: (self join: foreign result: 0) = 0;
+            check that: seen.same and seen.thread = foreign;
+        }
+    }
+
+    # The address space in use, in pages: the first number of /proc/self/statm.
+    msg pages -> int64 {
+        file := File open: "/proc/self/statm" mode: FileMode read ifFailed { [e] return 0; };
+        bytes: array of: uint8 by: [0 to: 63];
+        count := file readInto: bytes ifFailed { [e] return 0; };
+        total: int64 := 0;
+        for i in 0 to: count - 1 {
+            digit := (bytes at: i) asInt64 - 48;
+            if digit < 0 { return total; }
+            total := total * 10 + digit;
+        }
+        return total;
+    }
+
+    msg main: (args: array) -> int32 {
+        # What the pool and libc keep is there after the first round.
+        self useEach;
+        before := self pages;
+        check that: before > 0;
+        for i in 1 to: 50 {
+            self useEach;
+        }
+        # 50 rounds start some 750 threads; the stacks of 20 are 40,000 pages.
+        check that: self pages < before + 40000;
+        return 0;
+    }
+}

@@ -94,7 +94,7 @@ BobTask* take(BobExecutor* executor)
 void arrived(BobExecutor* executor)
 {
     atomic::fetchAdd(&executor->arrivals, 1);
-    if (executor->sleeping != 0) {
+    if (atomic::load(&executor->sleeping) != 0) {
         platformWakeOne(&executor->arrivals);
     }
 }
@@ -126,8 +126,8 @@ void destroyLater(void* task)
 // For what does the work of a `run:`.
 void requireRun(BobExecutor* executor, const char* what)
 {
-    if (executor->state != running || !executorRunsHere(executor)) {
-        trapNotRunning(executor, what, executor->state);
+    if (atomic::load(&executor->state) != running || !executorRunsHere(executor)) {
+        trapNotRunning(executor, what, atomic::load(&executor->state));
     }
 }
 
@@ -143,8 +143,8 @@ namespace bob::runtime {
 
 bool executorRunsHere(const BobExecutor* executor)
 {
-    const uint32_t state = executor->state;
-    return (state == running || state == destroying) && executor->owner == platformCurrentThread();
+    const uint32_t state = atomic::load(&executor->state);
+    return (state == running || state == destroying) && atomic::load(&executor->owner) == platformCurrentThread();
 }
 
 }
@@ -155,7 +155,7 @@ extern "C" {
 void bobExecutorRequire(BobExecutor* executor, const char* what)
 {
     if (!executorRunsHere(executor)) {
-        trapNotRunning(executor, what, executor->state);
+        trapNotRunning(executor, what, atomic::load(&executor->state));
     }
 }
 
@@ -167,8 +167,8 @@ void bobExecutorEnter(BobExecutor* executor, void (*wake)(void* environment), vo
             continue;   // soon over
         }
         if (executor->state == neverRun || executor->state == ended) {
-            executor->state = running;
-            executor->owner = platformCurrentThread();
+            atomic::store(&executor->state, running);
+            atomic::store(&executor->owner, platformCurrentThread());
             executor->stopped = 0;
             executor->wakeFunction = wake;
             executor->wakeEnvironment = environment;
@@ -192,8 +192,8 @@ void bobExecutorLeave(BobExecutor* executor)
             Guard guard(executor);
             task = take(executor);
             if (task == nullptr) {
-                executor->state = ended;
-                executor->owner = 0;
+                atomic::store(&executor->state, ended);
+                atomic::store(&executor->owner, 0);
                 environment = executor->wakeEnvironment;
                 executor->wakeFunction = nullptr;
                 executor->wakeEnvironment = nullptr;
@@ -211,7 +211,7 @@ void bobExecutorRunUntilStopped(BobExecutor* executor)
 {
     requireRun(executor, "runUntilStopped");
     for (;;) {
-        const uint32_t seen = executor->arrivals;
+        const uint32_t seen = atomic::load(&executor->arrivals);
         if (BobTask* task = takeUnlessStopped(executor)) {
             runQueuedTask(task);
             continue;
@@ -267,7 +267,7 @@ void bobExecutorStop(BobExecutor* executor)
             wake.hold(executor);
         }
     }
-    if (executor->state == neverRun) {
+    if (atomic::load(&executor->state) == neverRun) {
         trapNotRunning(executor, "stop", neverRun);
     }
     wake.run();
@@ -314,8 +314,8 @@ void bobExecutorDestroy(BobExecutor* executor, void* object, void (*destroy)(voi
                 push(executor, task, wake);
             }
             else if (state == neverRun || state == ended) {
-                executor->state = destroying;
-                executor->owner = platformCurrentThread();
+                atomic::store(&executor->state, destroying);
+                atomic::store(&executor->owner, platformCurrentThread());
             }
         }
         if (state == running && task == nullptr) {
@@ -343,8 +343,8 @@ void bobExecutorDestroy(BobExecutor* executor, void* object, void (*destroy)(voi
             destroy(object);
         }
         Guard guard(executor);
-        executor->state = state;
-        executor->owner = 0;
+        atomic::store(&executor->state, state);
+        atomic::store(&executor->owner, 0);
         return;
     }
 }

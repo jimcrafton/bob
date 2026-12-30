@@ -104,6 +104,10 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   ```
   A libc function the runtime starts to use goes in both `platform/linux/libc.map`, under the glibc version that
   introduced it (at most 2.34), and `libcStub.cpp`.
+- **Data races: `tests/threadSanitizer.sh [times] [at once]`**, in WSL. It runs the programs that use threads, and the
+  runtime's own thread tests, under ThreadSanitizer, with the runtime and the code `bobc` generates both checked. It
+  needs a release build of `bobc`, and `opt` from the LLVM that build uses. Run it after changing `core/tasks.cpp`,
+  `waiting.cpp`, `locks.cpp`, `executors.cpp`, `threadLocals.cpp`, `pageHeap.cpp` or `linuxThreads.cpp`: once takes about 40 seconds.
 
 - **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
   static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
@@ -113,12 +117,14 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
   bobc --target=linux --runtime-dir=out/build/linux-release/lib app.bob    # → app
   ```
-  - The runtime isn't complete. There are no threads yet (LX-08): a started task runs in place, so a program that
-    needs a second thread traps, or waits for ever.
+  - Tasks, pools and executors run on threads as on Windows. `ThreadOptions` differs a little: semantics.md, "Thread
+    options".
   - A module is compiled for one system, which its interface's `built:` records. Importing it for the other is
     `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
     time the target changes.
   - `.o` and `.a` files can be linked in, in place of `.obj` and `.lib`.
+  - `@[extern: "C"]` reaches the libc functions in the stub (`platform/linux/libc.map`), which are those the runtime
+    uses and `dlsym`. That finds the others: `dlsym(0, "sched_getcpu")`, then `fromValue:` of a `cFunction` type.
   - Not supported yet: `-g`, `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
     bit-fields and integers smaller than 32 bits (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
@@ -126,7 +132,8 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 - **Their tests.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them in the default WSL
   distribution, at `-O0` and `-O2` (`RunLinuxProgram`), and `io.bob` (`LinuxProgram`). It uses the release runtime above, or the one in CMake's
   `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
-  is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
+  is older than its sources: build it again. A program that calls Windows has its Linux version in
+  `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
 The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
@@ -152,6 +159,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 - **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
 - **The generated IR is verified** in every compile `bobTests` does (`DriverOptions::verifyIr` is on unless the command line leaves it off), so a mistake in code generation fails a test. An ordinary release `bobc` skips that; a debug one, `--verify-ir` and `.ll` inputs don't. If a release `bobc` crashes in LLVM, try `--verify-ir` first.
 - **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
+- **Nor is ThreadSanitizer:** `tests/threadSanitizer.sh` ([Linux](#linux)).
 - **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
   builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
   is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.

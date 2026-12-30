@@ -1,6 +1,6 @@
 # bob semantics (as implemented)
 
-What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-29 (phase 30, generics, sorting, and steps 0 to 2 of the Linux port). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
+What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-29 (phase 30, generics, sorting, and steps 0 to 3 of the Linux port). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
 
 ## Limits
 These keep every analysis inside an 8 MB stack, in Debug and Release alike (`docs/grammar.md` "Limits" has the parser's).
@@ -1716,6 +1716,13 @@ Tasks run: { [group]
   - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
   - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
 - **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`. In compile-time code the messages are `sema.invalidThread`.
+- **On Linux:**
+  - **`name`** keeps 15 bytes: a longer one is cut, never inside a character.
+  - **`stackSize`** is rounded up to 64 KB. 0 gives what `ulimit -s` says, usually 8 MB.
+  - **`priority`:** `idle` is `SCHED_IDLE`, `low` adds 10 to the nice value, `high` takes 10 off, and `realtime` is `SCHED_FIFO`. One the system refuses traps (`threadNotStarted`): `high` and `realtime` usually need `CAP_SYS_NICE`, or a raised `ulimit -e` or `ulimit -r`.
+  - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
+  - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
+  - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
@@ -1753,6 +1760,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **It's a real handle**, never the pseudo handle of `GetCurrentThread`, so another thread can use it. Threads that C code started have one too.
 - **`NativeThread`** is made on first use, as `File` is. It's shareable, because nothing changes it, and has no `copy`.
 - **Never close or misuse a handle you didn't duplicate yourself:** `CloseHandle` on one, `TerminateThread` and `SuspendThread` break the runtime.
+- **On Linux** the handle is the thread's `pthread_t`. A `NativeThread` holds the same one, and keeps it valid after the thread has ended, as the task does. That's only for threads bob started: a thread of C's (or the main one) has a handle until it ends, even in a `NativeThread`. Never join or detach one.
 - **Hosted only** (`sema.platformHosted`), and not in compile-time code (`sema.invalidThread`).
 - **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
 
@@ -1783,12 +1791,15 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Every way in from C registers the thread:** `@[extern: "C"]` exports and blocks that became a `cFunction`. The thread gets its own heap, `@[threadLocal]` values and failure trace. On a thread that's already known this is one look-up, and it leaves the C error (`GetLastError`) alone.
 - **It stays registered until it ends**, not just for the call, so its `@[threadLocal]` values are there in the next one. At its end they're released and its heap goes to the next thread that needs one.
   - Windows ends the thread meanwhile, so a `destroy` that runs then shouldn't wait for another thread.
+- **A C library's own clean-up may call bob** as a thread ends, before bob's or after it: a fiber-local storage callback on Windows, a `pthread_key` destructor on Linux. After it, the thread is registered again, with new `@[threadLocal]` values, and those are released too. That also goes for a thread that bob started, once its task is over. Fixed 2026-12-29: on such a thread it used state that had gone, and on Windows late values were never released.
+  - Not released: values made so late in a bob DLL loaded from bytes, which Windows doesn't tell of a thread's end, or by Linux destructors that call each other on for ever (glibc goes round them 4 times at most).
 - **What it may do** is what any thread may: start and wait for tasks, and send to `@[shareable]` objects.
 - **Nothing waits for it.** If it's still there when `main` returns, its values aren't released, and there's no leak report.
 - **When a host unloads a bob DLL,** all threads' values are dropped without being released, as no code of the DLL may run on them any more.
+- **On Linux** the thread is a `pthread_create` one, and it's cleaned up by the time `pthread_join` returns.
 - **Before P30-02** such a thread used the main thread's heap and values without a lock, which corrupted memory when both ran.
 - **Hosted only.** A freestanding program has one thread.
-- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
+- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage, or a `pthread_key` destructor on Linux (`platformThreadRoom`). Windows runs its callbacks once, so what a later one makes is cleaned up at `DLL_THREAD_DETACH`: a program has a TLS callback for that (`win64Start.cpp`), a DLL its entry.
 
 **Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
 ```bob
