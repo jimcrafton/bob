@@ -14,7 +14,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Next is phase 31. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phase 31 is under way: its CI workflows were written and then deleted (`0efd13c`), so P31-02 and P31-03 are open again. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
 
@@ -240,12 +240,12 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | ID | Task | Source |
 |---|---|---|
 | P31-01 ✅ | Both suites run, debug and release, and recorded in the tracker. **Done 2026-12-29** (`308fcba`: bobTests 1031/1031, bobToolingTests 155/155) | RV step 0 |
-| P31-02 | CI, a Windows job: build and both suites. Written 2026-12-29 (`.github/workflows/windows.yml`, release only, with an LLVM of its own); done when its first run on GitHub passes | RV step 0; I6 |
-| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. Written 2026-12-29 as two more jobs in `.github/workflows/linux.yml`, and tried in WSL; done when their first run on GitHub passes. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
-| P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang in CI; GCC isn't refused, but isn't tried in CI | RV step 0; I8 |
+| P31-02 | CI, a Windows job: build and both suites. Written 2026-12-29 (`.github/workflows/windows.yml`, release only, with an LLVM of its own) and deleted the same day (`0efd13c`), so there's no CI now. The file is in git at `678108d` | RV step 0; I6 |
+| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. Written 2026-12-29 as two more jobs in `.github/workflows/linux.yml`, and tried in WSL; deleted the same day with the Windows one (`0efd13c`). **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
+| P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang; GCC isn't refused, but hasn't been tried | RV step 0; I8 |
 | P31-05 ✅ | A hash check on the metadata download in `CMakeLists.txt`. **Done 2026-12-29**, with `file(SHA256)`: `EXPECTED_HASH` also stops configuring when there's no network | RV step 0; S9 |
 | P31-06 ✅ | README. **Done 2026-12-28** (`36ef08c`) | RV step 0 |
-| P31-07 | A licence for bob (the user picks which) | RV step 0 |
+| P31-07 ✅ | A licence for bob. **Done 2026-12-29:** MIT (`LICENSE`, `0a0b0e2`) | RV step 0 |
 
 ### Phase 32 — finish what's decided
 | ID | Task | Source |
@@ -403,7 +403,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | Step | ID | Task |
 |---|---|---|
 | 0 (S) ✅ | LX-01 | **Done 2026-12-28.** Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
-| 0 ✅ | LX-02 | **Done 2026-12-28** (`.github/workflows/linux.yml`, `src/runtime/linux`). Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
+| 0 ✅ | LX-02 | **Done 2026-12-28** (`src/runtime/linux`; the CI job, `.github/workflows/linux.yml`, was deleted 2026-12-29, `0efd13c`). Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
 | 1 (M) ✅ | LX-03 | **Done 2026-12-29** (building.md "Linux"). `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4). The built-in name `Target`'s Linux values and `sema.notOnTarget` are TG-06, which waits for TG-01 and TG-02 on main: until then `apartment:` and other Windows-only features aren't refused for Linux |
 | 1 ✅ | LX-04 | **Done 2026-12-29** (building.md "Linux", `src/runtime/platform/linux`). The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2). 160 of the 185 `run` programs already pass at `-O0` and `-O2`; the rest need the registry (6), files (1), threads (10), Linux versions (6) or records to C (2) |
 | 1 ✅ | LX-05 | **Done 2026-12-29** (`platform/classRegistry.h`, `platform/linux/msgSend.S`). The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. Classes nothing refers to stay in the registry, as on Windows, where the plan had them drop out (LP §3.3). 168 of the 187 `run` programs pass at `-O0` and `-O2`; the rest need files (1), threads (10), Linux versions (6) or records to C (2) |
@@ -525,7 +525,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 
 | Phase | Decisions | Written up in |
 |---|---|---|
-| 31 | The licence | — |
+| 31 | The licence: **decided 2026-12-29**, MIT | — |
 | 33 | Is `sema.unusedLocal` a warning or an error, and what does it leave out; may the hash seed change the order of iteration; which stores count as "kept by `self`" for the block warning | RV §5, L8 |
 | 35 | What compile-time code may still do by default; `sema.staleModule` for both meanings, or a new code | RV S1, S2 |
 | 36 | The value protocol, as one decision | RV L6 |

@@ -1,6 +1,6 @@
 # bob semantics (as implemented)
 
-What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-28 (phase 30 and generics). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
+What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-29 (phase 30, generics, sorting, and steps 0 to 2 of the Linux port). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
 
 ## Limits
 These keep every analysis inside an 8 MB stack, in Debug and Release alike (`docs/grammar.md` "Limits" has the parser's).
@@ -1895,6 +1895,8 @@ ui run: {                                                # this thread is `ui` f
   - Extensions in `implementation` are private to the module.
 
 ## Generics (docs/bob-proposal-generics.md)
+The rules. [generics.md](generics.md) explains them with diagrams, and compares them with C++, Swift and Rust.
+
 A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis and reference counting know nothing of generics, and code generation only that another module may make the same class (In modules, below).
 - **Filling in.** One type, or a list in brackets with one item for each blank, in order or by name (all or none). A tuple says so: `Delegate of: tuple [sender: View, at: Point]`. Without the word, a generic with one blank answers "'Delegate' has one blank; to fill it with a tuple, write 'tuple [sender: View, at: Point]'", with a fix-it. The analyzer reports that one, so if the file has syntax errors too, `bobc --fix` needs a second run. Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
 - **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.

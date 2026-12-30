@@ -1,8 +1,54 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
+
+## Linux port status
+As of 2026-12-29. Steps 0 to 2 of the plan's 8 are done and on `main`; step 3, threads, is next. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
+
+**In one sentence:** `bobc` on Windows makes Linux programs that run on glibc 2.34 or later, as long as they need no second thread; `bobc` doesn't run on Linux yet.
+
+```mermaid
+flowchart LR
+    S0["0: shared code<br/>builds with clang"]:::done --> S1["1: programs<br/>from Windows"]:::done
+    S1 --> S2["2: files,<br/>clocks"]:::done
+    S2 --> S3["3: threads"]:::next
+    S3 --> S4["4: C calls"]
+    S4 --> S5["5: bobc<br/>on Linux"]
+    S5 --> S6["6: debugging"]
+    S5 --> S7["7: shared<br/>libraries"]
+    classDef done fill:#d5f0d9,stroke:#2e7d32,color:#000
+    classDef next fill:#fff0c2,stroke:#b27a00,color:#000
+```
+
+| Step | Tasks | State |
+|---|---|---|
+| 0. Shared runtime code and the tooling libraries build with clang | LX-01, LX-02 | ✅ |
+| 1. Linux programs made on Windows | LX-03 to LX-06 | ✅ |
+| 2. Files, console input, clocks | LX-07 | ✅ |
+| 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | **next** |
+| 4. C calls: records by value, small integers | LX-12 to LX-14 | not started |
+| 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
+| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | not started |
+| 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
+
+**What a Linux program can and can't do today:**
+
+| Feature | On Linux |
+|---|---|
+| The language: classes, generics, failures, contracts, reflection | works |
+| Strings, containers, bob's own allocator, the leak report, traps | works |
+| Files, console, clocks | works; [semantics.md](semantics.md#console-file-and-clock-design-103) lists the small differences |
+| Modules | work as static libraries; each is compiled for one system (`sema.otherTarget`) |
+| `Task` and everything on it | **a started task runs in place,** so a program that needs a second thread traps or waits for ever |
+| Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
+| `@[links:]`, `--dll`, `Library load:`, `-g` | refused by `bobc`, with the task that brings them |
+| Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
+
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 181 of the 201 are meant to pass; the other 20 are listed with the task they wait for in `notOnLinuxYet` (`tests/runProgramTests.cpp`): 12 need threads, 6 call Windows and 2 pass records to C. Without WSL those tests are skipped. Nothing checks the port automatically, since [there's no CI](building.md#checks-to-run-by-hand).
+
+To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part-no-threads-yet).
 
 ## 1. The layers
 
@@ -21,7 +67,7 @@ A bob executable is three things linked together:
  └─────────────────────────────────────────────┘
 ```
 
-A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; the Linux CI job checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
+A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` may test the compiler or the OS. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
 
 ## 2. What the platform layer provides
 
@@ -97,7 +143,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
 ### 3.3 Linux x86-64 (built in part: no threads yet)
-The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux port (LX)". A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
+[Linux port status](#linux-port-status) says what's done. A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
 
 `platform/linux/`:
 - `linuxStart.S`: `_start`, which calls libc's `__libc_start_main` with `bobLinuxMain`. libc then initialises itself and any C libraries.
