@@ -1,0 +1,79 @@
+# expect-exit: 0
+# Value parameters (docs/bob-proposal-generics.md step 6), and constants in the bounds of a subrange. RingBuffer holds a
+# number, a string, a record and a class, and no object is left at the end.
+program genericValues, 0.1.0
+{
+    enum Mode { plain; loud; }
+    record Point { x: int32; y: int32; }
+    @[constant] SIZE := 4;
+    @[constant] BIG: int64 := SIZE * 2;
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; id: int32; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+    generic [T: type, size: int32] {
+        class RingBuffer {
+            private { slots: array of: T? by: [0 to: size - 1]; first: int64 := 0; used: int64 := 0; }
+            msg capacity -> int32 { return size; }
+            msg count -> int64 { return used; }
+            msg isFull -> bool { return used = size; }
+            msg push: (value: T) -> bool {
+                if self isFull { return false; }
+                slots at: ((first + used) % size) put: value;
+                used := used + 1;
+                return true;
+            }
+            msg pop -> T? {
+                if used = 0 { return nil; }
+                value := slots at: first;
+                slots at: first put: nil;
+                first := (first + 1) % size;
+                used := used - 1;
+                return value;
+            }
+        }
+    }
+    generic [mode: Mode, on: bool, lowest: int8] {
+        class Flags {
+            msg text -> string { if on { return case mode of { Mode plain: { "p" } Mode loud: { "l" } }; } return "off"; }
+            msg low -> int64 { return lowest; }
+        }
+    }
+    generic [size: uint8] { class Bits { msg n -> uint8 { return size; } msg twice -> int64 { return (size asInt64) * 2; } } }
+    msg items: (counter: Counter) -> int32 {
+        r: RingBuffer of: [Item, 2];
+        for i in 1 to: 5 { item := Item counter: counter id: i asInt32; item register; r push: item; if i = 3 { r pop; } }
+        return (r count) asInt32;
+    }
+    msg main: (args: array) -> int32 {
+        r: RingBuffer of: [int32, SIZE];
+        for i in 1 to: 4 { if (r push: i asInt32) isFalse { return 1; } }
+        if r push: 5 { return 2; }
+        one := r pop; if one = nil { return 3; } if one <> 1 { return 3; }
+        if (r push: 6) isFalse { return 4; }
+        s: RingBuffer of: [T: string, size: BIG - 5];
+        s push: "a"; s push: "b";
+        if s capacity <> 3 { return 5; }
+        popped := s pop; if popped = nil { return 6; }
+        q: RingBuffer of: [Point, (SIZE + 1) * 2];
+        if q capacity <> 10 { return 7; }
+        q push: (Point x: 1 y: 2);
+        same: RingBuffer of: [int32, 4] := r;
+        if same capacity <> 4 { return 8; }
+        f: Flags of: [Mode loud, true, -3];
+        if f text <> "l" { return 9; }
+        if f low <> -3 { return 10; }
+        b: Bits of: 200;
+        if b twice <> 400 { return 11; }
+        counter: Counter;
+        if (self items: counter) <> 2 { return 12; }
+        if counter alive <> 0 { return 13; }
+        table: array of: int32 by: [0 to: SIZE * 4 - 1];
+        table at: 15 put: 7;
+        if (table at: 15) <> 7 { return 14; }
+        Console print: r class name + " " + f class name + "\n";
+        return 0;
+    }
+}

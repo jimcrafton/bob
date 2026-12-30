@@ -1,0 +1,28 @@
+# expect-exit: 101
+# expect-stderr: 'Label show:' needs the executor 'ui', which another thread runs
+# Every field of the base class is locked, so its objects can go to other threads.
+program trapExecutorBaseClass
+{
+    @[executor] ui;
+    record Size { width: int64; height: int64; depth: int64; }
+    class Shown
+    {
+        private { @[atomic] shows: int64; }
+        msg show: (by: int64) -> Size { shows add: by; return Size width: by height: 0 depth: 0; }
+    }
+    @[runsOn: ui] class Label inherits Shown
+    {
+        public { @[atomic] title: int64; }
+        @[override] msg show: (by: int64) -> Size { title add: 1; return Size width: by height: 1 depth: 2; }
+    }
+
+    msg main -> int32
+    {
+        ui run: {
+            shown: Shown := Label title: 1;
+            check that: (shown show: 1).depth = 2;
+            { check that: (shown show: 2).width = 2; } start wait;
+        };
+        return 0;
+    }
+}

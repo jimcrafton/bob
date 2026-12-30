@@ -1,0 +1,124 @@
+# expect-exit: 0
+# Classes copied from generic blocks (docs/bob-proposal-generics.md, step 2), used through a name.
+program genericCopies, 0.1.0
+{
+    record Point { x: int32; y: int32; }
+
+    # Counts the objects alive, so a reference a copy drops or keeps shows.
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; id: int32; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    generic [T: type] {
+        class Vector {
+            private {
+                items: array of: T;
+                adds: int64 := 0;
+                msg note { adds := adds + 1; }
+            }
+
+            msg add: (value: T) { items add: value; self note; }
+            msg at: (i: int64) -> T { return items at: i; }
+            msg count -> int64 { return items count; }
+            msg adds -> int64 { return adds; }
+            msg first -> T? { if items count = 0 { return nil; } return items at: 0; }
+            msg do: (body: block { T -> bool }) { for item in items { if (body run: item) isFalse { return; } } }
+            msg where: (keep: block { T -> bool }) -> array of: T {
+                found: array of: T;
+                for item in items { if keep run: item { found add: item; } }
+                return found;
+            }
+        }
+    }
+
+    generic [K: type, V: type] {
+        class Pair {
+            public { key: K; value: V; }
+            msg swapped -> tuple [V, K] { return [value, key]; }
+        }
+    }
+
+    # A copy that fills in another generic with its own blank.
+    generic [T: type] {
+        class Stack {
+            private { held: Vector of: T; }
+            msg push: (value: T) { held add: value; }
+            msg depth -> int64 { return held count; }
+            msg bottom -> T? { return held first; }
+        }
+    }
+
+    @[alias] type Ints := Vector of: int32;
+    @[alias] type Names := Vector of: string;
+    @[alias] type Points := Vector of: Point;
+    @[alias] type Items := Vector of: Item;
+    @[alias] type Moves := Vector of: tuple [x: int32, y: int32];
+    @[alias] type Entry := Pair of: [string, int32];
+    @[alias] type Named := Pair of: [V: string, K: int64];
+    @[alias] type Words := Stack of: string;
+
+    msg sum: (v: Ints) -> int32 {
+        total: int32 := 0;
+        for x in v { total := total + x; }
+        return total;
+    }
+
+    msg fill: (counter: Counter) -> int32 {
+        items: Items;
+        for i in 1 to: 3 {
+            item := Item counter: counter id: i asInt32;
+            item register;
+            items add: item;
+        }
+        if counter alive <> 3 { return 1; }
+        kept := items where: { [i: Item] return i id > 1; };
+        if kept count <> 2 { return 2; }
+        return 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        ints: Ints;
+        ints add: 3;
+        ints add: 4;
+        if (self sum: ints) <> 7 { return 1; }
+        if ints count <> 2 or ints adds <> 2 { return 2; }
+
+        names: Names;
+        names add: "a" + "b";
+        names add: "c";
+        text: string := "";
+        names do: { [n: string] text := text + n; return true; };
+        if text <> "abc" { return 3; }
+
+        points: Points;
+        points add: (Point x: 1 y: 2);
+        if (points at: 0).y <> 2 { return 4; }
+
+        moves: Moves;
+        moves add: [x: 5, y: 6];
+        if (moves at: 0).y <> 6 { return 5; }
+
+        entry := Entry key: "one" value: 1;
+        [value, key] := entry swapped;
+        if value <> 1 or key <> "one" { return 6; }
+        named := Named key: 7 value: "seven";
+        if named value <> "seven" or named key <> 7 { return 7; }
+
+        words: Words;
+        if words bottom <> nil { return 8; }
+        words push: "x" + "y";
+        if words depth <> 1 { return 9; }
+        bottom := words bottom;
+        if bottom = nil { return 9; }
+        if bottom <> "xy" { return 9; }
+
+        counter: Counter;
+        result := self fill: counter;
+        if result <> 0 { return 10 + result; }
+        if counter alive <> 0 { return 20; }
+        return 0;
+    }
+}

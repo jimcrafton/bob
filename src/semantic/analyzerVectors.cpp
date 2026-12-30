@@ -10,21 +10,6 @@ namespace {
 
 const std::string laneNames = "xyzw";
 
-std::string constructorList(const Type* vector)
-{
-    std::string list = "'all:'";
-    if (vector->count == 2) {
-        list += ", 'x:y:'";
-    }
-    if (vector->count == 4) {
-        list += ", 'x:y:z:w:'";
-    }
-    if (vector->count >= 4) {
-        list += ", 'low:high:'";
-    }
-    return list;
-}
-
 }
 
 const Type* Analyzer::checkVectorUnary(const UnarySend* send, const Type* receiver)
@@ -61,8 +46,8 @@ const Type* Analyzer::checkVectorUnary(const UnarySend* send, const Type* receiv
         addSend(send, SendKind::vectorOperation, selector, type, type->inner);
         return type->inner;
     }
-    if ((selector == "low" || selector == "high") && type->count >= 4) {
-        const Type* half = types_.vector(type->inner->bits, type->count / 2);
+    const Type* half = types_.vector(type->inner->bits, type->count / 2);   // null for a real32x4: there's no real32x2
+    if ((selector == "low" || selector == "high") && half != nullptr) {
         addSend(send, SendKind::vectorOperation, selector, type, half);
         return half;
     }
@@ -75,12 +60,8 @@ const Type* Analyzer::checkVectorUnary(const UnarySend* send, const Type* receiv
             return target;
         }
     }
-    std::string lanes = type->count == 2 ? "x, y" : "x, y, z, w";
-    std::string halves = type->count >= 4 ? ", low, high" : "";
     error(send->selectorRange, "sema.unknownMessage",
-          "'" + type->name + "' doesn't understand '" + selector + "'; a vector understands + - * /, " + lanes +
-              ", at:, negated, abs, sqrt, reciprocalSqrtEstimate, sum, min:, max:" + halves +
-              " and conversions to the vector of the other real with as many lanes");
+          "'" + type->name + "' doesn't understand '" + selector + "'; a vector understands + - * / and " + understoodMessages(type));
     return types_.error();
 }
 
@@ -95,7 +76,7 @@ const Type* Analyzer::checkVectorKeyword(const KeywordSend* send, const Type* re
         if (selector == "all:" || (selector == "x:y:" && vector->count == 2) || (selector == "x:y:z:w:" && vector->count == 4)) {
             part = vector->inner;
         }
-        else if (selector == "low:high:" && vector->count >= 4) {
+        else if (selector == "low:high:") {
             part = types_.vector(vector->inner->bits, vector->count / 2);
         }
         if (part == nullptr) {
@@ -103,7 +84,7 @@ const Type* Analyzer::checkVectorKeyword(const KeywordSend* send, const Type* re
                 check(argument, nullptr);
             }
             error(selectorRange, "sema.unknownMessage",
-                  "'" + vector->name + "' is made with " + constructorList(vector) + ", not '" + selector + "'");
+                  "'" + vector->name + "' is made with " + understoodMessages(type) + ", not '" + selector + "'");
             return types_.error();
         }
         for (const Node* argument : send->arguments) {
@@ -135,7 +116,7 @@ const Type* Analyzer::checkVectorKeyword(const KeywordSend* send, const Type* re
         check(argument, nullptr);
     }
     error(selectorRange, "sema.unknownMessage",
-          "'" + type->name + "' doesn't understand '" + selector + "'; its keyword messages are at:, min: and max:");
+          "'" + type->name + "' doesn't understand '" + selector + "'; it understands + - * / and " + understoodMessages(type));
     return types_.error();
 }
 

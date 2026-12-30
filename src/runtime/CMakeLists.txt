@@ -5,15 +5,20 @@ string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 set(BOB_RUNTIME_CORE_SOURCES
     core/arrays.cpp
     core/cStrings.cpp
+    core/executors.cpp
     core/io.cpp
     core/objects.cpp
     core/strings.cpp
     core/tables.cpp
     core/tasks.cpp
+    core/waiting.cpp
+    core/threadLocals.cpp
     core/traces.cpp
     core/locks.cpp
     core/unicode.cpp
 )
+# The class registry's brackets for COFF images: Windows, freestanding and UEFI.
+set(BOB_RUNTIME_COFF_SOURCES platform/common/coffClassRegistry.cpp)
 # The image's own CRT pieces: what MSVC/LLVM code calls implicitly (mem*, _fltused).
 set(BOB_RUNTIME_CRT_SOURCES crt/crtSupport.cpp)
 # Windows x64 ABI assembly: the msgSend trampoline and the stack probe.
@@ -24,6 +29,7 @@ set(BOB_RUNTIME_WIN64_ABI_SOURCES
 
 # Platforms: one list each, with platform.h's functions, bobRuntimeWrite and the entry.
 set(BOB_RUNTIME_WIN64_SOURCES
+    ${BOB_RUNTIME_COFF_SOURCES}
     platform/common/pageHeap.cpp
     platform/win64/win64Console.cpp
     platform/win64/win64Dll.cpp
@@ -35,6 +41,7 @@ set(BOB_RUNTIME_WIN64_SOURCES
 # --profile=freestanding|uefi (design §6.4): no OS. Memory, output and halting
 # go through the program's `extends Platform` hooks.
 set(BOB_RUNTIME_FREESTANDING_SOURCES
+    ${BOB_RUNTIME_COFF_SOURCES}
     platform/common/pageHeap.cpp
     platform/freestanding/freestandingPlatform.cpp
     platform/freestanding/freestandingLibrary.cpp
@@ -86,6 +93,9 @@ foreach(runtime bobrt bobrtFreestanding bobrtShared bobrtImage)
     set_target_properties(${runtime} PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded"
         MSVC_RUNTIME_CHECKS ""
+        # In the objects, not in a PDB of the build folder: `bobc -g` links it into a program's
+        # PDB wherever the library has been copied.
+        MSVC_DEBUG_INFORMATION_FORMAT "Embedded"
     )
     # The release preset is RelWithDebInfo, whose /Ob1 inlines only `inline`
     # functions; generated code calls into the runtime on hot paths, so it gets /Ob2.
@@ -121,6 +131,7 @@ add_dependencies(bobrtShared bobImportLibs)
 # the hosted layer replaces the entry, console and trap, and the CRT supplies mem*.
 add_library(bobrtHosted STATIC
     ${BOB_RUNTIME_CORE_SOURCES}
+    ${BOB_RUNTIME_COFF_SOURCES}
     hosted/hostedRuntime.cpp
     platform/win64/win64HeapBlocks.cpp
     platform/win64/win64Io.cpp

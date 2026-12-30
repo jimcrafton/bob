@@ -37,6 +37,8 @@ public:
     const ast::Unit* unit() const { return parsed_.unit; }
     const sema::SemanticModel& model() const { return model_; }
     const DiagnosticEngine& diagnostics() const { return diagnostics_; }
+    // The unit didn't parse, so it wasn't analyzed and the model is empty.
+    bool hasSyntaxError() const { return syntaxError_; }
     LineColumn position(uint32_t offset) const { return file_->lineColumn(offset); }
     // A node of this unit (not of an imported module), or null.
     const ast::Node* node(ast::NodeId id) const;
@@ -47,6 +49,8 @@ public:
     std::vector<const sema::EnumInfo*> enums() const;
     // The program's own messages (`msg` at unit level).
     std::vector<const sema::MessageInfo*> programMessages() const;
+    // Every block literal written in the unit, in source order.
+    std::vector<const sema::BlockInfo*> blocks() const;
 
     // Every send site in the unit, in source order.
     std::vector<SendSite> sends() const;
@@ -62,6 +66,7 @@ private:
     parser::ParsedUnit parsed_;
     sema::SemanticModel model_;
     DiagnosticEngine diagnostics_;
+    bool syntaxError_ = false;
 };
 
 // Stable names for tools: "directMethodCall", "classType", …

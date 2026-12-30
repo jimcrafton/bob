@@ -1,0 +1,30 @@
+# The contract between bootLoader.bob and kernel.bob (docs/boot.md): one declaration of
+# each layout and address both sides rely on.
+lib bootInfo, 0.1.0
+{
+    interface {
+        @[constant] bootMagic: uint64 := 0xB0B0B007;
+
+        # The kernel's heap, which the loader reserves.
+        @[constant] kernelHeap: uint64 := 0x8000000;
+        @[constant] kernelHeapPages: uint64 := 1024;
+
+        # What the kernel's entry gets the address of.
+        record BootInfo {
+            magic: uint64;
+            heapBase: uint64;
+            heapPages: uint64;
+            scratch: uint64;
+            memoryMap: uint64;
+            mapSize: uint64;
+            descriptorSize: uint64;
+            kernelBase: uint64;
+            kernelSize: uint64;
+            modules: uint64;
+            moduleCount: uint64;
+        }
+
+        # A file the kernel loads itself (a bob DLL), as the loader read it.
+        record Module { base: uint64; size: uint64; }
+    }
+}

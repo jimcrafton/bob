@@ -1,0 +1,458 @@
+#include "abi.h"
+#include "bobRuntime.h"
+#include "objectModel.h"
+#include "platform.h"
+
+// What runtimeTests.cpp runs: the first argument picks what it does.
+namespace {
+
+int32_t startedBy = 0;
+
+uint64_t lengthOf(const char* text)
+{
+    uint64_t length = 0;
+    while (text[length] != '\0') {
+        ++length;
+    }
+    return length;
+}
+
+void print(const char* text)
+{
+    bobRuntimeWrite(1, reinterpret_cast<const uint8_t*>(text), lengthOf(text));
+}
+
+void print(const BobStr& s)
+{
+    bobRuntimeWrite(1, bobStrBytes(&s), bobStrCount(&s));
+}
+
+bool is(const BobStr& s, const char* text)
+{
+    BobStr other{nullptr, 0};
+    bobStringFromBytes(reinterpret_cast<const uint8_t*>(text), lengthOf(text), &other);
+    return bobStringEquals(&s, &other);   // only short names, which own nothing
+}
+
+bool allZero(const uint8_t* bytes, uint64_t from, uint64_t to)
+{
+    for (uint64_t i = from; i < to; ++i) {
+        if (bytes[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void fill(uint8_t* bytes, uint64_t from, uint64_t to)
+{
+    for (uint64_t i = from; i < to; ++i) {
+        bytes[i] = static_cast<uint8_t>(i * 7 + 1);
+    }
+}
+
+bool filled(const uint8_t* bytes, uint64_t to)
+{
+    for (uint64_t i = 0; i < to; ++i) {
+        if (bytes[i] != static_cast<uint8_t>(i * 7 + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A large block grows through mremap, keeping its bytes, with zeros after them. The run in between makes
+// the first one move.
+bool largeBlocksGrow()
+{
+    using namespace bob::runtime;
+    uint64_t size = 300 * 1024;
+    auto* block = static_cast<uint8_t*>(platformAllocate(size));
+    if (block == nullptr || !allZero(block, 0, size)) {
+        return false;
+    }
+    fill(block, 0, size);
+    for (int i = 0; i < 6; ++i) {
+        void* neighbour = platformAllocate(300 * 1024);
+        const uint64_t held = platformBlockSize(block);
+        fill(block, size, held);
+        size = held * 3;
+        block = static_cast<uint8_t*>(platformReallocate(block, size));
+        if (neighbour == nullptr || block == nullptr || !filled(block, held) || !allZero(block, held, size)) {
+            return false;
+        }
+        fill(block, held, size);
+        platformFree(neighbour);
+    }
+    platformFree(block);
+    return true;
+}
+
+// Enough of one size to fill more chunks than the pool keeps, dirty when they're freed: the next ones are
+// zeroed, whether their pages were given back or not.
+bool blocksAreZeroed()
+{
+    using namespace bob::runtime;
+    constexpr int count = 4000;
+    constexpr uint64_t size = 16 * 1024;
+    auto** blocks = static_cast<uint8_t**>(platformAllocate(count * sizeof(uint8_t*)));
+    for (int round = 0; round < 3; ++round) {
+        for (int i = 0; i < count; ++i) {
+            blocks[i] = static_cast<uint8_t*>(platformAllocate(size));
+            if (blocks[i] == nullptr || reinterpret_cast<uint64_t>(blocks[i]) % 16 != 0 || !allZero(blocks[i], 0, size)) {
+                return false;
+            }
+            fill(blocks[i], 0, size);
+        }
+        for (int i = 0; i < count; ++i) {
+            platformFree(blocks[i]);
+        }
+    }
+    platformFree(blocks);
+    return true;
+}
+
+bool pagesComeBackZeroed()
+{
+    using namespace bob::runtime;
+    constexpr uint64_t page = bob::abi::platformPageSize;
+    auto* pages = static_cast<uint8_t*>(platformAllocatePages(4));
+    fill(pages, 0, page * 4);
+    if (!platformDecommitPages(pages + page, 2) || !platformRecommitPages(pages + page, 2)) {
+        return false;
+    }
+    const bool good = filled(pages, page) && allZero(pages, page, page * 3) && pages[page * 3] == static_cast<uint8_t>(page * 3 * 7 + 1);
+    platformFreePages(pages, 4);
+    return good;
+}
+
+// bob_msgSend leaves every argument as it was: in registers, on the stack, and %al, which variadic calls use.
+struct Receiver {
+    BobClass* isa;
+    int64_t calls;
+};
+
+constexpr double halves[] = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5};
+
+bool take(Receiver* self, const char* selector, int64_t a, int64_t b, int64_t c, int64_t d, double x0, double x1, double x2, double x3,
+          double x4, double x5, double x6, double x7, int64_t e, double x8)
+{
+    ++self->calls;
+    return *selector == 't' && a == 1 && b == 2 && c == 3 && d == 4 && x0 == halves[0] && x1 == halves[1] && x2 == halves[2] &&
+           x3 == halves[3] && x4 == halves[4] && x5 == halves[5] && x6 == halves[6] && x7 == halves[7] && e == 5 && x8 == 8.5;
+}
+
+int64_t other(Receiver*, const char*)
+{
+    return 77;
+}
+
+// Answers the caller's %rax.
+__attribute__((naked)) uint64_t raxOf(Receiver*, const char*)
+{
+    asm("ret");
+}
+
+__attribute__((naked)) uint64_t sendWithRax(Receiver*, const char*, uint64_t)
+{
+    asm("movq %rdx, %rax\n\tjmp bob_msgSend");
+}
+
+// Selectors 512 bytes apart share a slot of the 64-entry cache, so the probe has to go past the others.
+alignas(8) char selectors[4 * 512 + 1];
+const BobMethodEntry baseMethods[] = {{selectors, reinterpret_cast<void*>(&take)}, {selectors + 512, reinterpret_cast<void*>(&other)}};
+const BobMethodEntry derivedMethods[] = {{selectors + 1024, reinterpret_cast<void*>(&raxOf)}};
+BobClass base = {.superclass = nullptr, .name = nullptr, .instanceSize = 16, .destroy = nullptr, .methods = baseMethods, .methodCount = 2,
+                 .conformanceCount = 0, .cache = nullptr, .conformances = nullptr, .meta = nullptr, .identity = nullptr, .classTable = nullptr};
+BobClass derived = {.superclass = &base, .name = nullptr, .instanceSize = 16, .destroy = nullptr, .methods = derivedMethods, .methodCount = 1,
+                    .conformanceCount = 0, .cache = nullptr, .conformances = nullptr, .meta = nullptr, .identity = nullptr, .classTable = nullptr};
+
+void nameSelectors()
+{
+    for (int i = 0; i < 4; ++i) {
+        selectors[i * 512] = "torx"[i];
+    }
+}
+
+bool sendsReachTheirMethods()
+{
+    nameSelectors();
+    Receiver receiver = {&derived, 0};
+    auto send = reinterpret_cast<decltype(&take)>(&bob_msgSend);
+    auto sendOther = reinterpret_cast<decltype(&other)>(&bob_msgSend);
+    constexpr uint64_t rax = 0x123456789ABCDEF0;
+    for (int64_t round = 1; round <= 3; ++round) {   // the first fills the cache, the others hit it
+        if (!send(&receiver, selectors, 1, 2, 3, 4, halves[0], halves[1], halves[2], halves[3], halves[4], halves[5], halves[6], halves[7], 5, 8.5) ||
+            receiver.calls != round || sendOther(&receiver, selectors + 512) != 77 || sendWithRax(&receiver, selectors + 1024, rax) != rax) {
+            return false;
+        }
+    }
+    return derived.cache != nullptr && base.cache == nullptr;
+}
+
+// Two entries as generated code writes them (codegenReflection.cpp), with a zero, which the walk skips.
+struct Name {
+    BobObjectHeader header;
+    uint64_t byteCount;
+    char bytes[16];
+};
+const Name shortName = {{}, 6, "Listed"};
+const Name longName = {{}, 11, "unit.Listed"};
+const BobClassMeta listedMeta = {.fields = nullptr, .fieldCount = 0, .messages = nullptr, .messageCount = 0, .protocols = nullptr, .protocolCount = 0,
+                                 .qualifiedName = reinterpret_cast<const BobString*>(&longName), .create = nullptr, .level = 3, .reserved = 0};
+const BobClass listed = {.superclass = nullptr, .name = reinterpret_cast<const BobString*>(&shortName), .instanceSize = 16, .destroy = nullptr,
+                         .methods = nullptr, .methodCount = 0, .conformanceCount = 0, .cache = nullptr, .conformances = nullptr,
+                         .meta = &listedMeta, .identity = nullptr, .classTable = nullptr};
+__attribute__((section("bobcls"), used, retain)) const BobClass* const zeroEntry = nullptr;
+__attribute__((section("bobcls"), used, retain)) const BobClass* const listedEntry = &listed;
+
+const BobClass* classNamed(const char* text)
+{
+    BobStr name{nullptr, 0};
+    bobStringFromBytes(reinterpret_cast<const uint8_t*>(text), lengthOf(text), &name);   // short: owns nothing
+    return bobClassNamed(&name);
+}
+
+bool classesAreListed()
+{
+    return classNamed("Listed") == &listed && classNamed("unit.Listed") == &listed && classNamed("Missing") == nullptr;
+}
+
+bool tooMuchIsRefused()
+{
+    using namespace bob::runtime;
+    auto* block = static_cast<uint8_t*>(platformAllocate(300 * 1024));
+    block[5] = 9;
+    const bool good = platformAllocate(uint64_t(1) << 50) == nullptr && platformReallocate(block, uint64_t(1) << 50) == nullptr && block[5] == 9;
+    platformFree(block);
+    return good;
+}
+
+// Files, in the scratch directory args[1]: `scratch/` + name.
+struct Path {
+    uint8_t bytes[512];
+    uint64_t count = 0;
+
+    Path(const BobStr& directory, const char* name)
+    {
+        for (uint64_t i = 0; i < bobStrCount(&directory); ++i) {
+            bytes[count++] = bobStrBytes(&directory)[i];
+        }
+        bytes[count++] = '/';
+        for (uint64_t i = 0; i < lengthOf(name); ++i) {
+            bytes[count++] = static_cast<uint8_t>(name[i]);
+        }
+    }
+};
+
+using bob::abi::FileMode;
+using bob::abi::IoError;
+
+int64_t open(const Path& path, FileMode mode, IoError& error)
+{
+    int32_t code = 0;
+    const int64_t handle = bob::runtime::platformFileOpen(path.bytes, path.count, static_cast<int32_t>(mode), &code);
+    error = static_cast<IoError>(code);
+    return handle;
+}
+
+bool openFails(const Path& path, FileMode mode, IoError expected)
+{
+    IoError error = IoError::none;
+    return open(path, mode, error) == 0 && error == expected;
+}
+
+const uint8_t* bytesOf(const char* text)
+{
+    return reinterpret_cast<const uint8_t*>(text);
+}
+
+// Answers the number of the first check that fails, or 0. `isRoot`: permissions don't stop it.
+int32_t filesWork(const BobStr& directory, bool isRoot)
+{
+    using namespace bob::runtime;
+    const Path notes(directory, "notes");
+    IoError error = IoError::none;
+    int32_t code = 0;
+    uint8_t buffer[16] = {};
+
+    // Not there: read and readWrite don't create, nor does a missing folder or a file used as one.
+    if (!openFails(notes, FileMode::read, IoError::notFound) || !openFails(notes, FileMode::readWrite, IoError::notFound) ||
+        !openFails(Path(directory, "none/notes"), FileMode::write, IoError::notFound)) {
+        return 1;
+    }
+    int64_t file = open(notes, FileMode::write, error);
+    if (file == 0 || !platformFileWrite(file, bytesOf("abcdef"), 6, &code) || platformFileSize(file, &code) != 6) {
+        return 2;
+    }
+    // Reading what's open for writing.
+    if (platformFileRead(file, buffer, 1, &code) != -1 || static_cast<IoError>(code) != IoError::accessDenied) {
+        return 3;
+    }
+    platformFileClose(file);
+    if (!openFails(Path(directory, "notes/inside"), FileMode::read, IoError::notFound)) {
+        return 4;
+    }
+    file = open(notes, FileMode::append, error);
+    if (file == 0 || !platformFileSeek(file, 0, &code) || !platformFileWrite(file, bytesOf("ghi"), 3, &code)) {
+        return 5;
+    }
+    platformFileClose(file);
+    file = open(notes, FileMode::readWrite, error);
+    code = 0;
+    if (file == 0 || !platformFileSeek(file, 5, &code) || platformFileRead(file, buffer, 16, &code) != 4 || buffer[0] != 'f' || buffer[3] != 'i' ||
+        platformFileRead(file, buffer, 16, &code) != 0 || !platformFileSeek(file, 0, &code) || !platformFileWrite(file, bytesOf("X"), 1, &code) || code != 0) {
+        return 6;
+    }
+    platformFileClose(file);
+    file = open(notes, FileMode::read, error);
+    if (file == 0 || platformFileSize(file, &code) != 9 || platformFileWrite(file, bytesOf("x"), 1, &code) || static_cast<IoError>(code) != IoError::accessDenied) {
+        return 7;
+    }
+    platformFileClose(file);
+    // Folders, in every mode.
+    const FileMode modes[] = {FileMode::read, FileMode::write, FileMode::append, FileMode::readWrite};
+    for (FileMode mode : modes) {
+        if (!openFails(Path(directory, "folder"), mode, IoError::accessDenied)) {
+            return 8;
+        }
+    }
+    if (!isRoot && (!openFails(Path(directory, "secret"), FileMode::read, IoError::accessDenied) ||
+                    !openFails(Path(directory, "folder/locked/new"), FileMode::write, IoError::accessDenied))) {
+        return 9;
+    }
+    // A full disk, and a symbolic link that leads to itself.
+    static const uint8_t fullName[] = "/dev/full";
+    file = platformFileOpen(fullName, sizeof(fullName) - 1, static_cast<int32_t>(FileMode::write), &code);
+    code = 0;
+    if (file == 0 || platformFileWrite(file, bytesOf("x"), 1, &code) || static_cast<IoError>(code) != IoError::other) {
+        return 10;
+    }
+    platformFileClose(file);
+    if (!openFails(Path(directory, "loop"), FileMode::read, IoError::other)) {
+        return 11;
+    }
+    // Names that can't be: a part over 255 bytes, a NUL, and a path over 4095.
+    char longName[300];
+    for (char& c : longName) {
+        c = 'n';
+    }
+    longName[299] = '\0';
+    static uint8_t longPath[5000];
+    for (uint8_t& c : longPath) {
+        c = '/';
+    }
+    Path cut = notes;
+    cut.bytes[cut.count++] = 0;
+    code = 0;
+    if (!openFails(Path(directory, longName), FileMode::write, IoError::notFound) || !openFails(cut, FileMode::read, IoError::notFound) ||
+        platformFileOpen(longPath, sizeof(longPath), 0, &code) != 0 || static_cast<IoError>(code) != IoError::notFound) {
+        return 12;
+    }
+    return 0;
+}
+
+// Prints how each library loads: args[1] and on.
+void loadLibraries(const BobStr* first, const BobStr* last)
+{
+    for (const BobStr* path = first; path < last; ++path) {
+        int32_t code = 0;
+        void* library = bob::runtime::platformLoadLibrary(bobStrBytes(path), bobStrCount(path), &code);
+        print(library != nullptr ? "loaded" : code == static_cast<int32_t>(IoError::notFound) ? "notFound" : code == static_cast<int32_t>(IoError::other) ? "other" : "?");
+        print("\n");
+    }
+}
+
+bool clocksRun()
+{
+    using namespace bob::runtime;
+    const int64_t start = platformMonotonicNanoseconds();
+    int64_t now = start;
+    for (int i = 0; i < 100000000 && now == start; ++i) {
+        now = platformMonotonicNanoseconds();
+    }
+    return start > 0 && now > start && platformWallNanoseconds() > 1700000000000000000;
+}
+
+// libc's start-up runs the first; `exit` runs the second, and a trap's `_exit` doesn't.
+__attribute__((constructor)) void begin()
+{
+    startedBy = 1;
+}
+
+__attribute__((destructor)) void end()
+{
+    print("cleaned up\n");
+}
+
+}
+
+extern "C" int32_t bobMain(void* arguments)
+{
+    const auto* array = static_cast<const BobArray*>(arguments);
+    if (array == nullptr) {
+        print("no arguments\n");
+        return startedBy == 1 ? 0 : 1;
+    }
+    const auto* args = reinterpret_cast<const BobStr*>(array + 1);
+    if (is(args[0], "arguments")) {
+        for (uint64_t i = 1; i < array->count; ++i) {
+            print("[");
+            print(args[i]);
+            print("]");
+        }
+        print("\n");
+        return 0;
+    }
+    if (is(args[0], "result")) {
+        return 42;
+    }
+    if (is(args[0], "trap")) {
+        print("before\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::indexOutOfRange));
+    }
+    if (is(args[0], "leak")) {
+        BobStr lost{nullptr, 0};
+        const char* text = "a string too long to be kept inline";
+        bobStringFromBytes(reinterpret_cast<const uint8_t*>(text), lengthOf(text), &lost);
+        return 3;
+    }
+    if (is(args[0], "write")) {
+        static uint8_t bytes[1 << 20];
+        for (uint8_t& b : bytes) {
+            b = 'x';
+        }
+        bobRuntimeWrite(1, bytes, sizeof(bytes));
+        return 7;
+    }
+    if (is(args[0], "memory")) {
+        return !largeBlocksGrow() ? 1 : !blocksAreZeroed() ? 2 : !pagesComeBackZeroed() ? 3 : !tooMuchIsRefused() ? 4 : 0;
+    }
+    if (is(args[0], "classes")) {
+        return !sendsReachTheirMethods() ? 1 : !classesAreListed() ? 2 : 0;
+    }
+    if (is(args[0], "files")) {
+        return filesWork(args[1], is(args[2], "root"));
+    }
+    if (is(args[0], "libraries")) {
+        loadLibraries(args + 1, args + array->count);
+        return 0;
+    }
+    if (is(args[0], "clocks")) {
+        return clocksRun() ? 0 : 1;
+    }
+    if (is(args[0], "input")) {
+        static uint8_t bytes[4096];
+        int64_t got = 0;
+        while ((got = bob::runtime::platformReadInput(bytes, sizeof(bytes))) > 0) {
+            bobRuntimeWrite(1, bytes, static_cast<uint64_t>(got));
+        }
+        return 0;
+    }
+    if (is(args[0], "unknown")) {
+        nameSelectors();
+        Receiver receiver = {&derived, 0};
+        reinterpret_cast<decltype(&other)>(&bob_msgSend)(&receiver, selectors + 1536);
+    }
+    return 99;
+}

@@ -34,7 +34,9 @@ llvm::Function* Generator::contractFunction(const sema::MessageInfo* message, in
     }
     static const char* const suffixes[] = {".pre", ".post", ".drop"};
     llvm::Function* function =
-        llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, message->symbolName + suffixes[part], module_.get());
+        llvm::Function::Create(type, message->owner != nullptr && message->owner->isShared ? llvm::GlobalValue::LinkOnceODRLinkage : llvm::GlobalValue::ExternalLinkage,
+                               message->symbolName + suffixes[part], module_.get());
+    mergeCopies(function);
     contractFunctions_[key] = function;
     return function;
 }
@@ -67,9 +69,11 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
             own.push_back(local);
         }
     }
+    const ast::ContractSection* section = isPost ? message->post : message->pre;
+    describeFunction(function, debugName(message) + (isPost ? " post" : " pre"), section != nullptr ? section->range : message->decl->selectorRange, true);
     beginFunction(function, message, own);
     unsigned next = 0;
-    builder_.CreateStore(function->getArg(next++), slots_.at(message->self));
+    builder_.CreateStore(function->getArg(next++), slots_.lookup(message->self));
     for (const sema::LocalInfo* param : message->params) {
         llvm::Value* argument = function->getArg(next++);
         auto slot = slots_.find(param);
@@ -85,6 +89,10 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
         frameLocals_.insert(local);
         if (!isPost && isBoxed(local)) {
             builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), address);
+        }
+        // Pre's own scopes describe theirs; in post those aren't open.
+        if (isPost || local->scope == nullptr) {
+            describeLocal(local);
         }
     }
     if (isPost && message->returnType->kind != TypeKind::voidType) {
@@ -102,11 +110,11 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
     postBlock_ = nullptr;
     resultSlot_ = nullptr;
 
-    const ast::ContractSection* section = isPost ? message->post : message->pre;
     bool active = isPost ? message->postActive : message->preActive || message->postActive;
     if (active) {
         emitStatements(static_cast<const BlockLiteral*>(section->block)->statements);
     }
+    locateEnd(section);
     if (!blockTerminated()) {
         emitContractExit(ContractStatus::proceed, nullptr);
     }
@@ -161,7 +169,7 @@ void Generator::runImportedContract(const sema::MessageInfo* contract, bool isPo
     llvm::Type* ptr = builder_.getPtrTy();
     const sema::MessageInfo* message = message_;
     std::vector<llvm::Value*> args;
-    args.push_back(builder_.CreateLoad(ptr, slots_.at(message->self), "self"));
+    args.push_back(builder_.CreateLoad(ptr, slots_.lookup(message->self), "self"));
     for (size_t i = 0; i < message->params.size(); ++i) {
         const sema::LocalInfo* param = message->params[i];
         auto slot = slots_.find(param);

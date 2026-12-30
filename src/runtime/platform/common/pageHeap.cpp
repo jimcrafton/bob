@@ -1,10 +1,10 @@
 #include "abi.h"
 #include "atomics.h"
+#include "intrinsics.h"
 #include "platform.h"
 #include "runtimeInternal.h"
 
 #include <cstring>
-#include <intrin.h>
 
 // platform.h's block functions as a size-class allocator over pages from
 // platformAllocatePages (design §6.2, §6.4; docs/porting.md, docs/benchmarks.md
@@ -91,9 +91,8 @@ uint32_t classFor(uint64_t size)
         return size == 0 ? 0 : static_cast<uint32_t>((size + 15) / 16 - 1);
     }
     uint64_t n = size - 1;
-    unsigned long exponent = 0;
-    _BitScanReverse64(&exponent, n);
-    return 8 + (static_cast<uint32_t>(exponent) - 7) * 4 + static_cast<uint32_t>((n >> (exponent - 2)) & 3);
+    uint32_t exponent = bob::runtime::intrinsic::highestBit64(n);
+    return 8 + (exponent - 7) * 4 + static_cast<uint32_t>((n >> (exponent - 2)) & 3);
 }
 
 // A chunk holds its header and a class's blocks: one 64 KB slot, or enough slots for four blocks.
@@ -184,7 +183,7 @@ uint32_t* windowFor(uint64_t address, bool create)
         return nullptr;
     }
     windows[used] = Window{key, entries};
-    _ReadWriteBarrier();
+    atomic::compilerBarrier();
     windowsUsed = used + 1;
     return entries;
 }

@@ -1,0 +1,161 @@
+# expect-exit: 0
+# Generic records and enums: filled in, each is an ordinary one, in the block's own code, the program's and a container.
+program genericRecords, 0.1.0
+{
+    # Before the block, and needing a record of it.
+    @[alias] type Reading := Got of: int32;
+    @[alias] type IntSpan := Span of: int32;
+    @[alias] type FoundInt := Found of: int32;
+    @[alias] type FoundText := Found of: string;
+    @[alias] type FoundItem := Found of: Item;
+    @[alias] type Words := Tree of: string;
+    @[alias] type Tall := Row of: [uint8, 5];
+    @[alias] type Size := Kind of: int32;
+    @[alias] type Small := Packed of: int32;
+
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; n: int32; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+    record Dot { x: int32; y: int32; }
+    record Line { span: Span of: real64; dot: Span of: Dot; }
+    record Wide inherits Span of: int32 { by: int32; }
+
+    generic [T: type] {
+        enum Got { one: Twin; none; }
+        record Twin { a: T; b: T; }
+        record Span { from: T; to: T; }
+        enum Found { at: T; nothing; }
+        enum Tree { leaf: T; branch: array of: Tree; }
+        enum Kind : uint8 { small; large; }
+        @[packed] record Packed { tag: uint8; value: T; }
+        record Three inherits Twin { c: T; }
+        record Start { found: Found; count: int32; }
+
+        class Log {
+            private { spans: array of: Span; }
+            msg from: (a: T) to: (b: T) { spans add: (Span from: a to: b); }
+            msg last -> Found of: T {
+                if spans count = 0 { return Found nothing; }
+                return Found at: (spans at: spans count - 1).to;
+            }
+            msg start -> Span { s: Span; return s; }
+        }
+        extends Span {
+            msg swapped -> Span of: T { return Span from: to to: from; }
+            @[mutating] msg end: (v: T) { to := v; }
+            @[static] msg both: (v: T) -> Span of: T { return Span from: v to: v; }
+        }
+        extends Found of: T {
+            msg orElse: (other: T) -> T {
+                case self of {
+                    Found at: { [value] return value; }
+                    Found nothing: { return other; }
+                }
+            }
+        }
+        # Made only when it's sent, and so are the types it needs.
+        extends array of: T { msg ends -> Got of: T {
+            if self count = 0 { return Got none; }
+            return Got one: (Twin a: (self at: 0) b: (self at: self count - 1));
+        } }
+    }
+    generic [T: type] {
+        class Queue {
+            private { waiting: array of: [Found of: T]; }
+            msg add: (f: Found of: T) { waiting add: f; }
+            msg first -> Found of: T { return waiting at: 0; }
+        }
+    }
+    generic [T: type, size: int32] { record Row { cells: array of: T by: [0 to: size - 1]; } }
+    generic [T: type] {
+        requires T { msg < (rhs: T) -> bool; }
+        extends Span of: T { msg isOrdered -> bool { return (to < from) isFalse; } }
+    }
+    generic [T: type, R: type] {
+        extends Found of: T { msg map: (change: block { T -> R }) -> array of: R {
+            r: array of: R;
+            (self at) ifNotNil: { [value] r add: (change run: value); };
+            return r;
+        } }
+    }
+
+    msg items: (counter: Counter) -> int32 {
+        queue: Queue of: Item;
+        i: int32 := 0;
+        while i < 4 {
+            item := Item counter: counter n: i;
+            item register;
+            queue add: (FoundItem at: item);
+            i := i + 1;
+        }
+        queue add: FoundItem nothing;
+        if counter alive <> 4 { return 1; }
+        case queue first of {
+            FoundItem at: { [item] return item n; }
+            FoundItem nothing: { return 2; }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        s := IntSpan from: 3 to: 9;
+        t := s swapped;
+        t end: 1;
+        if s.to <> 9 or t.from <> 9 or t.to <> 1 { return 1; }
+        if s isOrdered isFalse or t isOrdered { return 2; }
+        if (IntSpan both: 4).to <> 4 { return 3; }
+
+        f := FoundInt at: 5;
+        if (f orElse: 1) <> 5 or ((FoundInt nothing) orElse: 7) <> 7 { return 4; }
+        if f <> (FoundInt at: 5) or f = (FoundInt nothing) { return 5; }
+        g: Found of: string := FoundText at: "hi" + "!";
+        if (g orElse: "x") <> "hi!" { return 6; }
+        shown := f map: { [x] return x printString + "!"; };
+        if (shown at: 0) <> "5!" { return 7; }
+        if "\(g)" <> "Found of: string at: \"hi!\"" { return 8; }
+
+        log: Log of: int32;
+        if (log last orElse: 9) <> 9 or (log start).to <> 0 { return 9; }
+        log from: 1 to: 2;
+        log from: 3 to: 4;
+        if (log last orElse: 9) <> 4 { return 10; }
+
+        got := [4, 5, 6] ends;
+        case got of {
+            Reading one: { [twin] if twin.a + twin.b <> 10 { return 11; } }
+            Reading none: { return 12; }
+        }
+        words := Words branch: [(Words leaf: "a"), (Words branch: [(Words leaf: "b")])];
+        inner := words branch;
+        if inner = nil or inner count <> 2 { return 13; }
+
+        line: Line;
+        line.span.to := 2.5;
+        line.dot.from.y := 4;
+        if line.span.to <> 2.5 or line.dot.from.y <> 4 { return 14; }
+        wide := Wide from: 1 to: 2 by: 3;
+        if wide.from + wide.to + wide.by <> 6 { return 15; }
+        row: Tall;
+        row.cells at: 4 put: 8;
+        if row.cells count <> 5 or (row.cells at: 4) <> 8 { return 16; }
+        three: Three of: int32;
+        three.a := 1; three.c := 2;
+        if three.a + three.b + three.c <> 3 { return 17; }
+        start: Start of: int32;
+        if (start.found orElse: 9) <> 0 { return 18; }
+        if (Small tag: 1 value: 70000).value <> 70000 { return 19; }
+        if (Size large) ordinal <> 1 or (Size small) name <> "small" { return 20; }
+
+        counts: hashtable keys: [Found of: string] values: int32;
+        counts at: g put: 3;
+        count := counts at: (FoundText at: "hi!");
+        if count = nil or count <> 3 { return 21; }
+
+        counter: Counter;
+        if (genericRecords items: counter) <> 0 { return 22; }
+        if counter alive <> 0 { return 23; }
+        return 0;
+    }
+}

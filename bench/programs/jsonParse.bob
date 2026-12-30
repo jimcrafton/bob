@@ -1,0 +1,191 @@
+# bench: read a generated 20 MB JSON file, tokenize and parse it into a tree, then walk the tree
+# bench-input: json
+program jsonParse, 1.0.0
+{
+    enum Json {
+        null;
+        flag: bool;
+        number: real64;
+        text: string;
+        list: array of: Json;
+        object: dictionary of: Json;
+    }
+
+    enum Token { end; openBrace; closeBrace; openBracket; closeBracket; comma; colon; word: string; number: real64; flag: bool; null; }
+
+    @[constant] QUOTE := 34;
+    @[constant] BACKSLASH := 92;
+
+    class Lexer {
+        public { source: array of: uint8; }
+        private { position: int64; }
+
+        msg next -> Token {
+            while position < source count and (source at: position) <= 32 {
+                position incr;
+            }
+            if position = source count {
+                return Token end;
+            }
+            c := source at: position;
+            position incr;
+            case c of {
+                123: { return Token openBrace; }
+                125: { return Token closeBrace; }
+                91: { return Token openBracket; }
+                93: { return Token closeBracket; }
+                44: { return Token comma; }
+                58: { return Token colon; }
+                34: { return Token word: self string; }
+                116: { position incr: 3; return Token flag: true; }
+                102: { position incr: 4; return Token flag: false; }
+                110: { position incr: 3; return Token null; }
+            } else {
+                position decr;
+                return Token number: self number;
+            }
+        }
+
+        msg string -> string {
+            bytes: array of: uint8;
+            loop {
+                c := source at: position;
+                position incr;
+                if c = QUOTE {
+                    break;
+                }
+                if c = BACKSLASH {
+                    escaped := source at: position;
+                    position incr;
+                    bytes add: (if escaped = 110 { 10 } else { escaped });
+                }
+                else {
+                    bytes add: c;
+                }
+            }
+            return string fromUtf8Lossy: bytes;
+        }
+
+        msg number -> real64 {
+            negative := (source at: position) = 45;
+            if negative {
+                position incr;
+            }
+            whole: int64 := 0;
+            scale: int64 := 1;
+            fraction := false;
+            while position < source count {
+                c := source at: position;
+                if c = 46 {
+                    fraction := true;
+                }
+                else if c >= 48 and c <= 57 {
+                    whole := whole * 10 + (c - 48);
+                    if fraction {
+                        scale := scale * 10;
+                    }
+                }
+                else {
+                    break;
+                }
+                position incr;
+            }
+            value := whole asReal64 / scale asReal64;
+            return if negative { value negated } else { value };
+        }
+    }
+
+    enum ParseError { unexpected; }
+
+    class Parser {
+        public { lexer: Lexer; }
+
+        @[fails: ParseError] msg parse: (token: Token) -> Json {
+            case token of {
+                Token word: { [s] return Json text: s; }
+                Token number: { [n] return Json number: n; }
+                Token flag: { [b] return Json flag: b; }
+                Token null: { return Json null; }
+                Token openBracket: { return Json list: self list; }
+                Token openBrace: { return Json object: self object; }
+            } else {
+                fail ParseError unexpected;
+            }
+            error { fail; }
+        }
+
+        @[fails: ParseError] msg list -> array of: Json {
+            items: array of: Json;
+            token := lexer next;
+            if token is: Token closeBracket {
+                return items;
+            }
+            loop {
+                items add: (self parse: token);
+                after := lexer next;
+                if after is: Token closeBracket {
+                    return items;
+                }
+                if (after is: Token comma) = false {
+                    fail ParseError unexpected;
+                }
+                token := lexer next;
+            }
+            error { fail; }
+        }
+
+        @[fails: ParseError] msg object -> dictionary of: Json {
+            members: dictionary of: Json;
+            token := lexer next;
+            if token is: Token closeBrace {
+                return members;
+            }
+            loop {
+                key := token word;
+                if key = nil or (lexer next is: Token colon) = false {
+                    fail ParseError unexpected;
+                }
+                members at: key put: (self parse: lexer next);
+                after := lexer next;
+                if after is: Token closeBrace {
+                    return members;
+                }
+                if (after is: Token comma) = false {
+                    fail ParseError unexpected;
+                }
+                token := lexer next;
+            }
+            error { fail; }
+        }
+    }
+
+    # Order doesn't matter, since dictionaries have none.
+    msg weigh: (value: Json) -> int64 {
+        case value of {
+            Json null: { return 1; }
+            Json flag: { [b] return if b { 3 } else { 2 }; }
+            Json number: { [n] return (n * 4.0) asInt64; }
+            Json text: { [s] return s bytes count; }
+            Json list: { [items]
+                total: int64 := 5;
+                for item in items {
+                    total := total + (self weigh: item);
+                }
+                return total;
+            }
+            Json object: { [members]
+                total: int64 := 7;
+                members keysAndValuesDo: { [key, member] total := total + key bytes count + (self weigh: member); };
+                return total;
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        source := File readBytes: (args at: 0) ifFailed { return 1; };
+        parser := Parser lexer: (Lexer source: source);
+        tree := parser parse: parser lexer next ifFailed { return 2; };
+        weight := self weigh: tree;
+        return (weight % 1000003) asInt32;
+    }
+}

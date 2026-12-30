@@ -6,6 +6,7 @@
 
 #include "abi.h"
 #include "bobRuntime.h"
+#include "intrinsics.h"
 #include "objectModel.h"
 #include "platform.h"
 #include "runtimeInternal.h"
@@ -14,12 +15,6 @@
 #include <cstddef>
 #include <cstring>
 
-#if defined(_MSC_VER)
-#include <stdlib.h>
-#define BOB_BYTESWAP64(x) _byteswap_uint64(x)
-#else
-#define BOB_BYTESWAP64(x) __builtin_bswap64(x)
-#endif
 
 extern "C" {
 BobClass bobStringClass = {nullptr, nullptr, 0, nullptr, nullptr, 0, 0, nullptr};
@@ -99,8 +94,8 @@ int32_t compareBytes(const uint8_t* x, const uint8_t* y, uint64_t count)
         uint64_t b = load64(y);
         if (a != b) {
             // Little-endian: the first differing byte is the lowest one that differs.
-            a = BOB_BYTESWAP64(a);
-            b = BOB_BYTESWAP64(b);
+            a = bob::runtime::intrinsic::byteSwap64(a);
+            b = bob::runtime::intrinsic::byteSwap64(b);
             return a < b ? -1 : 1;
         }
         x += 8;
@@ -326,7 +321,7 @@ int32_t bobStringCompare(const BobStr* a, const BobStr* b)
 
 uint64_t bobStringHash(const BobStr* s)
 {
-    return bob::runtime::elementHash(&stringElement, s);
+    return bob::runtime::hashBytes(stringBytes(s), stringCount(s));
 }
 
 bool bobStringEquals(const BobStr* a, const BobStr* b)

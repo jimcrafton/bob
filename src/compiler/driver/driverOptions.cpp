@@ -2,6 +2,7 @@
 
 #include "driver/objectEmitter.h"
 
+#include <charconv>
 #include <string_view>
 
 namespace bob::driver {
@@ -15,6 +16,18 @@ bool takeValue(std::string_view arg, std::string_view prefix, std::string& out)
     }
     out = std::string(arg.substr(prefix.size()));
     return true;
+}
+
+// `-j 4`, `-j4`, `--jobs=4`: a count of at least 1.
+std::optional<std::string> parseJobs(std::string_view text, unsigned& jobs)
+{
+    unsigned value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc() || end != text.data() + text.size() || value == 0) {
+        return "-j takes how many modules to compile at once, at least 1, not '" + std::string(text) + "'";
+    }
+    jobs = value;
+    return std::nullopt;
 }
 
 }
@@ -46,6 +59,10 @@ std::string replaceExtension(const std::string& path, const char* extension)
 
 std::optional<std::string> parseDriverArguments(std::span<const std::string> args, DriverOptions& options)
 {
+    bool targetGiven = false;
+#ifdef NDEBUG
+    options.verifyIr = false;
+#endif
     for (size_t i = 0; i < args.size(); ++i) {
         std::string_view arg = args[i];
         if (arg == "-h" || arg == "--help") {
@@ -85,8 +102,23 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--explain-effects") {
             options.explainEffects = true;
         }
+        else if (arg == "--explain-generics") {
+            options.explainGenerics = true;
+        }
+        else if (arg == "--verify-ir") {
+            options.verifyIr = true;
+        }
+        else if (arg == "--warnings-as-errors") {
+            options.warningsAsErrors = true;
+        }
+        else if (arg == "--time-phases") {
+            options.timePhases = true;
+        }
         else if (arg.size() == 3 && arg.starts_with("-O") && arg[2] >= '0' && arg[2] <= '3') {
             options.optLevel = arg[2] - '0';
+        }
+        else if (arg == "-g") {
+            options.debugInfo = true;
         }
         else if (arg == "--syntax-only") {
             options.syntaxOnly = true;
@@ -99,6 +131,15 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         }
         else if (arg == "--fix") {
             options.fix = true;
+        }
+        else if (arg == "--serve") {
+            options.serve = true;
+        }
+        else if (arg == "--diagnostics=json") {
+            options.diagnosticsJson = true;
+        }
+        else if (arg == "--diagnostics=text") {
+            options.diagnosticsJson = false;
         }
         else if (arg == "-o") {
             if (i + 1 >= args.size()) {
@@ -115,6 +156,49 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.starts_with("--module-path=")) {
             options.modulePaths.push_back(std::string(arg.substr(14)));
         }
+        else if (arg.starts_with("--module-interface=")) {
+            std::string_view value = arg.substr(std::string_view("--module-interface=").size());
+            size_t equals = value.find('=');
+            if (equals == std::string_view::npos || equals == 0 || equals + 1 == value.size()) {
+                return "--module-interface takes a module and its interface, as in --module-interface=geometry=out/geometry.bobi, not '" +
+                       std::string(value) + "'";
+            }
+            options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
+        }
+        else if (takeValue(arg, "--interface-ready=", options.interfaceReady)) {
+        }
+        else if (takeValue(arg, "--compare-interface=", options.compareInterface)) {
+        }
+        else if (arg == "--make") {
+            options.make = true;
+        }
+        else if (arg == "--build-all") {
+            options.make = true;
+            options.buildAll = true;
+        }
+        else if (arg == "-j") {
+            if (i + 1 >= args.size()) {
+                return std::string("-j requires how many modules to compile at once");
+            }
+            if (std::optional<std::string> error = parseJobs(args[++i], options.jobs)) {
+                return error;
+            }
+        }
+        else if (arg.starts_with("-j") || arg.starts_with("--jobs=")) {
+            if (std::optional<std::string> error = parseJobs(arg.substr(arg.starts_with("-j") ? 2 : 7), options.jobs)) {
+                return error;
+            }
+        }
+        else if (takeValue(arg, "--unit-output-dir=", options.unitOutputDir)) {
+            if (options.unitOutputDir.empty()) {
+                return std::string("--unit-output-dir needs a directory");
+            }
+        }
+        else if (takeValue(arg, "--depfile=", options.depFile)) {
+            if (options.depFile.empty()) {
+                return std::string("--depfile needs a file name");
+            }
+        }
         else if (arg.starts_with("--profile=")) {
             std::string_view name = arg.substr(10);
             if (name == "hosted") {
@@ -129,6 +213,14 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
             else {
                 return "--profile takes hosted, freestanding or uefi, not '" + std::string(name) + "'";
             }
+        }
+        else if (arg.starts_with("--target=")) {
+            std::string_view name = arg.substr(std::string_view("--target=").size());
+            if (name != "windows" && name != "linux") {
+                return "--target takes windows or linux, not '" + std::string(name) + "'";
+            }
+            options.target = name == "windows" ? TargetSystem::windows : TargetSystem::linuxGnu;
+            targetGiven = true;
         }
         else if (takeValue(arg, "--cpu=", options.cpu)) {
             if (!isTargetCpu(options.cpu)) {
@@ -170,7 +262,7 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.starts_with("-")) {
             return "unknown option '" + std::string(arg) + "'";
         }
-        else if (hasExtension(arg, ".obj") || hasExtension(arg, ".lib")) {
+        else if (hasExtension(arg, ".obj") || hasExtension(arg, ".lib") || hasExtension(arg, ".o") || hasExtension(arg, ".a")) {
             options.linkInputs.push_back(std::string(arg));
         }
         else if (hasExtension(arg, ".def")) {
@@ -187,16 +279,61 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
     if (options.showHelp || options.showVersion) {
         return std::nullopt;
     }
+    if (options.profile != Profile::hosted) {
+        if (targetGiven && options.target != TargetSystem::windows) {
+            return std::string("--target=linux is for hosted programs; a freestanding image runs without a system, so leave --target out");
+        }
+        options.target = TargetSystem::windows;
+    }
+    if (options.serve) {
+        if (!options.inputPath.empty() || !options.linkInputs.empty() || !options.defInputs.empty()) {
+            return std::string("--serve takes no input files: the editor opens documents over stdin (docs/serve.md)");
+        }
+        if (options.profile == Profile::uefi && options.entrySymbol.empty()) {
+            options.entrySymbol = "efi_main";
+        }
+        return std::nullopt;
+    }
     if (options.inputPath.empty()) {
         return std::string(options.linkInputs.empty() && options.defInputs.empty() ? "no input file"
                                                                                  : "no .bob or .ll input file to go with the .obj/.lib/.def inputs");
     }
+    if (options.make && !hasExtension(options.inputPath, ".bob")) {
+        return "--make builds the modules a .bob file imports, so it needs a .bob input, not '" + options.inputPath + "'";
+    }
+    if (!options.unitOutputDir.empty() && !options.make) {
+        return std::string("--unit-output-dir is where --make writes the modules it builds; add --make");
+    }
+    for (const std::string& input : options.linkInputs) {
+        const bool isElf = hasExtension(input, ".o") || hasExtension(input, ".a");
+        if (isElf != (options.target == TargetSystem::linuxGnu)) {
+            return "'" + input + "' isn't for --target=" + targetName(options.target) + ", which links " + objectExtension(options.target) + " and " +
+                   libraryExtension(options.target) + " files";
+        }
+    }
+    if (options.target == TargetSystem::linuxGnu) {
+        if (!options.defInputs.empty()) {
+            return "'" + options.defInputs.front() + "' lists a Windows DLL's exports, so it can't be used with --target=linux";
+        }
+        if (options.windowsSubsystem) {
+            return std::string("--subsystem=windows is for Windows programs, not --target=linux");
+        }
+        if (options.dll) {
+            return std::string("--dll isn't supported for --target=linux yet (roadmap LX-21)");
+        }
+        if (options.debugInfo) {
+            return std::string("-g isn't supported for --target=linux yet (roadmap LX-18)");
+        }
+    }
     if (options.compileOnly && !options.linkInputs.empty()) {
-        return "-c doesn't link, so it takes no .obj or .lib inputs (got '" + options.linkInputs.front() + "')";
+        return "-c doesn't link, so it takes no " + std::string(objectExtension(options.target)) + " or " + libraryExtension(options.target) + " inputs (got '" + options.linkInputs.front() + "')";
     }
     if (options.dll && (options.profile != Profile::hosted || options.compileOnly)) {
         return std::string(options.compileOnly ? "--dll links a DLL, so it can't be combined with -c"
                                                : "--dll is for hosted code; a freestanding image isn't a Windows DLL");
+    }
+    if (!options.compareInterface.empty() && !options.bobDll) {
+        return std::string("--compare-interface is for a bob DLL, which programs built with an earlier version load; add --dll=bob");
     }
     if (options.profile != Profile::hosted && options.windowsSubsystem) {
         return std::string("--subsystem=windows is for hosted programs; a freestanding image has no Windows subsystem");
@@ -218,15 +355,57 @@ bool isFreestanding(const DriverOptions& options)
     return options.profile != Profile::hosted;
 }
 
+std::string buildStamp(const DriverOptions& options)
+{
+    const char* profile = options.profile == Profile::hosted ? "hosted" : options.profile == Profile::uefi ? "uefi" : "freestanding";
+    bool traces = options.errorTraces.value_or(options.optLevel == 0);
+    return "O" + std::to_string(options.optLevel) + " cpu=" + options.cpu + " profile=" + profile +
+           (options.target == TargetSystem::linuxGnu ? " target=linux" : "") + " reflect=" + options.reflectMax +
+           " contracts=" + (options.contractsOff ? "off" : "on") + " traces=" + (traces ? "on" : "off") + (options.debugInfo ? " debug=on" : "") +
+           (options.warningsAsErrors ? " warnings=errors" : "");   // so --make compiles again what may have some
+}
+
+std::string moduleStamp(const DriverOptions& options)
+{
+    return buildStamp(options) + " compiler=" + compilerId();
+}
+
 std::string defaultOutputPath(const DriverOptions& options)
 {
     if (!options.outputPath.empty()) {
         return options.outputPath;
     }
     if (options.compileOnly) {
-        return replaceExtension(options.inputPath, ".obj");
+        return replaceExtension(options.inputPath, objectExtension(options.target));
+    }
+    if (options.target == TargetSystem::linuxGnu) {
+        return replaceExtension(options.inputPath, "");
     }
     return replaceExtension(options.inputPath, options.dll ? ".dll" : options.profile == Profile::uefi ? ".efi" : ".exe");
+}
+
+std::string defaultModulePath(const DriverOptions& options)
+{
+    if (!options.outputPath.empty()) {
+        return options.outputPath;
+    }
+    if (options.compileOnly) {
+        return replaceExtension(options.inputPath, objectExtension(options.target));
+    }
+    const size_t slash = options.inputPath.find_last_of("/\\");
+    const size_t name = slash == std::string::npos ? 0 : slash + 1;
+    return options.inputPath.substr(0, name) + staticLibraryName(options.target, replaceExtension(options.inputPath.substr(name), ""));
+}
+
+std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module)
+{
+    const std::string library = staticLibraryName(options.target, module);
+    const size_t slash = outputPath.find_last_of("/\\");
+    const size_t name = slash == std::string::npos ? 0 : slash + 1;
+    if (outputPath.substr(name) == library) {
+        return outputPath.substr(0, name) + module + ".bobi";
+    }
+    return replaceExtension(outputPath, ".bobi");
 }
 
 const char* driverUsage()
@@ -243,19 +422,36 @@ const char* driverUsage()
            "                          output, and links it into a program or records it in a module's interface\n"
            "\n"
            "options:\n"
-           "  -o <path>               output file (default: input name with .exe/.efi/.obj)\n"
+           "  -o <path>               output file (default: input name with .exe/.efi/.obj;\n"
+           "                          for Linux without an extension, or .o)\n"
            "  -c                      compile to an object file only, do not link\n"
            "  --dll                   build a 'lib' or 'module' as a DLL: <name>.dll exporting its @[extern: \"C\"]\n"
            "                          messages, <name>.lib to link against it, and <name>.h declaring them for C\n"
            "  --dll=bob               the same, for bob code to import or load (Library load:): it shares bobrt.dll\n"
            "                          with them and also writes <name>.bobi\n"
-           "  --profile=<profile>     hosted (default): a Windows console program;\n"
+           "  --profile=<profile>     hosted (default): a program for --target's system;\n"
            "                          freestanding: no OS, the program supplies 'extends Platform' hooks;\n"
            "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"
+           "  --target=<system>       windows or linux (x86-64, glibc 2.34 or later): where a hosted program runs\n"
+           "                          (default: the system bobc runs on). Linux takes .o and .a inputs, and writes a module\n"
+           "                          as lib<name>.a; --dll, -g and C libraries aren't supported there yet\n"
            "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
            "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
-           "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
+           "  --module-path=<dir>     also look for imported modules here (repeatable): their interfaces (.bobi),\n"
+           "                          and with --make their source (.bob)\n"
+           "  --make                  first build the imported modules whose source is found and that are out of date\n"
+           "                          (source, interface they import, or build options changed), then the input\n"
+           "  --build-all             like --make, but rebuild every imported module that has source\n"
+           "  -j <n>, --jobs=<n>      compile up to n modules at once with --make (default: one per processor)\n"
+           "  --unit-output-dir=<dir> where --make writes modules' .lib and .bobi (default: beside their source)\n"
+           "  --depfile=<file>        write a Makefile rule naming every file the build read (for Ninja/CMake)\n"
+           "  --module-interface=<module>=<file>\n"
+           "                          the interface 'import <module>' reads, ahead of any search (--make passes these)\n"
+           "  --compare-interface=<file>\n"
+           "                          with --dll=bob: the .bobi of a released version; a change that breaks programs built\n"
+           "                          with it is an error, unless the major version is new\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
+           "  -g                      debug info: a .pdb beside the image, for debuggers\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
            "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"
@@ -266,16 +462,25 @@ const char* driverUsage()
            "  --lint                  also warn about style: attribute groups and order, parentheses around conditions\n"
            "  --lint=fix              rewrite the .bob file with those fixes, then stop\n"
            "  --fix                   rewrite the .bob file with the fixes errors suggest (such as 'p count := v'), then stop\n"
+           "  --diagnostics=json      write errors and warnings as JSON lines (path, range, code, message, fixes;\n"
+           "                          docs/serve.md) instead of text; the error count line stays\n"
+           "  --serve                 answer an editor's requests on stdin, JSON lines (docs/serve.md); takes\n"
+           "                          --module-path, --profile, --entry, --reflect-max and --contracts as defaults\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"
            "  --dump-llvm             print the generated LLVM IR of a .bob file instead of compiling it\n"
            "  --explain-dispatch      report how each message send is compiled (intrinsic, inlined, direct, block call)\n"
            "  --explain-effects       report whether each message may allocate, and why (@[noalloc])\n"
+           "  --explain-generics      report how much code each filled-in generic class adds to this unit\n"
+           "  --time-phases           report how long parsing, the core, analysis, LLVM and the link took\n"
+           "  --verify-ir             check the generated LLVM IR, for work on bobc itself; a debug build of bobc always does\n"
+           "  --warnings-as-errors    report warnings as errors, and build nothing if there are any\n"
            "  -v, --verbose           print the link command\n"
-           "  --linker=<path>         lld-link to use (default: found at build time, then PATH)\n"
-           "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib (default: bobc's directory)\n"
+           "  --linker=<path>         lld-link to use, or ld.lld for Linux (default: found at build time, then PATH)\n"
+           "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib, or libbobrt.a and libc.so.6 for\n"
+           "                          Linux (default: bobc's directory)\n"
            "  --sdk-lib-path=<dir>    fallback directory holding the Windows SDK kernel32.lib\n"
-           "  --version               print version\n"
+           "  --version               print version and front end id\n"
            "  -h, --help              print this help\n";
 }
 

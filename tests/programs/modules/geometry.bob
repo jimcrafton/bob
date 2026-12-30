@@ -6,7 +6,7 @@ module geometry, 1.4.11
         enum Quadrant { first; second; third; fourth; }
 
         type Percent := 0 to: 100;
-        type Scale := { int32 -> int32 };
+        type Scale := block { int32 -> int32 };
 
         @[protocol] class Shape {
             msg area -> int32;
@@ -25,9 +25,9 @@ module geometry, 1.4.11
         class Watcher {
             public {
                 @[weak] target: Square?;
-                onChange: { int32 -> int32 };
+                onChange: block { int32 -> int32 };
             }
-            msg fire: (n: int32) -> int32 { return onChange value: n; }
+            msg fire: (n: int32) -> int32 { return onChange run: n; }
         }
 
         @[constant] ORIGIN := Point x: 0 y: 0;
@@ -53,11 +53,11 @@ module geometry, 1.4.11
 
         # A closure made in the module and called by the importer.
         msg scaler: (k: int32) -> Scale {
-            return { [x: int32] x * k };
+            return { [x: int32] return x * k; };
         }
 
         # Keeps the block: the importer's literal must become a heap closure.
-        msg watch: (s: Square) with: (f: { int32 -> int32 }) -> Watcher {
+        msg watch: (s: Square) with: (f: block { int32 -> int32 }) -> Watcher {
             return Watcher target: s onChange: f;
         }
 

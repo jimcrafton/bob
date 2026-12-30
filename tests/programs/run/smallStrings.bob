@@ -39,8 +39,8 @@ program smallStrings, 0.1.0
         table: dictionary of: int32;
         table at: "key-short" put: 1;
         table at: "a-key-much-longer-than-fifteen" put: 2;
-        check that: (table at: "key-" + "short" ifAbsent: { 0 }) = 1;
-        check that: (table at: "a-key-much-longer-" + "than-fifteen" ifAbsent: { 0 }) = 2;
+        check that: (table at: "key-" + "short" ifAbsent: { return 0; }) = 1;
+        check that: (table at: "a-key-much-longer-" + "than-fifteen" ifAbsent: { return 0; }) = 2;
 
         # Inside containers, records, optionals and reflection.
         words := "one two three four-and-a-long-word" split: " ";
@@ -53,7 +53,7 @@ program smallStrings, 0.1.0
         labels at: 1 put: other label;
         check that: item label = "tiny" and other label bytes count = 27 and (labels at: 1) = other label;
         maybe: string? := "optional";
-        text := maybe ifNil: { "" } ifNotNil: { [s] s + "!" };
+        text := maybe ifNil: { return ""; } ifNotNil: { [s] return s + "!"; };
         check that: text = "optional!";
         tag := Tag name: "x";
         check that: tag class name = "Tag" and tag name = "x";

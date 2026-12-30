@@ -27,8 +27,7 @@ bool Generator::isHeapBlock(const sema::BlockInfo* info) const
 
 bool Generator::capturedByValue(const sema::BlockInfo* info, const sema::LocalInfo* local) const
 {
-    // A started block (design §10.4) gets copies: its task never shares a variable.
-    return isHeapBlock(info) && (local->readOnly || model_.startedBlocks.count(info) != 0);
+    return isHeapBlock(info) && sema::captureHolding(model_, info, local) == sema::CaptureHolding::copy;
 }
 
 bool Generator::isBoxed(const sema::LocalInfo* local) const
@@ -61,7 +60,7 @@ llvm::GlobalVariable* Generator::plainClass(const std::string& name, llvm::Struc
     uint64_t size = module_->getDataLayout().getTypeAllocSize(layout);
     llvm::Constant* initializer = llvm::ConstantStruct::get(
         type, {null, text, builder_.getInt64(size), destroy != nullptr ? static_cast<llvm::Constant*>(destroy) : null, null, builder_.getInt32(0),
-               builder_.getInt32(0), null, null, null, null, llvm::ConstantArray::get(llvm::ArrayType::get(ptr, 0), {})});
+               builder_.getInt32(0), null, null, null, null, null, llvm::ConstantArray::get(llvm::ArrayType::get(ptr, 0), {})});
     return new llvm::GlobalVariable(*module_, type, false, llvm::GlobalValue::InternalLinkage, initializer, "class." + name);
 }
 
@@ -135,16 +134,23 @@ llvm::GlobalVariable* Generator::boxClass(const sema::LocalInfo* local)
 
 void Generator::allocateBox(const sema::LocalInfo* local)
 {
-    llvm::Value* slot = slots_.at(local);
+    llvm::Value* slot = slots_.lookup(local);
     llvm::Value* old = builder_.CreateLoad(builder_.getPtrTy(), slot, local->name + ".oldbox");
     builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), slot);
     builder_.CreateCall(releaseFunction_, {old});
+    if (debugSlots_.count({function_, local}) != 0) {
+        pointDebugSlot(local);
+    }
 }
 
 void Generator::createSlots(const std::vector<sema::LocalInfo*>& locals)
 {
     for (const sema::LocalInfo* local : locals) {
         if (!sema::isValueType(local->type)) {
+            continue;
+        }
+        if (local->byAddress) {
+            slots_[local] = function_->getArg(0);
             continue;
         }
         if (isBoxed(local)) {
@@ -160,6 +166,11 @@ void Generator::createSlots(const std::vector<sema::LocalInfo*>& locals)
         slots_[local] = slot;
         if (sema::needsCleanup(local->type) && !local->isParameter) {
             builder_.CreateStore(llvm::Constant::getNullValue(llvmType(local->type)), slot);
+        }
+    }
+    for (const sema::LocalInfo* local : locals) {
+        if (local->scope == nullptr) {
+            describeLocal(local);
         }
     }
 }

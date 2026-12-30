@@ -1,0 +1,23 @@
+# Extends the generic classes of another module, and types with blanks deeper inside (EndToEnd Modules.GenericExtensionsAcrossModules).
+program extendsApp, 1.0.0
+import containers;
+{
+    record Job { cost: int32; }
+    generic [T: type] {
+        extends containers.Vector of: T { msg twice -> int64 { return self count * 2; } }
+        extends array of: T? { msg gaps -> int64 { n := 0 asInt64; for e in self { if e = nil { n := n + 1; } } return n; } }
+        extends array of: tuple [name: string, value: T] { msg firstValue -> T? { for e in self { return e.value; } return nil; } }
+    }
+    generic [T: type, n: int32] { requires T { msg < (other: T) -> bool; } extends Smallest of: [T, n] { msg limit -> int32 { return n; } } }
+    msg main: (args: array) -> int32 {
+        v: Vector of: Job;
+        v push: (Job cost: 1);
+        if v twice <> 2 { return 1; }
+        g: array of: int32?;
+        g add: nil; g add: 3;
+        if g gaps <> 1 { return 2; }
+        s: Smallest of: [int32, 4];
+        if s limit <> 4 { return 3; }
+        return 0;
+    }
+}

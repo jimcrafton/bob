@@ -1,0 +1,24 @@
+# expect-exit: 101
+# expect-stderr: 'Label name' needs the executor 'ui', whose 'run:' has ended
+# Seen as a protocol, an object no longer says where it runs, so the message checks.
+program trapExecutorProtocol
+{
+    @[executor] ui;
+    @[protocol] class Named { msg name -> string; }
+    @[runsOn: ui] class Label implements Named { public { title: string; } msg name -> string { return title; } }
+
+    msg main -> int32
+    {
+        seen: Named?;
+        ui run: {
+            seen := Label title: "a";
+            if seen <> nil {
+                check that: seen name = "a";
+            }
+        };
+        if seen <> nil {
+            check that: seen name = "a";
+        }
+        return 0;
+    }
+}

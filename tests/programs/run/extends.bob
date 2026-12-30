@@ -57,7 +57,7 @@ program extends, 0.1.0
     }
 
     extends bool {
-        msg asBit -> int32 { return self ifTrue: { 1 } ifFalse: { 0 }; }
+        msg asBit -> int32 { return if self { 1 } else { 0 }; }
     }
 
     extends char {
@@ -95,7 +95,7 @@ program extends, 0.1.0
         check that: s area = 12;
         check that: (s scaledBy: 2) area = 48;
         check that: (Size square: 5) isSquare;
-        check that: s isSquare not;
+        check that: s isSquare isFalse;
 
         check that: "hi" shout = "hi!";
         check that: ("ab" repeated: 3) = "ababab";
@@ -107,10 +107,10 @@ program extends, 0.1.0
         check that: (n clampLow: 0 high: 5) = 5;
         check that: 3.0 half = 1.5;
         check that: (true asBit + false asBit) = 1;
-        check that: '7' isDigit and 'x' isDigit not;
+        check that: '7' isDigit and 'x' isDigit isFalse;
 
         check that: Suit hearts isRed;
-        check that: Suit spades isRed not;
+        check that: Suit spades isRed isFalse;
         check that: Suit diamonds symbol = "D";
 
         run := Meters fromValue: 4200;

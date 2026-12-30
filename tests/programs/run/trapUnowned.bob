@@ -16,8 +16,8 @@ program trapUnowned, 0.1.0
         owner ifNotNil: { [o] ticket := Ticket owner: o; };
         owner := nil;
         # the owner is destroyed; reading the unowned reference traps
-        ticket ifNotNil: { [t]
-            name := t owner name;
+        if ticket <> nil {
+            name := ticket owner name;
             return 1;
         };
         return 0;

@@ -19,6 +19,10 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (!triple_.empty()) {
         module_->setTargetTriple(llvm::Triple(triple_));
     }
+    if (shared_.debugSource != nullptr) {
+        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized);
+        debugsModule_ = unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library;
+    }
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* voidType = builder_.getVoidTy();
     auto runtime = [&](const char* name, llvm::Type* result, std::vector<llvm::Type*> params) {
@@ -38,6 +42,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         identitySuffix_ = "#" + fingerprint;
     }
 
+    for (const auto& [id, object] : model_.stackObjects) {
+        stackObjectsOf_[object.block != nullptr ? static_cast<const void*>(object.block) : object.message].push_back({id, &object});
+    }
     for (const auto& info : model_.classes) {
         declareClass(info.get());
     }
@@ -58,8 +65,18 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         }
     }
     emitExportedContracts();
+    if (evaluating_ == nullptr) {
+        for (const auto& executor : model_.executors) {
+            if (executor->origin.module == nullptr) {
+                executorAddress(executor.get());   // importers may use it when this unit doesn't
+            }
+        }
+    }
     for (const auto& info : model_.classes) {
         emitClass(info.get());
+    }
+    if (evaluating_ == nullptr && shared_.exportUnit) {
+        emitDllDispatch();
     }
     if (evaluating_ != nullptr) {
         emitThunk();
@@ -73,9 +90,21 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (evaluating_ == nullptr && shared_.sharedEntry != GenerateOptions::SharedEntry::none) {
         emitSharedEntry();
     }
+    emitCoreMessages();
+    for (llvm::BasicBlock* trap : trapBlocks_) {
+        trap->moveAfter(&trap->getParent()->back());
+    }
+    if (shared_.optimized) {
+        checkArraysOnce(*module_);
+    }
     lowerLargeAggregates(*module_);
     capMemoryAlignment(*module_);
     applyDllStorage(unit);
+    if (debug_ != nullptr) {
+        describeClasses();
+        debug_->finish();
+        natvis_.emit(*module_);
+    }
     return std::move(module_);
 }
 
@@ -87,16 +116,21 @@ void Generator::emitSharedEntry()
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* i32 = builder_.getInt32Ty();
     llvm::ArrayType* slot = llvm::ArrayType::get(ptr, 1);
-    auto bracket = [&](const char* name, const char* section) {
-        auto global = new llvm::GlobalVariable(*module_, slot, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(slot), name);
+    llvm::ArrayType* linkSlot = llvm::ArrayType::get(ptr, sizeof(BobClassLink) / 8);
+    auto bracket = [&](const char* name, const char* section, llvm::ArrayType* type) {
+        auto global = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(type), name);
         global->setSection(section);
         global->setAlignment(llvm::Align(8));
         llvm::appendToUsed(*module_, {global});
         return global;
     };
-    llvm::GlobalVariable* start = bracket("bob.registry.start", ".bobcls$a");
-    llvm::GlobalVariable* end = bracket("bob.registry.end", ".bobcls$z");
+    llvm::GlobalVariable* start = bracket("bob.registry.start", ".bobcls$a", slot);
+    llvm::GlobalVariable* end = bracket("bob.registry.end", ".bobcls$z", slot);
+    llvm::GlobalVariable* linkStart = bracket("bob.links.start", ".bobsup$a", linkSlot);
+    llvm::GlobalVariable* linkEnd = bracket("bob.links.end", ".bobsup$z", linkSlot);
     llvm::Constant* first = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, start, builder_.getInt64(1));
+    llvm::Constant* firstLink = llvm::ConstantExpr::getInBoundsGetElementPtr(linkSlot, linkStart, builder_.getInt64(1));
+    llvm::FunctionCallee linkClasses = module_->getOrInsertFunction("bobLinkClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr}, false));
     llvm::FunctionCallee registerClasses =
         module_->getOrInsertFunction("bobRegisterClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr, ptr}, false));
     llvm::IRBuilderBase::InsertPoint saved = builder_.saveIP();
@@ -105,6 +139,7 @@ void Generator::emitSharedEntry()
                                                        abi::entrySymbol, module_.get());
         builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
         llvm::Constant* imageBase = module_->getOrInsertGlobal("__ImageBase", builder_.getInt8Ty());
+        builder_.CreateCall(linkClasses, {firstLink, linkEnd});
         builder_.CreateCall(registerClasses, {first, end, imageBase});
         llvm::FunctionCallee runProgram =
             module_->getOrInsertFunction("bobRunProgram", llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false));
@@ -121,6 +156,7 @@ void Generator::emitSharedEntry()
         // DLL_PROCESS_ATTACH
         builder_.CreateCondBr(builder_.CreateICmpEQ(entry->getArg(1), builder_.getInt32(1)), attach, done);
         builder_.SetInsertPoint(attach);
+        builder_.CreateCall(linkClasses, {firstLink, linkEnd});
         builder_.CreateCall(registerClasses, {first, end, entry->getArg(0)});
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
@@ -183,15 +219,24 @@ llvm::StructType* Generator::classInfoType(size_t vtableSize)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     return llvm::StructType::get(context_, {ptr, ptr, builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty(), ptr, ptr, ptr,
-                                            ptr, llvm::ArrayType::get(ptr, vtableSize)});
+                                            ptr, ptr, llvm::ArrayType::get(ptr, vtableSize)});
 }
 
 llvm::Constant* Generator::classIdentity(const sema::ClassInfo* info)
 {
-    if (identitySuffix_.empty()) {
+    std::string suffix = identitySuffix_;
+    if (info->isShared) {
+        // The same whichever unit compiled it: the interfaces its code and what fills it in come from.
+        suffix = info->origin.copy->home != nullptr ? "#" + info->origin.copy->home->fingerprint : identitySuffix_;
+        for (const std::string& module : sema::modulesIn(info->type, model_)) {
+            const sema::ModuleInfo* imported = model_.moduleNamed(module);
+            suffix += imported != nullptr ? "#" + imported->fingerprint : identitySuffix_;
+        }
+    }
+    if (suffix.empty()) {
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     }
-    llvm::Constant* text = llvm::ConstantDataArray::getString(context_, info->unitName + "." + info->name + identitySuffix_);
+    llvm::Constant* text = llvm::ConstantDataArray::getString(context_, info->unitName + "." + info->name + suffix);
     return new llvm::GlobalVariable(*module_, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text,
                                     "identity." + info->unitName + "." + info->name);
 }
@@ -279,6 +324,7 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
     llvm::StructType* entryType = llvm::StructType::get(context_, {ptr, ptr});
     std::vector<llvm::Constant*> entries;
     for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
+        dependOnLayout(protocol, true);
         std::vector<llvm::Constant*> slots;
         for (const std::string& selector : protocol->witnessSelectors()) {
             const sema::MessageInfo* implementation = info->lookup(selector);
@@ -286,11 +332,11 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
             if (function == functions_.end()) {
                 slots.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
             }
-            else if (info->isShareable) {
+            else if (info->isShareable || info->executor != nullptr) {
                 slots.push_back(turnTakingThunk(implementation, info));
             }
             else {
-                slots.push_back(function->second);
+                slots.push_back(changesInDll(info, implementation) ? inheritedThunk(implementation, info) : function->second);
             }
         }
         llvm::ArrayType* tableType = llvm::ArrayType::get(ptr, slots.size());
@@ -334,7 +380,7 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
         return it->second;
     }
     llvm::Function* target = functions_.at(message);
-    if (message->owner != nullptr && message->owner->isShareable) {
+    if (message->owner != nullptr && (message->owner->isShareable || message->owner->executor != nullptr)) {
         target = turnTakingThunk(message, message->owner);
     }
     llvm::FunctionType* targetType = target->getFunctionType();
@@ -378,13 +424,14 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
     return thunk;
 }
 
-// Instance messages take (self, params...); class-side messages only their params.
+// Messages take (self, params...); a class-side one's self is the class it's sent to. C functions,
+// interrupt handlers and a unit's own messages have none.
 llvm::FunctionType* Generator::methodType(const sema::MessageInfo* message)
 {
     std::vector<llvm::Type*> params;
-    if (message->isInstance) {
-        // An extension message on a value type takes self by value.
-        params.push_back(message->extension != nullptr ? llvmType(message->self->type) : builder_.getPtrTy());
+    if (message->self != nullptr) {
+        // An extension message on a value type takes self by value, unless it changes it.
+        params.push_back(message->extension != nullptr && !message->isMutating ? llvmType(message->self->type) : builder_.getPtrTy());
     }
     for (const sema::LocalInfo* param : message->params) {
         params.push_back(llvmType(param->type));
@@ -405,7 +452,9 @@ void Generator::declareClass(const sema::ClassInfo* info)
     // An exported class is defined here for importers; an imported one is defined
     // by its module (design §11.5). Symbols carry the declaring unit's name.
     bool imported = info->origin.module != nullptr;
-    auto linkage = imported || info->origin.exported ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    auto linkage = info->isShared                          ? llvm::GlobalValue::LinkOnceODRLinkage
+                   : imported || info->origin.exported ? llvm::GlobalValue::ExternalLinkage
+                                                       : llvm::GlobalValue::InternalLinkage;
     std::string prefix = info->unitName + "." + info->name;
     classGlobals_[info] = new llvm::GlobalVariable(*module_, classInfoType(info->vtable.size()), false, linkage, nullptr, "class." + prefix);
     destroyFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), linkage,
@@ -415,10 +464,23 @@ void Generator::declareClass(const sema::ClassInfo* info)
     initsFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), linkage,
                                                    "bob." + prefix + ".inits", module_.get());
     newFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(ptr, {}, false), linkage, "bob." + prefix + ".new", module_.get());
+    for (llvm::GlobalObject* each : std::initializer_list<llvm::GlobalObject*>{classGlobals_[info], destroyFunctions_[info], initFunctions_[info], initsFunctions_[info],
+                                                                              newFunctions_[info]}) {
+        mergeCopies(each);
+    }
+}
+
+// Every unit that uses a shared generic class compiles it; the linker keeps one of each symbol (COFF needs a COMDAT for that).
+void Generator::mergeCopies(llvm::GlobalObject* global)
+{
+    if (global->hasLinkOnceODRLinkage()) {
+        global->setComdat(module_->getOrInsertComdat(global->getName()));
+    }
 }
 
 llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
+    dependOnLayout(field->owner, false);
     unsigned first = field->owner->isShareable ? 4 : 3;
     llvm::Value* address = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
     // A @[mutex] field's value follows its lock.
@@ -454,6 +516,10 @@ void Generator::emitClass(const sema::ClassInfo* info)
         llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
         builder_.CreateCall(runtimeFunction("bobFileClose", builder_.getVoidTy(), {builder_.getInt64Ty()}), {handle});
     }
+    if (info == model_.nativeThreadClass) {
+        llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
+        builder_.CreateCall(runtimeFunction("bobNativeHandleClose", builder_.getVoidTy(), {builder_.getInt64Ty()}), {handle});
+    }
     for (const sema::FieldInfo& field : info->fields) {
         if (sema::needsCleanup(field.type)) {
             dropHeld(builder_.CreateLoad(llvmType(field.type), fieldAddress(function_->getArg(0), &field)), field.type, field.ownership);
@@ -463,7 +529,15 @@ void Generator::emitClass(const sema::ClassInfo* info)
 
     // fields(object, passed): the field initializers, superclass first, skipping
     // the fields a constructor message passed (bit n of `passed` = field n).
+    bool hasInitializers = std::any_of(info->fields.begin(), info->fields.end(),
+                                       [&](const sema::FieldInfo& field) { return field.owner == info && field.initializer != nullptr; });
+    if (hasInitializers && info->decl != nullptr) {
+        describeFunction(initFunctions_.at(info), debugName(info->initializer), info->decl->nameRange);
+    }
     beginFunction(initFunctions_.at(info), info->initializer, info->initializer->locals);
+    if (info->decl != nullptr) {
+        locateAt(info->decl->nameRange);
+    }
     llvm::Value* object = function_->getArg(0);
     llvm::Value* passed = function_->getArg(1);
     if (info->superclass != nullptr) {
@@ -485,11 +559,19 @@ void Generator::emitClass(const sema::ClassInfo* info)
         builder_.SetInsertPoint(set);
         size_t mark = temporaries_.size();
         llvm::Value* value = initial;
+        KeepLocation keep(builder_);
+        locate(field.initializer);
         if (field.initializer != nullptr) {
             value = emitOwnedAs(field.initializer, field.type);
         }
         else if (field.constructsDefault) {
-            value = builder_.CreateCall(newFunctions_.at(field.type->classInfo), {}, field.name);
+            const sema::ClassInfo* held = field.type->classInfo;
+            llvm::Function* create = newFunctions_.at(held);
+            // Reflection, or a class value, may be making `info` anywhere.
+            if (held->executor != nullptr && held->executor != info->executor) {
+                create = executorThunk(create, held->executor, held->name);
+            }
+            value = builder_.CreateCall(create, {}, field.name);
         }
         initializeHeld(fieldAddress(object, &field), value, field.type, field.ownership);
         flushTemporaries(mark);
@@ -535,28 +617,295 @@ void Generator::emitClass(const sema::ClassInfo* info)
     auto table = new llvm::GlobalVariable(*module_, tableType, true, llvm::GlobalValue::PrivateLinkage,
                                           llvm::ConstantArray::get(tableType, entries), "methods." + info->unitName + "." + info->name);
     std::vector<llvm::Constant*> vtable;
+    const bool linksLater = inheritsFromDll(info);
     // An @[async] message's slot holds its `.start`: every send to it is queued.
+    // Sent to an object seen as a superclass that runs anywhere, a message checks where it is.
+    const sema::ClassInfo* anywhere = info->executor != nullptr ? info->superclass : nullptr;
+    while (anywhere != nullptr && anywhere->executor != nullptr) {
+        anywhere = anywhere->superclass;
+    }
     for (const sema::MessageInfo* method : info->vtable) {
-        auto function = method != nullptr ? functions_.find(method) : functions_.end();
-        vtable.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(callee(method))
-                                                      : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        auto function = method != nullptr && !changesInDll(info, method) ? functions_.find(method) : functions_.end();
+        if (function == functions_.end()) {
+            vtable.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        }
+        else if (anywhere != nullptr && method->executor != nullptr && !method->isAsync && anywhere->slotOf(method->selector) >= 0) {
+            vtable.push_back(executorThunk(function->second, info->executor, info->name + " " + method->selector));
+        }
+        else {
+            vtable.push_back(callee(method));
+        }
     }
     llvm::StructType* type = classInfoType(info->vtable.size());
     llvm::Constant* name = named ? heapStringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     uint64_t size = module_->getDataLayout().getTypeAllocSize(objectType(info));
-    llvm::Constant* superclass = info->superclass != nullptr ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
-                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    llvm::Constant* superclass = info->superclass != nullptr && !linksLater ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
+                                                                            : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    if (linksLater) {
+        linkSuperclass(info);
+    }
     auto [conformances, conformanceCount] = emitConformances(info);
     classGlobals_.at(info)->setInitializer(llvm::ConstantStruct::get(
-        type, {superclass, name, builder_.getInt64(size), destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
+        type, {superclass, name, builder_.getInt64(size), info->executor != nullptr ? destroyOnExecutor(info) : destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
                builder_.getInt32(conformanceCount), llvm::ConstantPointerNull::get(builder_.getPtrTy()), conformances, emitClassMeta(info),
-               classIdentity(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+               classIdentity(info), emitClassTable(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+}
+
+bool Generator::inOtherDll(const sema::ClassInfo* info) const
+{
+    return info != nullptr && info->origin.module != nullptr && shared_.dllUnits.count(info->origin.module->name) != 0;
+}
+
+bool Generator::inheritsFromDll(const sema::ClassInfo* info) const
+{
+    const sema::ClassInfo* above = info->superclass;
+    while (above != nullptr && !inOtherDll(above)) {
+        above = above->superclass;
+    }
+    return above != nullptr;
+}
+
+void Generator::linkSuperclass(const sema::ClassInfo* info)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    const std::string name = info->unitName + "." + info->name;
+    uint32_t depth = 0;
+    for (const sema::ClassInfo* above = info->superclass; above != nullptr; above = above->superclass) {
+        dependOnLayout(above, false);
+        dependOnLayout(above, true);
+        ++depth;
+    }
+    llvm::GlobalVariable* superclass = classGlobals_.at(info->superclass);
+    llvm::Constant* slot = inOtherDll(info->superclass)
+                               ? module_->getOrInsertGlobal(("__imp_" + superclass->getName()).str(), ptr)
+                               : new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, superclass, "superclass." + name);
+    llvm::GlobalVariable* cls = classGlobals_.at(info);
+    cls->setExternallyInitialized(true);
+    llvm::StructType* type = llvm::StructType::get(context_, {ptr, ptr, i32, i32, i32, i32});
+    llvm::Constant* value = llvm::ConstantStruct::get(
+        type, {cls, slot, builder_.getInt32(static_cast<uint32_t>(info->superclass->vtable.size())),
+               builder_.getInt32(static_cast<uint32_t>(info->superclass->classSlots.size())), builder_.getInt32(depth), builder_.getInt32(0)});
+    auto link = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, value, "link." + name);
+    link->setSection(abi::classLinkSection);
+    link->setAlignment(llvm::Align(8));
+    llvm::appendToUsed(*module_, {link});
+}
+
+namespace {
+
+std::string layoutSymbol(const sema::ClassInfo* info, bool ofMessages)
+{
+    return "bob." + info->unitName + "." + info->name + (ofMessages ? ".layout.messages." + sema::messageLayout(info) : ".layout.fields." + sema::fieldLayout(info));
+}
+
+std::string dispatchSymbol(const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    return "bob." + info->unitName + "." + info->name + (message->isInstance ? ".send." : ".class.send.") + sema::selectorSymbol(message->selector);
+}
+
+bool isDispatched(const sema::MessageInfo* message)
+{
+    return message->self != nullptr && message->owner != nullptr && !message->externC && !message->isInterrupt && !message->isDeferred && !message->compileTimeOnly &&
+           !message->isInit && !message->isDestroy;
+}
+
+}
+
+// The image imports the symbol the class's DLL names after the layout, so with a DLL whose
+// class is laid out otherwise it doesn't load.
+void Generator::dependOnLayout(const sema::ClassInfo* info, bool ofMessages)
+{
+    if (!inOtherDll(info) || !layoutsUsed_.insert({info, ofMessages}).second) {
+        return;
+    }
+    const std::string symbol = layoutSymbol(info, ofMessages);
+    llvm::Constant* slot = module_->getOrInsertGlobal("__imp_" + symbol, builder_.getPtrTy());
+    auto use = new llvm::GlobalVariable(*module_, builder_.getPtrTy(), true, llvm::GlobalValue::PrivateLinkage, slot, "uses." + symbol);
+    llvm::appendToUsed(*module_, {use});
+}
+
+// What a bob DLL exports so that a later version can change what a send runs: a function for
+// each message of each exported class, which looks the implementation up in the receiver's
+// class. Importers send through these. And the symbols dependOnLayout uses.
+void Generator::emitDllDispatch()
+{
+    for (const auto& info : model_.classes) {
+        if (info->origin.module != nullptr || !info->origin.exported) {
+            continue;
+        }
+        for (bool ofMessages : {false, true}) {
+            if (!info->isProtocol || ofMessages) {
+                new llvm::GlobalVariable(*module_, builder_.getInt8Ty(), true, llvm::GlobalValue::ExternalLinkage, builder_.getInt8(0), layoutSymbol(info.get(), ofMessages));
+            }
+        }
+        if (info->isProtocol) {
+            continue;
+        }
+        for (const std::vector<sema::MessageInfo*>* messages : {&info->methodList, &info->classMethodList}) {
+            for (const sema::MessageInfo* message : *messages) {
+                if (!isDispatched(message)) {
+                    continue;
+                }
+                llvm::Function* function = dispatchFunction(info.get(), message);
+                builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+                llvm::Value* cls = function->getArg(0);
+                if (message->isInstance) {
+                    cls = builder_.CreateLoad(builder_.getPtrTy(), cls, "isa");
+                }
+                forwardTo(slotOf(cls, info.get(), message), function);
+            }
+        }
+    }
+}
+
+llvm::Function* Generator::dispatchFunction(const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    const std::string name = dispatchSymbol(info, message);
+    llvm::Function* existing = module_->getFunction(name);
+    return existing != nullptr ? existing : llvm::Function::Create(calledType(message), llvm::GlobalValue::ExternalLinkage, name, module_.get());
+}
+
+// An @[async] message is entered at its `.start`, which answers the task.
+llvm::FunctionType* Generator::calledType(const sema::MessageInfo* message)
+{
+    llvm::FunctionType* type = methodType(message);
+    return message->isAsync ? llvm::FunctionType::get(builder_.getPtrTy(), type->params(), false) : type;
+}
+
+// The implementation of `message`, one of `info`'s, that the class object `cls` has.
+llvm::Value* Generator::slotOf(llvm::Value* cls, const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    if (!message->isInstance) {
+        return classTableEntry(cls, abi::classTableFirstMessage + static_cast<uint32_t>(info->classSlotOf(message->selector)), "imp");
+    }
+    uint64_t offset = abi::classVtableOffset + static_cast<uint64_t>(info->slotOf(message->selector)) * 8;
+    return builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), cls, offset), "imp");
+}
+
+// Ends `function` by calling `target` with its own arguments.
+void Generator::forwardTo(llvm::Value* target, llvm::Function* function)
+{
+    std::vector<llvm::Value*> args;
+    for (llvm::Argument& argument : function->args()) {
+        args.push_back(&argument);
+    }
+    llvm::CallInst* call = builder_.CreateCall(function->getFunctionType(), target, args);
+    call->setTailCall();
+    if (function->getReturnType()->isVoidTy()) {
+        builder_.CreateRetVoid();
+    }
+    else {
+        builder_.CreateRet(call);
+    }
+}
+
+// For a witness table: what `info` inherits from another DLL, looked up in its vtable.
+llvm::Function* Generator::inheritedThunk(const sema::MessageInfo* message, const sema::ClassInfo* info)
+{
+    const std::string name = "bob." + info->unitName + "." + info->name + ".inherited." + sema::selectorSymbol(message->selector);
+    if (llvm::Function* existing = module_->getFunction(name)) {
+        return existing;
+    }
+    llvm::Function* thunk = llvm::Function::Create(calledType(message), llvm::GlobalValue::InternalLinkage, name, module_.get());
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
+    forwardTo(slotOf(classGlobals_.at(info), info, message), thunk);
+    builder_.restoreIP(savedPoint);
+    return thunk;
+}
+
+// The class of another DLL a send of `message` to an `info` finds it in, which then dispatches it (dispatchFunction).
+const sema::ClassInfo* Generator::dllClassWith(const sema::ClassInfo* info, const sema::MessageInfo* message) const
+{
+    const sema::ClassInfo* found = info != nullptr && isDispatched(message) ? info->classWith(message) : nullptr;
+    return inOtherDll(found) ? found : nullptr;
+}
+
+// A later version of a DLL may give `info` another implementation than the one seen here.
+bool Generator::changesInDll(const sema::ClassInfo* info, const sema::MessageInfo* message) const
+{
+    return !shared_.dllUnits.empty() && info != nullptr && message != nullptr && isDispatched(message) && info->mayChangeInDll(message);
+}
+
+// BobClass::classTable (objectModel.h).
+llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    // A bob DLL looks every class-side message up here for its importers, private subclasses' too.
+    const bool isShared = shared_.exportUnit;
+    if (info->superclass == nullptr && info->subclasses.empty() && info->openBelow == nullptr && !isShared) {
+        return none;
+    }
+    const bool linksLater = inheritsFromDll(info);
+    // Reached through a class value of a superclass that runs anywhere, which says nothing of this class's executor.
+    const auto isGuarded = [&](const sema::ClassInfo* above) { return info->executor != nullptr && above != nullptr && above->executor == nullptr; };
+    llvm::Function* fields = initFunctions_.at(info);
+    std::vector<llvm::Constant*> slots{isGuarded(info->superclass) ? executorThunk(fields, info->executor, info->name) : fields, initsFunctions_.at(info)};
+    for (const std::string& selector : info->classSlots) {
+        const sema::ClassInfo* first = info;
+        while (first->superclass != nullptr && first->superclass->classSlotOf(selector) >= 0) {
+            first = first->superclass;
+        }
+        const std::vector<const sema::ClassInfo*> family = first->withSubclasses();
+        const auto implementations = std::count_if(family.begin(), family.end(), [&](const sema::ClassInfo* each) { return each->classMethods.count(selector) != 0; });
+        const sema::MessageInfo* message = info->lookupClassSide(selector);
+        // Another module may send any message it declares through the table.
+        const bool isElsewhere = first->origin.module != nullptr;
+        const bool isOpen = isElsewhere || std::any_of(family.begin(), family.end(), [&](const sema::ClassInfo* each) {
+            const sema::MessageInfo* answer = each->lookupClassSide(selector);
+            return answer != nullptr && answer->isOpen;
+        });
+        const bool isLinked = changesInDll(info, message);
+        if ((implementations == 1 && !isOpen && !isShared) || isLinked || functions_.count(message) == 0) {
+            slots.push_back(none);
+        }
+        else if (isGuarded(first) && message->executor != nullptr) {
+            slots.push_back(executorThunk(functions_.at(message), info->executor, info->name + " " + selector));
+        }
+        else {
+            slots.push_back(callee(message));
+        }
+    }
+    llvm::ArrayType* type = llvm::ArrayType::get(ptr, slots.size());
+    auto table = new llvm::GlobalVariable(*module_, type, !linksLater, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),
+                                          "classTable." + info->unitName + "." + info->name);
+    table->setExternallyInitialized(linksLater);
+    return table;
+}
+
+llvm::Value* Generator::classTableEntry(llvm::Value* cls, uint32_t slot, const char* name)
+{
+    // Constant data, in a class that never changes.
+    llvm::MDNode* invariant = llvm::MDNode::get(context_, {});
+    llvm::LoadInst* table = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), cls, abi::classTableOffset), "classTable");
+    table->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+    llvm::LoadInst* entry = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getPtrTy(), table, slot), name);
+    entry->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+    return entry;
+}
+
+// The class a class-side send is sent to: `self` and `super` may be a subclass of the one they're written in.
+llvm::Value* Generator::receivingClass(const Node* receiver, const sema::SendInfo& send)
+{
+    if (sema::isClassValue(model_.typeOf(receiver))) {
+        return emitAs(receiver, nullptr);
+    }
+    if (const sema::LocalInfo* self = model_.localOf(receiver)) {
+        return builder_.CreateLoad(builder_.getPtrTy(), addressOf(self), "self");
+    }
+    return classGlobals_.at(send.classInfo != nullptr ? send.classInfo : sema::canonical(model_.typeOf(receiver)->instance)->classInfo);
 }
 
 // `Point x: 4 y: 7`: evaluate the arguments, allocate, store the passed fields,
 // then run the other fields' initializers and each class's `init`.
 llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place)
 {
+    llvm::Value* cls = info.ofReceivingClass || sema::isClassValue(model_.typeOf(send->receiver)) ? receivingClass(send->receiver, info) : nullptr;
+    if (!info.ofReceivingClass) {
+        cls = nullptr;
+    }
     std::vector<llvm::Value*> values;
     uint64_t passed = 0;
     for (size_t i = 0; i < send->arguments.size(); ++i) {
@@ -565,13 +914,20 @@ llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendI
     }
     llvm::Value* object = place;
     if (object == nullptr) {
-        object = builder_.CreateCall(allocFunction_, {classGlobals_.at(info.classInfo)}, "object");
+        object = builder_.CreateCall(allocFunction_, {cls != nullptr ? cls : classGlobals_.at(info.classInfo)}, "object");
     }
     else {
         initializeObjectHeader(object, info.classInfo);
     }
     for (size_t i = 0; i < values.size(); ++i) {
         initializeHeld(fieldAddress(object, info.fields[i]), values[i], info.fields[i]->type, info.fields[i]->ownership);
+    }
+    if (cls != nullptr) {
+        llvm::Value* fields = classTableEntry(cls, abi::classTableFields, "fields");
+        llvm::Value* inits = classTableEntry(cls, abi::classTableInits, "inits");
+        builder_.CreateCall(initFunctions_.at(info.classInfo)->getFunctionType(), fields, {object, builder_.getInt64(passed)});
+        builder_.CreateCall(initsFunctions_.at(info.classInfo)->getFunctionType(), inits, {object});
+        return object;
     }
     builder_.CreateCall(initFunctions_.at(info.classInfo), {object, builder_.getInt64(passed)});
     builder_.CreateCall(initsFunctions_.at(info.classInfo), {object});
@@ -580,11 +936,14 @@ llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendI
 
 void Generator::allocateStackObjects(const sema::MessageInfo* message, const sema::BlockInfo* block)
 {
-    for (const auto& [id, object] : model_.stackObjects) {
-        if (object.block != block || (block == nullptr && object.message != message)) {
-            continue;
-        }
+    const auto found = stackObjectsOf_.find(block != nullptr ? static_cast<const void*>(block) : message);
+    if (found == stackObjectsOf_.end()) {
+        return;
+    }
+    for (const auto& [id, stackObject] : found->second) {
+        const sema::StackObject& object = *stackObject;
         StackSlot slot;
+        dependOnLayout(object.classInfo, false);
         slot.object = entryAlloca(objectType(object.classInfo), object.local->name + ".stack");
         slot.object->setAlignment(llvm::Align(16));
         slot.built = entryAlloca(builder_.getInt1Ty(), object.local->name + ".built");
@@ -601,7 +960,7 @@ void Generator::allocateStackObjects(const sema::MessageInfo* message, const sem
 void Generator::initializeObjectHeader(llvm::Value* object, const sema::ClassInfo* info)
 {
     for (const auto& [id, slot] : stackSlots_) {
-        if (slot.object != object) {
+        if (slot.object != object || loops_.empty()) {
             continue;
         }
         llvm::BasicBlock* drop = llvm::BasicBlock::Create(context_, "stack.drop", function_);
@@ -657,6 +1016,13 @@ void Generator::emitFieldAccessor(const sema::MessageInfo* message)
 {
     const sema::FieldInfo* field = message->accessorField;
     function_ = functions_.at(message);
+    // An imported superclass's field is declared in another file.
+    bool ownField = field->decl != nullptr && field->owner != nullptr && field->owner->origin.module == nullptr;
+    if (ownField || message->owner->decl != nullptr) {
+        const SourceRange at = ownField ? field->decl->nameRange : message->owner->decl->nameRange;
+        describeFunction(function_, debugName(message), at, true);
+        locateAt(at);
+    }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* address = fieldAddress(function_->getArg(0), field);
     if (message->params.empty()) {
@@ -693,6 +1059,10 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 {
     const sema::ClassInfo* info = message->owner;
     function_ = functions_.at(message);
+    if (info->decl != nullptr) {
+        describeFunction(function_, debugName(message), info->decl->nameRange, true);
+        locateAt(info->decl->nameRange);
+    }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* self = function_->getArg(0);
     // Reached only through a base class whose own fields are all shareable (design §10.4 stage 5).
@@ -765,7 +1135,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 
 bool Generator::producesOwned(const Node* node) const
 {
-    if (!sema::needsCleanup(model_.typeOf(node))) {
+    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0 || borrowedReads_.count(node) != 0) {
         return false;
     }
     // Embedded compile-time values are immortal constants or built fresh (+1).
@@ -777,13 +1147,15 @@ bool Generator::producesOwned(const Node* node) const
             return true;
         }
         const sema::LocalInfo* local = model_.localOf(node);
-        return local != nullptr && ((local->captured && !isStackOnly(local)) || local->ownership != sema::Ownership::strong);
+        return local != nullptr && ((local->captured && !isStackOnly(local)) || local->ownership != sema::Ownership::strong ||
+                                    model_.heldReads.count(node->id) != 0);
     }
     if (node->kind == NodeKind::selfExpr) {
         const sema::LocalInfo* self = model_.localOf(node);
         return self != nullptr && self->captured;
     }
-    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString) {
+    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString ||
+        node->kind == NodeKind::ifExpr || node->kind == NodeKind::caseExpr) {
         return true;
     }
     if (node->kind == NodeKind::attributedExpr) {
@@ -854,7 +1226,7 @@ void Generator::releaseLocals()
     for (const auto& [contract, frame] : contractFrames_) {
         builder_.CreateCall(contractFunction(contract, 2), {frame});
     }
-    for (const auto& [local, slot] : slots_) {
+    for (const auto& [local, slot] : llvm::reverse(slots_)) {
         if (frameLocals_.count(local) != 0) {
             continue;
         }
@@ -863,7 +1235,7 @@ void Generator::releaseLocals()
             builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot)});
             continue;
         }
-        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local)) {
+        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local) && borrowedLocals_.count(local) == 0) {
             dropHeld(builder_.CreateLoad(llvmType(local->type), slot), local->type, local->ownership);
         }
     }
@@ -873,6 +1245,7 @@ void Generator::releaseLocals()
 void Generator::openScope(const void* key)
 {
     scopes_.push_back({key, {}});
+    openDebugScope();
 }
 
 void Generator::closeScope()
@@ -880,7 +1253,9 @@ void Generator::closeScope()
     if (!blockTerminated()) {
         cleanScope(scopes_.size() - 1, nullptr);
     }
+    llvm::DIScope* closed = scopes_.back().debug;
     scopes_.pop_back();
+    closeDebugScope(closed);
 }
 
 void Generator::pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget)
@@ -938,7 +1313,7 @@ void Generator::cleanScope(size_t index, const FailingExit* failing)
             continue;
         }
         // A block on the stack reads it in place, possibly later: it lives until the function returns.
-        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || !sema::needsCleanup(local->type)) {
+        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || borrowedLocals_.count(local) != 0 || !sema::needsCleanup(local->type)) {
             continue;
         }
         llvm::Type* type = llvmType(local->type);
@@ -1005,6 +1380,7 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     environment_ = nullptr;
     slots_.clear();
     loops_.clear();
+    inlinedExits_.clear();
     scopes_.clear();
     failingExit_ = nullptr;
     functionLocals_.assign(locals.begin(), locals.end());
@@ -1077,6 +1453,8 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::interrupts:
     case TypeKind::console:
     case TypeKind::clock:
+    case TypeKind::thread:
+    case TypeKind::executor:
     case TypeKind::task:
     case TypeKind::taskGroup:
     case TypeKind::taskPool:
@@ -1173,14 +1551,17 @@ void Generator::declareMessage(const sema::MessageInfo* message)
 {
     bool imported = message->imported || (message->owner != nullptr && message->owner->origin.module != nullptr);
     bool exported = message->origin.exported || (message->owner != nullptr && message->owner->origin.exported);
-    auto linkage = imported || exported ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    auto linkage = message->owner != nullptr && message->owner->isShared ? llvm::GlobalValue::LinkOnceODRLinkage
+                   : imported || exported                                ? llvm::GlobalValue::ExternalLinkage
+                                                                         : llvm::GlobalValue::InternalLinkage;
     if (message->externImport) {
         // Every unit that sees a C import makes its own wrapper (codegenExtern.cpp).
         linkage = llvm::GlobalValue::InternalLinkage;
     }
     llvm::Function* function = llvm::Function::Create(methodType(message), linkage, message->symbolName, module_.get());
-    unsigned offset = message->isInstance ? 1 : 0;
-    if (message->isInstance) {
+    mergeCopies(function);
+    unsigned offset = message->self != nullptr ? 1 : 0;
+    if (message->self != nullptr) {
         function->getArg(0)->setName("self");
     }
     for (size_t i = 0; i < message->params.size(); ++i) {
@@ -1193,7 +1574,39 @@ void Generator::declareMessage(const sema::MessageInfo* message)
     if (message->isAsync) {
         auto startType = llvm::FunctionType::get(builder_.getPtrTy(), function->getFunctionType()->params(), false);
         asyncStarts_[message] = llvm::Function::Create(startType, linkage, message->symbolName + ".start", module_.get());
+        mergeCopies(asyncStarts_[message]);
     }
+}
+
+// A message the core gives a body: each module that sends it has its own copy, made once everything else is.
+llvm::Function* Generator::coreFunction(const sema::MessageInfo* message)
+{
+    const auto known = functions_.find(message);
+    if (known != functions_.end()) {
+        return known->second;
+    }
+    std::vector<llvm::Type*> types{llvmType(message->self->type)};
+    for (const sema::LocalInfo* param : message->params) {
+        types.push_back(llvmType(param->type));
+    }
+    llvm::Function* function = llvm::Function::Create(llvm::FunctionType::get(llvmType(message->returnType), types, false),
+                                                      llvm::GlobalValue::InternalLinkage, message->symbolName, module_.get());
+    function->addFnAttr(llvm::Attribute::AlwaysInline);
+    functions_[message] = function;
+    coreMessages_.push_back(message);
+    return function;
+}
+
+void Generator::emitCoreMessages()
+{
+    // Their source isn't the user's file, so they have no debug info: a debugger steps over them.
+    std::unique_ptr<DebugInfo> debug = std::move(debug_);
+    builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+    // Emitting one can add another that it sends.
+    for (size_t i = 0; i < coreMessages_.size(); ++i) {
+        emitMessage(coreMessages_[i]);
+    }
+    debug_ = std::move(debug);
 }
 
 llvm::Function* Generator::callee(const sema::MessageInfo* message) const
@@ -1204,6 +1617,14 @@ llvm::Function* Generator::callee(const sema::MessageInfo* message) const
 // A direct, vtable or protocol call of an instance message, `args` starting with self.
 llvm::Value* Generator::emitInstanceCall(const sema::SendInfo& send, llvm::Value* self, const std::vector<llvm::Value*>& args)
 {
+    if (send.kind == SendKind::superCall && changesInDll(send.classInfo, send.target)) {
+        return builder_.CreateCall(calledType(send.target), slotOf(classGlobals_.at(send.classInfo), send.classInfo, send.target), args);
+    }
+    if (send.kind == SendKind::directMethodCall || send.kind == SendKind::vtableCall) {
+        if (const sema::ClassInfo* elsewhere = dllClassWith(send.classInfo, send.target)) {
+            return builder_.CreateCall(dispatchFunction(elsewhere, send.target), args);
+        }
+    }
     if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall) {
         return builder_.CreateCall(callee(send.target), args);
     }
@@ -1214,6 +1635,7 @@ llvm::Value* Generator::emitInstanceCall(const sema::SendInfo& send, llvm::Value
     }
     llvm::LoadInst* isa = builder_.CreateLoad(builder_.getPtrTy(), self, "isa");
     if (send.kind == SendKind::dynamicSend) {
+        dependOnLayout(send.classInfo, true);
         // Itable: the receiver class's witness table for the protocol, then the slot.
         // An object's class never changes and witness tables are constant, so
         // the loads are invariant and a loop can look the slot up once.
@@ -1265,7 +1687,8 @@ void Generator::leaveTurn(llvm::Value* object)
 }
 
 // What a protocol send or `perform:` reaches on a @[shareable] class: the message
-// in the object's turn, since the sender's static type couldn't say it's shareable.
+// in the object's turn, since the sender's static type couldn't say it's shareable. On a
+// `@[runsOn:]` class: the message, once it's known to be on that thread.
 llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, const sema::ClassInfo* info)
 {
     auto key = std::make_pair(message, info);
@@ -1283,9 +1706,17 @@ llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, con
     for (llvm::Argument& argument : thunk->args()) {
         args.push_back(&argument);
     }
-    enterTurn(thunk->getArg(0), info, message->selector);
-    llvm::Value* result = builder_.CreateCall(target, args);
-    leaveTurn(thunk->getArg(0));
+    if (info->executor != nullptr) {
+        requireExecutor(info->executor, info->name + " " + message->selector);
+    }
+    else {
+        enterTurn(thunk->getArg(0), info, message->selector);
+    }
+    llvm::Value* imp = changesInDll(info, message) ? slotOf(classGlobals_.at(info), info, message) : target;
+    llvm::Value* result = builder_.CreateCall(target->getFunctionType(), imp, args);
+    if (info->executor == nullptr) {
+        leaveTurn(thunk->getArg(0));
+    }
     if (target->getReturnType()->isVoidTy()) {
         builder_.CreateRetVoid();
     }
@@ -1310,13 +1741,32 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitExternImport(message);
         return;
     }
+    // As the core's other messages (emitCoreMessages): its source is no file.
+    if (debug_ != nullptr && model_.isFromCore(message->origin)) {
+        std::unique_ptr<DebugInfo> debug = std::move(debug_);
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        emitMessage(message);
+        debug_ = std::move(debug);
+        return;
+    }
+    std::vector<const Type*> paramTypes;
+    if (message->self != nullptr) {
+        paramTypes.push_back(message->self->type);
+    }
+    for (const sema::LocalInfo* param : message->params) {
+        paramTypes.push_back(param->type);
+    }
+    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange, false,
+                    debugSignature(message->returnType, paramTypes, message->isMutating));
     beginFunction(functions_.at(message), message, message->locals);
     if (model_.borrowedMessages.count(message) != 0) {
         borrowedFunctions_.insert(function_);
     }
     unsigned offset = 0;
-    if (message->isInstance) {
-        builder_.CreateStore(function_->getArg(0), slots_.at(message->self));
+    if (message->self != nullptr) {
+        if (!message->isMutating) {
+            builder_.CreateStore(function_->getArg(0), slots_.lookup(message->self));
+        }
         offset = 1;
     }
     for (size_t i = 0; i < message->params.size(); ++i) {
@@ -1337,7 +1787,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         for (sema::LocalInfo* local : contract->locals) {
             auto position = std::find(contract->params.begin(), contract->params.end(), local);
             if (local == contract->self) {
-                slots_[local] = slots_.at(message->self);
+                slots_[local] = slots_.lookup(message->self);
             }
             else if (position != contract->params.end()) {
                 auto slot = slots_.find(message->params[static_cast<size_t>(position - contract->params.begin())]);
@@ -1369,6 +1819,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     if (body != nullptr) {
         emitStatements(body->statements);
     }
+    locateEnd(message->decl->body);
     if (!blockTerminated()) {
         if (message->returnType->kind == TypeKind::voidType) {
             emitReturn(nullptr);
@@ -1398,6 +1849,9 @@ void Generator::emitEntryPoint()
     // bobMain(args): the runtime passes the command-line arguments as an array of strings (borrowed).
     auto type = llvm::FunctionType::get(builder_.getInt32Ty(), {builder_.getPtrTy()}, false);
     llvm::Function* entry = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, abi::mainSymbol, module_.get());
+    function_ = entry;
+    describeFunction(entry, abi::mainSymbol, model_.program.main->decl->selectorRange, true);
+    locateAt(model_.program.main->decl->selectorRange);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
     std::vector<llvm::Value*> args;
     // A Reflector carries nothing at runtime; declaring it is what permits reflection.
@@ -1420,10 +1874,12 @@ void Generator::ensureLiveBlock()
 
 void Generator::emitStatements(const std::vector<Node*>& statements)
 {
+    KeepLocation keep(builder_);
     openScope(&statements);
     for (const Node* statement : statements) {
         emitStatement(statement);
     }
+    locateEnd(statements);
     closeScope();
 }
 
@@ -1472,6 +1928,7 @@ llvm::AllocaInst* Generator::entryAlloca(llvm::Type* type, const std::string& na
 void Generator::emitStatement(const Node* statement)
 {
     ensureLiveBlock();
+    locate(statement);
     size_t mark = temporaries_.size();
     switch (statement->kind) {
     case NodeKind::variableDecl: {
@@ -1500,8 +1957,12 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::assignment: {
         auto assignment = static_cast<const Assignment*>(statement);
+        if (sema::isDiscard(assignment)) {
+            emitAs(assignment->value, model_.typeOf(assignment->value));
+            break;
+        }
         const sema::LocalInfo* local = model_.localOf(assignment->target);
-        if (local != nullptr && model_.implicitDeclarations.count(assignment->id) == 0 && emitStringAppend(assignment, local)) {
+        if (emitStringAppend(assignment)) {
             break;
         }
         if (local != nullptr) {
@@ -1547,6 +2008,19 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::returnStmt: {
         auto ret = static_cast<const ReturnStmt*>(statement);
+        if (!inlinedExits_.empty()) {
+            const Type* result = inlinedExits_.back().result;
+            llvm::Value* owned = nullptr;
+            if (!ret->values.empty() && inlinedExits_.back().slot != nullptr) {
+                owned = emitOwnedAs(ret->values[0], result);
+            }
+            else if (!ret->values.empty()) {
+                // A value the send doesn't use (`Clock nanosecondsToRun:`) is still worked out.
+                emitAs(ret->values[0], model_.typeOf(ret->values[0]));
+            }
+            emitInlinedLeave(owned);
+            break;
+        }
         if (forDoBlock_ != nullptr) {
             emitLeave(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], forDoBlock_->result->type));
             break;
@@ -1602,6 +2076,7 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::forStmt:
         openScope(statement);
         emitFor(static_cast<const ForStmt*>(statement));
+        locateEnd(statement);
         closeScope();
         break;
     case NodeKind::destructuring:
@@ -1640,19 +2115,23 @@ void Generator::emitIf(const IfStmt* statement)
     flushTemporaries(mark);
     builder_.CreateCondBr(test, thenBlock, elseBlock);
 
+    // The jump past an arm belongs to its closing brace: on the `if` line, stepping would go back there.
     builder_.SetInsertPoint(thenBlock);
     emitGroup(statement->thenBody);
+    locateEnd(statement->thenBody);
     if (!blockTerminated()) {
         builder_.CreateBr(merge);
     }
     if (statement->elseBody != nullptr) {
         builder_.SetInsertPoint(elseBlock);
+        locate(statement->elseBody);
         if (statement->elseBody->kind == NodeKind::ifStmt) {
             emitIf(static_cast<const IfStmt*>(statement->elseBody));
         }
         else {
             emitGroup(statement->elseBody);
         }
+        locateEnd(statement->elseBody);
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
@@ -1724,7 +2203,12 @@ void Generator::emitForDo(const sema::ForDoInfo* forDo)
         owned = builder_.CreateLoad(llvmType(result), address, "for.result");
         builder_.CreateStore(llvm::Constant::getNullValue(llvmType(result)), address);
     }
-    emitLeave(owned);
+    if (!inlinedExits_.empty()) {
+        emitInlinedLeave(owned);
+    }
+    else {
+        emitLeave(owned);
+    }
     builder_.SetInsertPoint(after);
 }
 
@@ -1747,12 +2231,14 @@ void Generator::emitForDoBody(const sema::BlockInfo* info)
 {
     const sema::ForDoInfo* forDo = forDoBlock_;
     llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
-    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop);
+    // Only the trap has the header's line: the test runs on every pass.
+    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop, info->node);
     llvm::BasicBlock* broke = llvm::BasicBlock::Create(context_, "for.break", function_);
     llvm::BasicBlock* next = llvm::BasicBlock::Create(context_, "for.next", function_);
     pushLoop(broke, next);
     emitStatements(info->node->statements);
     loops_.pop_back();
+    locateEnd(info->node);
     if (!blockTerminated()) {
         builder_.CreateBr(next);
     }
@@ -1778,14 +2264,13 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     store(local, low);
     llvm::Value* nonEmpty = type->isSigned ? builder_.CreateICmpSLE(low, high) : builder_.CreateICmpULE(low, high);
     builder_.CreateCondBr(nonEmpty, body, exit);
+    placeHere({step, increment});
 
     builder_.SetInsertPoint(body);
     pushLoop(exit, step);
-    emitStatements(statements);
+    emitLoopBody(statements);
     loops_.pop_back();
-    if (!blockTerminated()) {
-        builder_.CreateBr(step);
-    }
+    leaveBody(step, statements);
 
     builder_.SetInsertPoint(step);
     llvm::Value* current = builder_.CreateLoad(llvmType(type), addressOf(local));
@@ -1797,15 +2282,45 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     builder_.SetInsertPoint(exit);
 }
 
+// One error of several types: the class of its payload is only there when the tag says so.
+llvm::Value* Generator::errorSupports(llvm::Value* tagMatches, llvm::StructType* layout, llvm::Value* slot, const sema::ClassInfo* wanted)
+{
+    llvm::BasicBlock* from = builder_.GetInsertBlock();
+    llvm::BasicBlock* test = llvm::BasicBlock::Create(context_, "case.class", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "case.tested", function_);
+    builder_.CreateCondBr(tagMatches, test, done);
+    builder_.SetInsertPoint(test);
+    llvm::Value* object = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateStructGEP(layout, slot, 1), "error");
+    llvm::Value* supports = classSupports(builder_.CreateLoad(builder_.getPtrTy(), object, "isa"), wanted);
+    llvm::BasicBlock* tested = builder_.GetInsertBlock();
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    llvm::PHINode* result = builder_.CreatePHI(builder_.getInt1Ty(), 2, "case.matches");
+    result->addIncoming(builder_.getFalse(), from);
+    result->addIncoming(supports, tested);
+    return result;
+}
+
 void Generator::emitCase(const CaseStmt* statement)
 {
     const Type* type = model_.typeOf(statement->subject);
+    // Entries that name types, over an error that can only have one: nothing to test.
+    const bool singleError = model_.singleErrorCases.count(statement->id) != 0;
     llvm::Value* subject = emitAs(statement->subject, type);
-    bool isSigned = type->isSigned;
+    // What an entry can bind; a payload enum's payload is loaded for the entry instead.
+    llvm::Value* whole = subject;
+    llvm::Value* isa = nullptr;
+    if (singleError) {
+        subject = builder_.getInt8(0);
+    }
+    else if (sema::isClass(type)) {
+        isa = builder_.CreateLoad(builder_.getPtrTy(), subject, "isa");
+    }
+    bool isSigned = !singleError && type->isSigned;
     // A payload enum is matched on its tag; the payload is read from a copy when an entry binds it.
     llvm::StructType* payloadLayout = nullptr;
     llvm::Value* payloadSlot = nullptr;
-    if (sema::isPayloadEnum(sema::canonical(type))) {
+    if (!singleError && sema::isPayloadEnum(sema::canonical(type))) {
         payloadLayout = llvm::cast<llvm::StructType>(subject->getType());
         payloadSlot = spill(subject, "case.subject");
         subject = builder_.CreateExtractValue(subject, {0});
@@ -1819,11 +2334,19 @@ void Generator::emitCase(const CaseStmt* statement)
         auto ranges = model_.caseRanges.find(entry->id);
         llvm::Value* matches = builder_.getFalse();
         for (const sema::CaseRange& range : ranges->second) {
+            if (isa != nullptr) {
+                llvm::Value* test = range.classInfo != nullptr ? classSupports(isa, range.classInfo) : builder_.getTrue();
+                matches = builder_.CreateOr(matches, test);
+                continue;
+            }
             llvm::Value* low = llvm::ConstantInt::get(llvmSubject, range.low, isSigned);
             llvm::Value* high = llvm::ConstantInt::get(llvmSubject, range.high, isSigned);
             llvm::Value* test = nullptr;
             if (range.low == range.high) {
                 test = builder_.CreateICmpEQ(subject, low);
+                if (range.classInfo != nullptr) {
+                    test = errorSupports(test, payloadLayout, payloadSlot, range.classInfo);
+                }
             }
             else if (isSigned) {
                 test = builder_.CreateAnd(builder_.CreateICmpSGE(subject, low), builder_.CreateICmpSLE(subject, high));
@@ -1838,24 +2361,30 @@ void Generator::emitCase(const CaseStmt* statement)
         builder_.CreateCondBr(matches, bodyBlock, next);
         builder_.SetInsertPoint(bodyBlock);
         auto body = static_cast<const BlockLiteral*>(entry->body);
-        const sema::BlockInfo* block = payloadSlot != nullptr ? model_.blockOf(body) : nullptr;
-        const sema::LocalInfo* bound = block != nullptr && !block->params.empty() ? block->params[0] : nullptr;
-        if (bound != nullptr) {
-            llvm::Value* payload = builder_.CreateLoad(llvmType(bound->type), builder_.CreateStructGEP(payloadLayout, payloadSlot, 1));
+        const sema::BlockInfo* block = model_.blockOf(body);
+        for (const sema::LocalInfo* bound : block != nullptr ? block->params : std::vector<sema::LocalInfo*>{}) {
+            llvm::Value* value = payloadSlot != nullptr && !singleError
+                                     ? builder_.CreateLoad(llvmType(bound->type), builder_.CreateStructGEP(payloadLayout, payloadSlot, 1))
+                                     : whole;
             if (!isStackOnly(bound)) {
-                retainValue(payload, bound->type);
+                retainValue(value, bound->type);
             }
-            storeLocal(bound, payload);
+            storeLocal(bound, value);
         }
         size_t mark = temporaries_.size();
-        emitStatements(body->statements);
+        emitCaseBody(statement, body->statements);
         flushTemporaries(mark);
+        KeepLocation keep(builder_);
+        locateEnd(body);
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
         builder_.SetInsertPoint(next);
     }
-    if (statement->elseBody != nullptr) {
+    if (statement->elseBody != nullptr && caseValue_ != nullptr && caseValue_->statement == statement) {
+        emitCaseValue(statement->elseBody);
+    }
+    else if (statement->elseBody != nullptr) {
         emitGroup(statement->elseBody);
     }
     else if (model_.exhaustiveCases.count(statement->id) != 0) {
@@ -1863,6 +2392,8 @@ void Generator::emitCase(const CaseStmt* statement)
         builder_.CreateUnreachable();
     }
     if (!blockTerminated()) {
+        KeepLocation keep(builder_);
+        locateEnd(statement);
         builder_.CreateBr(merge);
     }
     builder_.SetInsertPoint(merge);
@@ -1951,6 +2482,16 @@ llvm::Value* Generator::insertBits(llvm::Value* unit, const sema::FieldInfo* fie
 
 llvm::Value* Generator::emitAddress(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.address != nullptr) {
+        return held->second.address;
+    }
+    if (auto field = model_.selfFieldRefs.find(expression->id); field != model_.selfFieldRefs.end() && field->second->threadLocal != nullptr) {
+        return threadLocalAddress(field->second->threadLocal);
+    }
+    if (expression->kind == NodeKind::selfExpr) {
+        const sema::LocalInfo* self = model_.localOf(expression);
+        return self != nullptr && !sema::isClass(self->type) ? addressOf(self) : nullptr;
+    }
     if (expression->kind == NodeKind::identifier) {
         auto field = model_.selfFieldRefs.find(expression->id);
         if (field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
@@ -2050,6 +2591,16 @@ llvm::Value* Generator::constantValue(const Node* use, const sema::ConstantInfo*
 
 llvm::Value* Generator::emit(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.value != nullptr) {
+        return held->second.value;
+    }
+    else if (held != heldReceivers_.end() && held->second.address != nullptr) {
+        return builder_.CreateLoad(llvmType(held->second.type), held->second.address);
+    }
+    if (auto named = model_.classValues.find(expression->id); named != model_.classValues.end()) {
+        const sema::LocalInfo* self = model_.localOf(expression);
+        return self != nullptr ? static_cast<llvm::Value*>(builder_.CreateLoad(builder_.getPtrTy(), addressOf(self), "self")) : classGlobals_.at(named->second);
+    }
     switch (expression->kind) {
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
@@ -2103,16 +2654,29 @@ llvm::Value* Generator::emit(const Node* expression)
         }
         return value;
     }
+    case NodeKind::superExpr:   // the object of a field's accessor, `super name`
+        return selfValue();
     case NodeKind::nilLiteral:
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     case NodeKind::blockLiteral:
         return emitBlockLiteral(static_cast<const BlockLiteral*>(expression));
+    case NodeKind::ifExpr:
+        return emitIfExpression(static_cast<const IfExpr*>(expression));
+    case NodeKind::caseExpr:
+        return emitCaseExpression(static_cast<const CaseExpr*>(expression));
     case NodeKind::fieldAccess: {
         auto access = static_cast<const FieldAccess*>(expression);
         if (auto constant = model_.constantRefs.find(access->id); constant != model_.constantRefs.end()) {
             return constantValue(expression, constant->second);
         }
         const Type* type = model_.typeOf(access);
+        if (model_.selfFieldRefs.count(access->id) != 0) {   // `space.name` of a @[threadLocal] variable
+            llvm::Value* value = builder_.CreateLoad(llvmType(type), emitAddress(access), access->field);
+            if (sema::needsCleanup(type)) {
+                retainValue(value, type);
+            }
+            return value;
+        }
         if (llvm::Value* address = emitAddress(access)) {
             const sema::FieldInfo* field = model_.fieldOf(access);
             if (field != nullptr && field->ownership != sema::Ownership::strong) {
@@ -2127,7 +2691,7 @@ llvm::Value* Generator::emit(const Node* expression)
             if (field != nullptr && field->bitWidth != 0) {
                 return extractBits(value, field);
             }
-            if (sema::needsCleanup(type)) {
+            if (producesOwned(access)) {
                 retainValue(value, type);
             }
             return value;
@@ -2161,15 +2725,68 @@ llvm::Value* Generator::emit(const Node* expression)
         if (send == nullptr) {
             return nullptr;
         }
-        const sema::Failure* failure = model_.failureOf(expression);
-        if (failure != nullptr && send->target != nullptr && send->target->slotFailureType != nullptr) {
-            return emitFailingSend(expression, *send, *failure);
-        }
-        return emitSend(expression, *send);
+        size_t mark = temporaries_.size();
+        llvm::Value* value = send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
+        releaseContainersOf(expression, mark);
+        return value;
     }
     default:
         return nullptr;
     }
+}
+
+llvm::Value* Generator::emitSendOrFail(const Node* node, const sema::SendInfo& send)
+{
+    const sema::Failure* failure = model_.failureOf(node);
+    if (failure != nullptr && send.target != nullptr && send.target->slotFailureType != nullptr) {
+        return emitFailingSend(node, send, *failure);
+    }
+    return emitSend(node, send);
+}
+
+llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo& send)
+{
+    const Node* receiver = sema::sendReceiver(node);
+    HeldReceiver held;
+    held.type = model_.typeOf(receiver);
+    if (held.type->kind == TypeKind::meta) {
+        held.value = receivingClass(receiver, send);
+        held.type = send.answers;
+    }
+    else if (send.kind == SendKind::superCall) {
+        held.value = selfValue();
+        held.type = send.answers;
+    }
+    else if (!sema::changesReceiver(send)) {   // one that does opens the place itself (openPlace)
+        held.value = emit(receiver);
+        // An inlined loop's body may assign the variable, so the loop's receiver is kept too.
+        bool loops = send.kind == SendKind::inlineDo || send.kind == SendKind::inlineEnumDo;
+        if (producesOwned(receiver)) {
+            addTemporary(held.value, held.type);
+        }
+        else if (loops && sema::needsCleanup(held.type)) {
+            retainValue(held.value, held.type);
+            addTemporary(held.value, held.type);
+        }
+    }
+    heldReceivers_[receiver] = held;
+    llvm::Value* value = emitSendOrFail(node, send);
+    // A send that can fail has answered already, on the path where it succeeded.
+    if (!heldReceivers_.at(receiver).answered) {
+        ensureLiveBlock();
+        value = answerReceiver(node);
+    }
+    heldReceivers_.erase(receiver);
+    return value;
+}
+
+llvm::Value* Generator::answerReceiver(const Node* node)
+{
+    HeldReceiver& held = heldReceivers_.at(sema::sendReceiver(node));
+    held.answered = true;
+    llvm::Value* value = held.address != nullptr ? builder_.CreateLoad(llvmType(held.type), held.address, "answer") : held.value;
+    retainValue(value, held.type);
+    return value;
 }
 
 llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
@@ -2203,6 +2820,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         llvm::Value* right = emitAs(rhs, type);
         return arithmetic(send.op[0], left, right, type, mode);
     }
+    case SendKind::step:
+        return emitStep(node, send);
     case SendKind::bitwise: {
         auto binary = static_cast<const BinarySend*>(node);
         llvm::Value* a = emitAs(binary->receiver, type);
@@ -2291,6 +2910,15 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return shift(send.op == "shl", value, amount, type, model_.typeOf(binary->argument),
                      send.overflow);
     }
+    case SendKind::coreCall: {
+        std::vector<llvm::Value*> args{emitAs(sema::sendReceiver(node), type)};
+        if (auto keyword = nodeCast<KeywordSend>(node)) {
+            for (const Node* argument : keyword->arguments) {
+                args.push_back(emitAs(argument, type));
+            }
+        }
+        return builder_.CreateCall(coreFunction(send.core), args);
+    }
     case SendKind::staticCall: {
         std::vector<llvm::Value*> args;
         if (auto keyword = nodeCast<KeywordSend>(node)) {
@@ -2341,19 +2969,32 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         return value;
     }
+    case SendKind::blockContext: {
+        const sema::BlockContextInfo& context = model_.blockContexts.at(node->id);
+        for (size_t i = 0; i < context.locals.size(); ++i) {
+            const sema::LocalInfo* local = context.locals[i];
+            llvm::Value* value = emitOwnedAs(context.initializers[i], local->type);
+            // As for a declaration: each pass of a loop makes the block a new context.
+            if (isBoxed(local) && !loops_.empty()) {
+                allocateBox(local);
+            }
+            storeLocal(local, value);
+        }
+        return emit(static_cast<const KeywordSend*>(node)->receiver);
+    }
     case SendKind::blockInvoke: {
         if (auto unary = nodeCast<UnarySend>(node)) {
             return emitInvoke(unary->receiver, {}, send.operandType);
         }
         auto keyword = static_cast<const KeywordSend*>(node);
-        return emitInvoke(keyword->receiver, keyword->arguments, send.operandType);
+        return emitInvoke(keyword->receiver, send.arguments, send.operandType);
     }
-    case SendKind::inlineIf:
-        return emitInlinedIf(static_cast<const KeywordSend*>(node), send);
     case SendKind::inlineToDo: {
         auto keyword = static_cast<const KeywordSend*>(node);
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
+        inlinedLoopBodies_.insert(&literal->statements);
         emitCountingLoop(model_.blockOf(literal)->params[0], keyword->receiver, keyword->arguments[0], literal->statements);
+        locateEnd(literal);
         return nullptr;
     }
     case SendKind::inlineTimesRepeat:
@@ -2365,14 +3006,30 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return builder_.CreateCall(newFunctions_.at(send.classInfo), {}, "new");
     case SendKind::constructObject:
         return emitConstruct(static_cast<const KeywordSend*>(node), send);
-    case SendKind::classStaticCall: {
+    case SendKind::classStaticCall:
+    case SendKind::classVtableCall: {
         std::vector<llvm::Value*> args;
+        if (send.target->self != nullptr) {
+            args.push_back(receivingClass(sema::sendReceiver(node), send));
+        }
         if (auto keyword = nodeCast<KeywordSend>(node)) {
             for (size_t i = 0; i < send.target->params.size(); ++i) {
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
         appendFailureSlot(send.target, args);
+        const bool isSuper = send.target->self != nullptr && sema::sendReceiver(node)->kind == NodeKind::superExpr;
+        if (isSuper && changesInDll(send.classInfo, send.target)) {
+            llvm::Value* imp = slotOf(classGlobals_.at(send.classInfo), send.classInfo, send.target);
+            return builder_.CreateCall(calledType(send.target), imp, args);
+        }
+        if (const sema::ClassInfo* elsewhere = isSuper ? nullptr : dllClassWith(send.classInfo, send.target)) {
+            return builder_.CreateCall(dispatchFunction(elsewhere, send.target), args);
+        }
+        if (send.kind == SendKind::classVtableCall) {
+            llvm::Value* imp = classTableEntry(args[0], abi::classTableFirstMessage + static_cast<uint32_t>(send.slot), "imp");
+            return builder_.CreateCall(callee(send.target)->getFunctionType(), imp, args);
+        }
         return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::extensionCall: {
@@ -2386,11 +3043,24 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
             receiver = keyword->receiver;
             arguments = keyword->arguments;
         }
-        std::vector<llvm::Value*> args{emitAs(receiver, type)};
+        ChangedPlace place;
+        if (send.target->isMutating) {
+            place = openPlace(receiver);
+        }
+        std::vector<llvm::Value*> args{send.target->isMutating ? nullptr : emitAs(receiver, type)};
         for (size_t i = 0; i < send.target->params.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
+        if (send.target->isMutating) {
+            beginChange(place);
+            args[0] = place.address;
+        }
         appendFailureSlot(send.target, args);
+        if (send.target->isMutating) {
+            llvm::Value* result = builder_.CreateCall(callee(send.target), args);
+            endChange(place, receiver);
+            return result;
+        }
         bool turn = send.takesTurn && !send.target->isAsync;
         if (turn) {
             enterTurn(args[0], send.classInfo, send.target->selector);
@@ -2439,6 +3109,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::fieldGet: {
         auto unary = static_cast<const UnarySend*>(node);
+        if (send.record != nullptr) {
+            llvm::Value* record = emitAs(unary->receiver, model_.typeOf(unary->receiver));
+            llvm::Value* member = builder_.CreateExtractValue(record, {recordSlot(send.record, send.field->index)}, send.field->name);
+            return send.field->bitWidth != 0 ? extractBits(member, send.field) : member;
+        }
         llvm::Value* object = emitAs(unary->receiver, nullptr);
         // A read from outside a @[shareable] object takes its turn, and answers a copy.
         if (send.takesTurn) {
@@ -2489,6 +3164,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitOptionalCompare(static_cast<const BinarySend*>(node), send);
     case SendKind::inlineIfNil:
         return emitInlinedIfNil(static_cast<const KeywordSend*>(node), send);
+    case SendKind::optionalOr:
+        return emitOptionalOr(static_cast<const KeywordSend*>(node), send);
     case SendKind::cFunctionInvoke:
         return emitCFunctionInvoke(node, send);
     case SendKind::portFromInteger:
@@ -2502,6 +3179,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitHardwareSend(node, send);
     case SendKind::ioOperation:
         return emitIoSend(node, send);
+    case SendKind::executorOperation:
+        return emitExecutorSend(node, send);
     case SendKind::taskOperation:
         return emitTaskSend(node, send);
     case SendKind::lockOperation:
@@ -2538,6 +3217,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::Value* savedEnvironment = environment_;
     auto savedSlots = std::move(slots_);
     auto savedLoops = std::move(loops_);
+    auto savedExits = std::move(inlinedExits_);
+    inlinedExits_.clear();
     auto savedScopes = std::move(scopes_);
     scopes_.clear();
     auto savedFunctionLocals = std::move(functionLocals_);
@@ -2557,6 +3238,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     auto savedFrames = std::move(contractFrames_);
     contractFrames_.clear();
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    KeepLocation keep(builder_);
 
     const Type* blockType = info->type;
     function_ = llvm::Function::Create(blockFunctionType(blockType), llvm::GlobalValue::InternalLinkage, info->symbolName, module_.get());
@@ -2568,13 +3250,24 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_->setName("env");
     slots_.clear();
     loops_.clear();
+    describeFunction(function_, "[] in " + debugName(message_), info->node->range, false, debugSignature(blockType->result, blockType->params));
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
 
     createSlots(info->locals);
     for (size_t i = 0; i < info->params.size(); ++i) {
-        builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.at(info->params[i]));
+        builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.lookup(info->params[i]));
+    }
+    if (const auto needs = model_.blockExecutors.find(info); needs != model_.blockExecutors.end()) {
+        // It can trap, and then this is where.
+        locate(info->node);
+        for (const auto& [executor, name] : needs->second) {
+            requireExecutor(executor, name);
+        }
     }
     allocateStackObjects(message_, info);
+    for (const sema::LocalInfo* local : info->captures) {
+        describeLocal(local);
+    }
 
     const sema::ForDoInfo* savedForDo = forDoBlock_;
     auto forDo = model_.forDoBlocks.find(info);
@@ -2584,9 +3277,10 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
         emitForDoBody(info);
     }
     else {
-        result = emitInlinedBody(info->node, blockType->result);
+        emitStatements(info->node->statements);
     }
     forDoBlock_ = savedForDo;
+    locateEnd(info->node);
     if (!blockTerminated()) {
         if (blockType->result->kind == TypeKind::voidType) {
             emitReturn(nullptr);
@@ -2606,6 +3300,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_ = savedEnvironment;
     slots_ = std::move(savedSlots);
     loops_ = std::move(savedLoops);
+    inlinedExits_ = std::move(savedExits);
     scopes_ = std::move(savedScopes);
     functionLocals_ = std::move(savedFunctionLocals);
     failingExit_ = savedFailingExit;
@@ -2630,15 +3325,81 @@ llvm::Value* Generator::emitInlinedBody(const BlockLiteral* literal, const Type*
         emitStatements(statements);
         return nullptr;
     }
+    KeepLocation keep(builder_);
     openScope(&statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         emitStatement(statements[i]);
     }
     ensureLiveBlock();
+    locate(last);
     // The value is computed (owned) before the scope's variables go.
     llvm::Value* value = sema::needsCleanup(resultType) ? emitOwnedAs(last->expression, resultType) : emitAs(last->expression, resultType);
+    locateEnd(statements);
     closeScope();
     return value;
+}
+
+llvm::Value* Generator::emitInlinedBlock(const BlockLiteral* literal, const Type* resultType)
+{
+    return emitInlinedStatements(literal->statements, resultType);
+}
+
+llvm::Value* Generator::emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType)
+{
+    bool hasValue = resultType != nullptr && sema::canonical(resultType)->kind != TypeKind::voidType;
+    InlinedExit target;
+    target.exit = llvm::BasicBlock::Create(context_, "block.end", function_);
+    target.slot = hasValue ? entryAlloca(llvmType(resultType), "block.value") : nullptr;
+    target.result = resultType;
+    target.scopes = scopes_.size();
+    target.groups = groups_.size();
+    target.temporaries = temporaries_.size();
+    inlinedExits_.push_back(target);
+    emitStatements(statements);
+    inlinedExits_.pop_back();
+    if (!blockTerminated()) {
+        if (hasValue) {
+            // Every path returns (the analyzer checked), so this end can't be reached.
+            builder_.CreateUnreachable();
+        }
+        else {
+            leaveBody(target.exit, statements);
+        }
+    }
+    builder_.SetInsertPoint(target.exit);
+    return hasValue ? builder_.CreateLoad(llvmType(resultType), target.slot, "block.result") : nullptr;
+}
+
+void Generator::emitInlinedLeave(llvm::Value* owned)
+{
+    const InlinedExit& target = inlinedExits_.back();
+    if (owned != nullptr && target.slot != nullptr) {
+        builder_.CreateStore(owned, target.slot);
+    }
+    // Only what the block opened is left; the groups and temporaries around it stay for its end.
+    size_t group = groups_.size();
+    for (size_t i = scopes_.size(); i-- > target.scopes;) {
+        cleanScope(i, nullptr);
+        while (group > target.groups && groups_[group - 1].scopes >= i) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+    while (group > target.groups) {
+        leaveGroup(groups_[--group]);
+    }
+    for (size_t i = temporaries_.size(); i-- > target.temporaries;) {
+        releaseValue(temporaries_[i].value, temporaries_[i].type);
+    }
+    builder_.CreateBr(target.exit);
+}
+
+void Generator::emitLoopBody(const std::vector<Node*>& body)
+{
+    if (inlinedLoopBodies_.erase(&body) == 0) {
+        emitStatements(body);
+        return;
+    }
+    emitInlinedStatements(body, nullptr);
 }
 
 llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType)
@@ -2652,52 +3413,85 @@ llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*
     return builder_.CreateCall(blockFunctionType(blockType), function, args);
 }
 
-llvm::Value* Generator::emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info)
+// The case statement's code, each arm storing its owned value in one slot.
+llvm::Value* Generator::emitCaseExpression(const CaseExpr* expression)
 {
-    const BlockLiteral* whenTrue = nullptr;
-    const BlockLiteral* whenFalse = nullptr;
-    const std::string& selector = send->selector;
-    if (selector == "ifTrue:" || selector == "ifTrue:ifFalse:") {
-        whenTrue = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenFalse = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
+    const Type* type = model_.typeOf(expression);
+    CaseValueSlot value{expression->cases, type, entryAlloca(llvmType(type), "casex")};
+    CaseValueSlot* saved = caseValue_;
+    caseValue_ = &value;
+    emitCase(expression->cases);
+    caseValue_ = saved;
+    return builder_.CreateLoad(llvmType(type), value.slot, "casex.value");
+}
+
+void Generator::emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        emitStatements(statements);
+        return;
+    }
+    emitCaseValue(statements.front());
+}
+
+void Generator::emitCaseValue(const Node* arm)
+{
+    CaseValueSlot* value = caseValue_;
+    caseValue_ = nullptr;
+    KeepLocation keep(builder_);
+    locate(arm);
+    if (arm->kind == NodeKind::failStmt) {
+        emitStatement(arm);
     }
     else {
-        whenFalse = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenTrue = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
+        size_t mark = temporaries_.size();
+        llvm::Value* result = emitOwnedAs(arm, value->type);
+        flushTemporaries(mark);
+        builder_.CreateStore(result, value->slot);
     }
-    const Type* resultType = info.resultType;
-    bool wantsValue = resultType->kind != TypeKind::voidType;
+    caseValue_ = value;
+}
 
-    llvm::Value* condition = emitAs(send->receiver, model_.types.boolType());
-    llvm::BasicBlock* trueBlock = llvm::BasicBlock::Create(context_, "iftrue", function_);
-    llvm::BasicBlock* falseBlock = llvm::BasicBlock::Create(context_, "iffalse", function_);
-    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifend", function_);
-    builder_.CreateCondBr(condition, trueBlock, falseBlock);
+// Each arm's value is owned and converted to the expression's type, so the result is owned.
+llvm::Value* Generator::emitIfExpression(const IfExpr* expression)
+{
+    const Type* resultType = model_.typeOf(expression);
+    llvm::Value* condition = emitAs(expression->condition, model_.types.boolType());
+    llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(context_, "ifx.then", function_);
+    llvm::BasicBlock* elseBlock = llvm::BasicBlock::Create(context_, "ifx.else", function_);
+    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifx.end", function_);
+    builder_.CreateCondBr(condition, thenBlock, elseBlock);
 
     std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
-    auto branch = [&](llvm::BasicBlock* start, const BlockLiteral* literal) {
+    auto arm = [&](llvm::BasicBlock* start, const Node* value) {
         builder_.SetInsertPoint(start);
+        KeepLocation keep(builder_);
+        locate(value);
         size_t mark = temporaries_.size();
-        llvm::Value* value = literal != nullptr ? emitInlinedBody(literal, resultType) : nullptr;
+        llvm::Value* result = nullptr;
+        if (value->kind == NodeKind::failStmt) {
+            emitStatement(value);
+        }
+        else {
+            result = emitOwnedAs(value, resultType);
+        }
         flushTemporaries(mark);
         if (!blockTerminated()) {
-            if (wantsValue) {
-                incoming.push_back({value, builder_.GetInsertBlock()});
-            }
+            incoming.push_back({result, builder_.GetInsertBlock()});
             builder_.CreateBr(merge);
         }
     };
-    branch(trueBlock, whenTrue);
-    branch(falseBlock, whenFalse);
+    arm(thenBlock, expression->thenValue);
+    arm(elseBlock, expression->elseValue);
 
     builder_.SetInsertPoint(merge);
-    if (!wantsValue) {
-        return nullptr;
-    }
     if (incoming.empty()) {
+        builder_.CreateUnreachable();
+        llvm::BasicBlock* dead = llvm::BasicBlock::Create(context_, "ifx.dead", function_);
+        builder_.SetInsertPoint(dead);
         return llvm::UndefValue::get(llvmType(resultType));
     }
-    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()));
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()), "ifx");
     for (const auto& [value, from] : incoming) {
         phi->addIncoming(value, from);
     }
@@ -2725,7 +3519,7 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
 
     builder_.SetInsertPoint(body);
     pushLoop(exit, increment);
-    emitStatements(literal->statements);
+    emitInlinedStatements(literal->statements, nullptr);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(increment);
@@ -2741,12 +3535,18 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
 // ---------------------------------------------------------------------------
 // arithmetic
 
-void Generator::trapIf(llvm::Value* condition, abi::TrapReason reason)
+void Generator::trapIf(llvm::Value* condition, abi::TrapReason reason, const Node* at)
 {
-    llvm::BasicBlock* trap = llvm::BasicBlock::Create(context_, "trap", function_);
+    if (auto known = llvm::dyn_cast<llvm::ConstantInt>(condition); known != nullptr && known->isZero()) {
+        return;
+    }
+    KeepLocation keep(builder_);
     llvm::BasicBlock* continuation = llvm::BasicBlock::Create(context_, "cont", function_);
+    llvm::BasicBlock* trap = llvm::BasicBlock::Create(context_, "trap", function_, continuation);
+    trapBlocks_.push_back(trap);
     builder_.CreateCondBr(condition, trap, continuation);
     builder_.SetInsertPoint(trap);
+    locate(at);
     llvm::CallInst* call = builder_.CreateCall(trapFunction_, {builder_.getInt32(static_cast<int32_t>(reason))});
     call->setDoesNotReturn();
     builder_.CreateUnreachable();
@@ -2824,6 +3624,9 @@ llvm::Value* Generator::divide(char op, llvm::Value* a, llvm::Value* b, const Ty
     trapIf(builder_.CreateICmpEQ(b, zero), abi::TrapReason::divideByZero);
     if (!type->isSigned) {
         return op == '/' ? builder_.CreateUDiv(a, b) : builder_.CreateURem(a, b);
+    }
+    if (auto known = llvm::dyn_cast<llvm::ConstantInt>(b); known != nullptr && !known->isMinusOne()) {
+        return op == '/' ? builder_.CreateSDiv(a, b) : builder_.CreateSRem(a, b);
     }
     llvm::Value* special = builder_.CreateAnd(builder_.CreateICmpEQ(a, minValue(type)),
                                               builder_.CreateICmpEQ(b, llvm::ConstantInt::getSigned(b->getType(), -1)));

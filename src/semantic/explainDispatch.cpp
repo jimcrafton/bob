@@ -50,9 +50,20 @@ std::string selectorOf(const Node* node)
     return "?";
 }
 
+std::string whyTable(const SendInfo& send)
+{
+    return mayRunUnseen(send) ? "@[open], so another module may override it" : "overridden below it";
+}
+
 std::string describe(const SendInfo& send, const SemanticModel& model)
 {
     std::string type = send.operandType != nullptr ? send.operandType->name : "";
+    const bool isMessage = send.target != nullptr && send.target->owner != nullptr && send.target->self != nullptr && send.classInfo != nullptr;
+    const ClassInfo* found = isMessage ? send.classInfo->classWith(send.target) : nullptr;
+    const bool inDll = found != nullptr && found->origin.module != nullptr && !found->origin.module->dll.empty();
+    const std::string throughDll = inDll ? "tier 1v, call to '" + found->name + ">>" + send.target->selector + "' through " + found->origin.module->dll +
+                                               ", which looks it up in the receiver's class (a later version may override it)"
+                                         : "";
     switch (send.kind) {
     case SendKind::arithmetic:
     case SendKind::shift:
@@ -60,6 +71,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::absolute:
     case SendKind::squareRoot:
         return "tier 0, intrinsic " + type + " (overflow: " + overflowName(send.overflow) + ")";
+    case SendKind::step:
+        return "tier 0, intrinsic " + type + " (overflow: " + overflowName(send.overflow) + "), which changes its receiver in place";
     case SendKind::wrapArithmetic:
         return "tier 0, intrinsic " + type + " (always wraps)";
     case SendKind::saturateArithmetic:
@@ -76,6 +89,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic short-circuit branch";
     case SendKind::conversion:
         return "tier 0, intrinsic checked conversion " + type + " -> " + send.resultType->name;
+    case SendKind::coreCall:
+        return "tier 1, call to '" + send.core->extension->type->name + " " + send.core->selector + "' in bob's core, inlined when optimizing";
     case SendKind::staticCall:
         return "tier 1, direct call to '" + model.program.name + " " + send.target->selector + "'";
     case SendKind::recordConstructor:
@@ -89,12 +104,16 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic payload enum tag test (no call)";
     case SendKind::blockInvoke:
         return "block call, indirect through the block's function pointer";
+    case SendKind::blockContext:
+        return "tier 0, sets the block's context entries (no call)";
     case SendKind::inlineIf:
     case SendKind::inlineToDo:
     case SendKind::inlineTimesRepeat:
         return "tier 0, inlined control flow (no closure created)";
     case SendKind::inlineIfNil:
         return "tier 0, inlined nil test (no closure created)";
+    case SendKind::optionalOr:
+        return "tier 0, inlined nil test choosing the value or the default";
     case SendKind::referenceCompare:
         return "tier 0, intrinsic reference identity";
     case SendKind::newObject:
@@ -103,17 +122,36 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "construction of a '" + send.classInfo->name + "' (" + std::to_string(send.fields.size()) +
                " field(s) passed, then the other fields' initializers and each class's init)";
     case SendKind::classStaticCall:
+        if (inDll) {
+            return throughDll;
+        }
         return "tier 1, direct call to class-side '" +
                (send.target->owner != nullptr ? send.target->owner->name : typeName(send.target->extension->type)) + " " + send.target->selector + "'";
+    case SendKind::classVtableCall:
+        if (inDll) {
+            return throughDll;
+        }
+        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, " + whyTable(send) + ")";
     case SendKind::directMethodCall:
+        if (inDll) {
+            return throughDll;
+        }
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";
     case SendKind::extensionCall:
-        return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'";
+        return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'" +
+               (send.target->isMutating ? ", which changes its receiver in place" : "");
     case SendKind::superCall:
+        if (isMessage && send.classInfo->mayChangeInDll(send.target)) {
+            return "tier 1v, vtable slot " + std::to_string(send.classInfo->slotOf(send.target->selector)) + " of '" + send.classInfo->name +
+                   "' (super; a later version of a DLL may override it)";
+        }
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector + "' (super)";
     case SendKind::vtableCall:
-        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (overridden below it)";
+        if (inDll) {
+            return throughDll;
+        }
+        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (" + whyTable(send) + ")";
     case SendKind::dynamicSend:
         return "tier 2, itable '" + send.classInfo->name + "' slot " + std::to_string(send.slot) + " (receiver is a protocol)";
     case SendKind::fieldGet:
@@ -139,6 +177,11 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, inlined loop over " + type + " (no closure created)";
     case SendKind::printString:
         return "tier 1, runtime call (" + type + " printString)";
+    case SendKind::hashValue:
+        if (isPayloadEnum(send.operandType) || isTuple(send.operandType)) {
+            return "tier 1, call to the hash bobc makes for " + type;
+        }
+        return isString(send.operandType) ? "tier 1, runtime call (string hash)" : "tier 0, intrinsic " + type + " hash";
     case SendKind::stringConcat:
     case SendKind::stringCompare:
     case SendKind::stringPredicate:
@@ -148,6 +191,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::stringFromUtf8Lossy:
     case SendKind::stringToUtf8:
     case SendKind::stringUtf16Count:
+    case SendKind::stringUtf16Into:
     case SendKind::stringFromC:
     case SendKind::stringFromChar:
     case SendKind::stringViewCount:
@@ -171,6 +215,9 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic read of the class descriptor";
     case SendKind::objectIsOnStack:
         return "tier 0, intrinsic test of the object header's stack flag";
+    case SendKind::objectSupports:
+        return std::string("tier 1, runtime test of the object's class against the ") + (send.classInfo->isProtocol ? "protocol" : "class") + " '" +
+               send.classInfo->name + "'";
     case SendKind::classIsKindOf:
     case SendKind::classRespondsTo:
     case SendKind::classFields:
@@ -191,7 +238,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic read of the class's introspection table";
     case SendKind::containerAt:
     case SendKind::containerAtPut:
-        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray)
+    case SendKind::arraySwap:
+        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray || send.operandType->kind == TypeKind::slice)
                    ? "tier 0, intrinsic " + std::string(send.operandType->kind == TypeKind::fixedArray ? "unchecked index (the index type is the range)" : "bounds-checked index")
                    : "tier 1, runtime hash lookup";
     case SendKind::portIn:
@@ -210,7 +258,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
 
 std::string describeDispatch(const SendInfo& send, const SemanticModel& model)
 {
-    return describe(send, model);
+    std::string text = describe(send, model);
+    return !text.empty() && send.answers != nullptr ? text + ", answers its receiver" : text;
 }
 
 std::string explainDispatch(const SemanticModel& model, const ast::AstArena& arena, const SourceFile& file)
@@ -227,12 +276,20 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
 
     for (const auto& [id, send] : model.sends) {
         const Node* node = arena.byId(id);
-        std::string description = describe(send, model);
+        std::string description = describeDispatch(send, model);
         if (node == nullptr || description.empty()) {
             continue;
         }
         uint32_t offset = selectorOffset(node);
         lines.push_back({offset, position(offset) + "'" + selectorOf(node) + "' -> " + description});
+    }
+    for (const auto& [id, setter] : model.writeBacks) {
+        const Node* node = arena.byId(id);
+        if (node != nullptr && setter != nullptr) {
+            uint32_t offset = selectorOffset(node);
+            lines.push_back({offset, position(offset) + "'" + setter->selector + "' (stores the changed value) -> " +
+                                         describeDispatch(*model.sendOf(setter), model)});
+        }
     }
     // Where each object a message creates lives.
     for (const auto& [id, classInfo] : model.defaultObjects) {
@@ -260,7 +317,7 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
         else if (model.stackBlocks.count(block) != 0) {
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
-                text += (i == 0 ? "" : ", ") + block->captures[i]->name;
+                text += (i == 0 ? "" : ", ") + capturedName(block->captures[i]);
             }
             text += " by reference (stack environment, no allocation)";
         }
@@ -268,11 +325,13 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
                 const LocalInfo* captured = block->captures[i];
-                text += (i == 0 ? "" : ", ") + captured->name + (captured->readOnly ? " (copied)" : " (boxed)");
+                bool copied = captureHolding(model, block, captured) == CaptureHolding::copy;
+                text += (i == 0 ? "" : ", ") + capturedName(captured) + (copied ? " (copied)" : " (boxed)");
             }
             auto why = model.blockEscapes.find(block);
             text += " -> heap closure" + (why != model.blockEscapes.end() ? " (" + why->second + ")" : std::string());
         }
+        text += std::string(" [") + blockRepresentationName(blockRepresentation(model, block)) + "]";
         lines.push_back({node->range.begin, text});
     }
 
@@ -293,7 +352,8 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
     std::vector<Line> lines;
     for (const auto& message : model.messages) {
         const MessageDecl* decl = message->decl;
-        if (decl == nullptr || message->imported || message->compileTimeOnly || message->isRequired) {
+        const bool isElsewhere = homeOf(message->owner != nullptr ? message->owner->origin : message->origin) != nullptr;   // another module's source
+        if (decl == nullptr || isElsewhere || message->imported || message->compileTimeOnly || message->isRequired) {
             continue;
         }
         LineColumn at = file.lineColumn(decl->selectorRange.begin);
@@ -308,7 +368,7 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
             }
         }
         if (message->mayAllocate) {
-            text += "may allocate: " + message->allocationReason;
+            text += "may allocate: " + allocationReasonOf(*message);
         }
         else {
             text += std::string("noalloc (") + (message->noalloc ? "declared" : "inferred") + ")";
@@ -318,6 +378,9 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
             else if (model.borrowedMessages.count(message.get()) != 0) {
                 text += ", borrows its references (no retain or release)";
             }
+        }
+        if (message->executor != nullptr) {
+            text += "; runs on '" + message->executor->name + "'";
         }
         lines.push_back({decl->selectorRange.begin, text});
     }

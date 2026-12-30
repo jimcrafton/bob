@@ -1,0 +1,130 @@
+# expect-exit: 0
+# GN10: `hash` on every type that can be a key, and blanks as keys and set elements.
+program genericKeys, 0.1.0
+{
+    enum Color { red; green; blue; }
+    enum Token { open; hash; number: int64; word: string; maybe: int32?; at: real64; }
+    type Meters := int32;
+    type Id := uint64;
+    type Flag := bool;
+    type Percent := 0 to: 100;
+    class Conn { }
+
+    generic [K: type, V: type] {
+        requires K {
+            msg = (other: K) -> bool;
+            msg hash -> uint64;
+        }
+
+        class Table {
+            private { items: hashtable keys: K values: V; seen: set of: K; pairs: set of: tuple [K, bool]; }
+            msg put: (k: K) value: (v: V) { items at: k put: v; seen add: k; pairs add: [k, true]; }
+            msg find: (k: K) -> V? { return items at: k; }
+            msg has: (k: K) -> bool { return (seen includes: k) and (pairs includes: [k, true]) and (pairs includes: [k, false]) isFalse; }
+            msg count -> int32 { return seen count asInt32; }
+            msg forget: (k: K) { items removeKey: k; seen remove: k; }
+        }
+        extends hashtable keys: K values: V {
+            msg inBuckets: (n: uint64) -> int32 {
+                used: set of: uint64;
+                self keysDo: { [k] used add: k hash % n; };
+                return used count asInt32;
+            }
+        }
+    }
+    generic [K: type] {
+        requires K { msg = (other: K) -> bool; msg hash -> uint64; }
+        extends array of: K {
+            msg distinct -> array of: K {
+                seen: set of: K;
+                result: array of: K;
+                for each in self { if (seen includes: each) isFalse { seen add: each; result add: each; } }
+                return result;
+            }
+        }
+        extends set of: K { msg holdsAll: (wanted: array of: K) -> bool { for each in wanted { if (self includes: each) isFalse { return false; } } return true; } }
+        class Hashes {
+            # Equal values have equal hashes, and these two aren't equal.
+            msg same: (a: K) as: (b: K) not: (c: K) -> bool { return a = b and a hash = b hash and (a = c) isFalse and a hash <> c hash; }
+        }
+    }
+
+    msg join: (a: string) with: (b: string) -> string { return a + b; }
+
+    msg main: (args: array) -> int32 {
+        text: Hashes of: string;
+        # Built at run time, short and long.
+        if (text same: "ab" as: (self join: "a" with: "b") not: "ba") isFalse { return 1; }
+        if (text same: "a string that is on the heap" as: (self join: "a string that is " with: "on the heap") not: "") isFalse { return 2; }
+        colors: Hashes of: Color;
+        if (colors same: Color red as: Color red not: Color blue) isFalse { return 3; }
+        tokens: Hashes of: Token;
+        if (tokens same: (Token word: "x") as: (Token word: (self join: "" with: "x")) not: (Token word: "y")) isFalse { return 4; }
+        if (tokens same: (Token maybe: nil) as: (Token maybe: nil) not: (Token maybe: 1)) isFalse { return 5; }
+        if (tokens same: (Token at: 0.0) as: (Token at: 0.0 negated) not: (Token at: 1.0)) isFalse { return 6; }
+        if (tokens same: Token hash as: Token hash not: Token open) isFalse { return 7; }
+        pairs: Hashes of: tuple [int32, string];
+        if (pairs same: [1, "a"] as: [1, (self join: "a" with: "")] not: [2, "a"]) isFalse { return 8; }
+        threads: Hashes of: ThreadId;
+        if (threads same: Thread current as: Thread current not: (ThreadId fromValue: 0)) isFalse { return 9; }
+
+        # `=` widens, so the same number has the same hash in every type.
+        small: int8 := -5;
+        big: int64 := -5;
+        if small hash <> big hash or 7 asUInt8 hash <> 7 asInt64 hash { return 10; }
+        meters: Meters := Meters fromValue: 7;
+        id: Id := Id fromValue: 7;
+        percent: Percent := 7;
+        if meters hash <> 7 hash or id hash <> 7 hash or percent hash <> 7 hash { return 11; }
+        flag: Flag := Flag fromValue: true;
+        if flag hash <> true hash or true hash = false hash or 'x' hash = 'y' hash or 'x' hash <> 'x' hash { return 12; }
+        # A label isn't part of the value, and an optional's nil is a value of its own.
+        named: tuple [count: int32, text: string] := [1, "a"];
+        plain: tuple [int32, string] := named;
+        if named hash <> plain hash { return 13; }
+        some: tuple [int32?, string?] := [1, "a"];
+        none: tuple [int32?, string?] := [nil, "a"];
+        if some hash = none hash or some = none { return 14; }
+        first: Conn;
+        second: Conn;
+        one: tuple [Conn, int32] := [first, 1];
+        same: tuple [Conn, int32] := [first, 1];
+        other: tuple [Conn, int32] := [second, 1];
+        if one hash <> same hash or one hash = other hash { return 15; }
+
+        ages: Table of: [string, int32];
+        ages put: "ann" value: 30;
+        ages put: (self join: "a" with: "nn") value: 31;
+        ages put: "a name that is on the heap" value: 40;
+        ann := ages find: "ann";
+        if ann = nil { return 23; }
+        if ages count <> 2 or ann <> 31 or (ages has: (self join: "a name that is " with: "on the heap")) isFalse { return 16; }
+        ages forget: "ann";
+        if (ages find: "ann") <> nil or (ages has: "ann") { return 17; }
+        byToken: Table of: [Token, string];
+        byToken put: (Token word: "k") value: "a value that is on the heap";
+        if (byToken has: (Token word: (self join: "k" with: ""))) isFalse or (byToken has: Token open) { return 18; }
+        byPair: Table of: [tuple [Conn, int32], Conn];
+        byPair put: [first, 1] value: second;
+        if (byPair has: [first, 1]) isFalse or (byPair has: [second, 1]) or (byPair find: [first, 1]) = nil { return 19; }
+
+        # A set of an enum is a bitmask.
+        byColor: Table of: [Color, string];
+        byColor put: Color blue value: "sea";
+        byColor put: Color blue value: "sky";
+        if (byColor has: Color blue) isFalse or (byColor has: Color red) or byColor count <> 1 { return 24; }
+        byColor forget: Color blue;
+        if (byColor has: Color blue) or [Color red, Color green, Color red] distinct count <> 2 { return 25; }
+
+        words := ["a", "b", "a", (self join: "" with: "b"), "a word that is on the heap"] distinct;
+        if words count <> 3 or (words at: 1) <> "b" { return 20; }
+        seen: set of: int32 := [1, 2, 3];
+        if (seen holdsAll: [3, 1]) isFalse or (seen holdsAll: [1, 4]) { return 21; }
+
+        # Numbers in a row and even ones land in many of 64 buckets.
+        rows: hashtable keys: int32 values: bool;
+        for i in 0 to: 255 { rows at: i * 64 put: true; }
+        if (rows inBuckets: 64) < 50 { return 22; }
+        return 0;
+    }
+}

@@ -1,0 +1,11 @@
+program seed
+{
+    enum E { a; b; }
+    type P := 0 to: 9;
+    class C { public { n: int32; @[atomic] h: int64; e: E; } msg go { n incr; h decr: 2; self n incr: n incr; e incr: 1; } }
+    msg main: (args: array) -> int32 {
+        n := 1; p: P := 1; e := E a; r := 1.5; c: C;
+        n incr; n decr: n decr; p incr: 300; e decr; r incr: 1; c n incr; c h incr; 5 incr; (n incr) incr; args incr; E a incr;
+        return n incr;
+    }
+}

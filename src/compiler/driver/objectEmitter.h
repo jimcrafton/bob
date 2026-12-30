@@ -1,5 +1,7 @@
 #pragma once
 
+#include "target.h"
+
 #include <optional>
 #include <string>
 #include <utility>
@@ -11,27 +13,30 @@ class Module;
 
 namespace bob::driver {
 
-inline constexpr const char* windowsTargetTriple = "x86_64-pc-windows-msvc";
+class PhaseTimes;
 
 // `--cpu=` (docs/semantics.md "Vectors"): baseline, v2, v3, v4 or native. Whether a name
 // is one is `isTargetCpu`.
 bool isTargetCpu(const std::string& cpu);
 
-// Sets the target triple and data layout, verifies the module, runs the
-// optimization pipeline for `optLevel` (0-3) and writes a COFF object for `cpu`.
-std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel,
-                                          const std::string& cpu = "baseline");
+// Sets the target triple and data layout, verifies the module if asked, runs the
+// optimization pipeline for `optLevel` (0-3) and writes an object for `cpu` in
+// the target's format (COFF or ELF).
+std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem target, const std::string& objectPath, int optLevel,
+                                          const std::string& cpu = "baseline", bool debugInfo = false, bool verifyIr = true, PhaseTimes* phases = nullptr);
 
-std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel,
-                                                const std::string& cpu = "baseline");
+// Always verifies it: LLVM's parser accepts IR its back end can't take.
+std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, TargetSystem target, const std::string& objectPath, int optLevel,
+                                                const std::string& cpu = "baseline", bool debugInfo = false);
 
 // Sets triple and data layout only (for --dump-llvm).
-std::optional<std::string> prepareModule(llvm::Module& module);
+std::optional<std::string> prepareModule(llvm::Module& module, TargetSystem target);
 
-// The x86-64 Windows data layout string; empty on failure with `error` set.
-std::string targetDataLayout(std::string& error);
+// The target's data layout string; empty on failure with `error` set.
+std::string targetDataLayout(TargetSystem target, std::string& error);
 
-// Writes a COFF static library holding the object files, each a (path, member name) pair.
-std::optional<std::string> writeStaticLibrary(const std::string& libraryPath, const std::vector<std::pair<std::string, std::string>>& objects);
+// Writes a static library in the target's format, holding the object files, each a (path, member name) pair.
+std::optional<std::string> writeStaticLibrary(TargetSystem target, const std::string& libraryPath,
+                                              const std::vector<std::pair<std::string, std::string>>& objects);
 
 }

@@ -1,0 +1,68 @@
+# The messages bob's core gives a body (src/core/scalar.bob), wherever a message can be sent.
+# expect-exit: 0
+program coreMessages, 1.0.0
+{
+    type Meters := int32;
+    type Percent := 0 to: 100;
+
+    @[constant] smaller := @[compiletime] (4 min: 2);
+    @[constant] larger: uint8 := @[compiletime] ((200 max: 100) asUInt8);
+    @[constant] never := @[compiletime] ((3 < 4) isFalse);
+
+    class Range {
+        public {
+            low: int32;
+            high: int32;
+        }
+
+        @[noalloc] msg clamp: (n: int32) -> int32 {
+            pre {
+                check that: (low > high) isFalse;
+            }
+            return (n max: low) min: high;
+        }
+    }
+
+    msg nan -> real64 {
+        zero := 0.0;
+        return zero / zero;
+    }
+
+    msg main: (args: array) -> int32 {
+        if smaller <> 2 or larger <> 200 or never {
+            return 1;
+        }
+        range := Range low: -5 high: 5;
+        if (range clamp: 9) <> 5 or (range clamp: -9) <> -5 or (range clamp: 3) <> 3 {
+            return 2;
+        }
+        small: int8 := -128;
+        big: uint64 := 18446744073709551615;
+        one: uint64 := 1;
+        if (small min: 127) <> -128 or (small max: 127) <> 127 or (big max: one) <> big or (big min: one) <> one {
+            return 3;
+        }
+        # When either side isn't a number, `min:` answers its argument and `max:` its receiver.
+        if (self nan min: 1.0) <> 1.0 or (1.0 max: self nan) <> 1.0 {
+            return 4;
+        }
+        near: Meters := Meters fromValue: 3;
+        far: Meters := Meters fromValue: 9;
+        nearest: Meters := near min: far;
+        part: Percent := 40;
+        if nearest value <> 3 or (part max: 70) <> 70 or (part min: 70) <> 40 {
+            return 5;
+        }
+        count := 0;
+        numbers := [4, -2, 7];
+        numbers do: { [n]
+            if (n < 0) isFalse {
+                count incr;
+            }
+        };
+        if count <> 2 {
+            return 6;
+        }
+        return 0;
+    }
+}

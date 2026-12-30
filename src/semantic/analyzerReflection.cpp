@@ -11,7 +11,7 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
     const Type* classObject = types_.classObject();
     if (isClass(receiver) && (selector == "class" || selector == "isOnStack")) {
         bool isClassSend = selector == "class";
-        const Type* result = isClassSend ? classObject : types_.boolType();
+        const Type* result = isClassSend ? classValueOf(receiver) : types_.boolType();
         addSend(send, isClassSend ? SendKind::classOf : SendKind::objectIsOnStack, selector, receiver, result);
         return result;
     }
@@ -22,9 +22,11 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
                   "'" + info->name + "' is a protocol and has no class object; ask an object for its class with 'obj class'");
             return types_.error();
         }
-        addSend(send, SendKind::namedClass, selector, nullptr, classObject);
+        const Type* named = namedClassValue(send->receiver, info->type);
+        addSend(send, SendKind::namedClass, selector, nullptr, named);
         model_.sends[send->id].classInfo = info;
-        return classObject;
+        model_.sends[send->id].ofReceivingClass = isReceivingClass(send->receiver) && info->hasSubclasses();
+        return named;
     }
     if (canonical(receiver)->kind != TypeKind::classObject) {
         return nullptr;
@@ -59,11 +61,11 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
     if (selector == "new") {
         return checkClassNew(send, expected);
     }
-    error(send->selectorRange, "sema.unknownMessage", "'Class' doesn't understand '" + selector + "'");
+    error(send->selectorRange, "sema.unknownMessage", "'" + typeName(receiver) + "' doesn't understand '" + selector + "'");
     return types_.error();
 }
 
-const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Type* expected)
+const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* classObject = types_.classObject();
     const std::string& selector = send->selector;
@@ -86,7 +88,7 @@ const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Typ
     for (const Node* argument : send->arguments) {
         check(argument, nullptr);
     }
-    error(selectorRange, "sema.unknownMessage", "'Class' doesn't understand '" + selector + "'");
+    error(selectorRange, "sema.unknownMessage", "'" + typeName(receiver) + "' doesn't understand '" + selector + "'");
     return types_.error();
 }
 
@@ -116,7 +118,7 @@ size_t colonCount(const std::string& selector)
 const ClassInfo* Analyzer::staticClassOf(const Node* receiver) const
 {
     const SendInfo* send = model_.sendOf(receiver);
-    return send != nullptr && send->kind == SendKind::namedClass ? send->classInfo : nullptr;
+    return send != nullptr && send->kind == SendKind::namedClass && !send->ofReceivingClass ? send->classInfo : nullptr;
 }
 
 bool Analyzer::noteInvokeUse(const Node* site, const std::string& what)
@@ -228,6 +230,10 @@ const Type* Analyzer::checkSetField(const KeywordSend* send)
             error(send->arguments[0], "sema.reflectLevel",
                   "'" + field->owner->name + "' is emitted at @[reflect: " + reflectLevelName(field->owner->reflectLevel) +
                       "]; writing a field by reflection needs 'invoke'");
+            field = nullptr;
+        }
+        else if (field->onlyReadable) {
+            error(send->arguments[0], "sema.readOnlyField", "'" + field->name + "' is in the 'readable { }' section of '" + field->owner->name + "', so reflection only reads it");
             field = nullptr;
         }
         else if (field->ownership != Ownership::strong) {
@@ -356,6 +362,10 @@ const Type* Analyzer::checkClassNew(const UnarySend* send, const Type* expected)
     if (const ClassInfo* info = staticClassOf(send->receiver)) {
         if (!info->isKindOf(wanted->classInfo)) {
             error(send->selectorRange, "sema.typeMismatch", "a new '" + info->name + "' isn't a '" + wanted->classInfo->name + "'");
+            return types_.error();
+        }
+        if (info->isAbstract()) {
+            error(send->selectorRange, "sema.abstractClass", abstractText(info) + ", so it can't be created");
             return types_.error();
         }
         if (info->reflectLevel < ReflectLevel::invoke || !info->defaultable) {

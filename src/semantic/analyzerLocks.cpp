@@ -14,8 +14,6 @@ bool sameField(const FieldInfo* a, const FieldInfo* b)
     return a != nullptr && b != nullptr && a->owner == b->owner && a->index == b->index;
 }
 
-const char* const semaphoreMessages = "'use: { … }', 'acquire' and 'release'";
-
 }
 
 void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, FieldInfo& field)
@@ -50,6 +48,12 @@ void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, Fiel
         return;
     }
     if (field.type == types_.error()) {
+        return;
+    }
+    if (field.onlyReadable && atomic == nullptr) {
+        error(lock, "sema.invalidAttribute",
+              "'" + field.name + "' is read by taking its lock ('" + field.name + " use: { [v] … }'), which also lets the block change it, so it can't be "
+              "in 'readable { }'; make it private, with a message that answers the value");
         return;
     }
     const Type* type = canonical(field.type);
@@ -202,6 +206,11 @@ const Type* Analyzer::checkAtomicSend(const KeywordSend* send, const FieldInfo* 
     if (context_.compileTime) {
         error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
     }
+    auto access = nodeCast<FieldAccess>(send->receiver);
+    auto accessor = nodeCast<UnarySend>(send->receiver);
+    if (!refuseReadOnlyField(send, field, access != nullptr ? access->receiver : accessor != nullptr ? accessor->receiver : nullptr)) {
+        refuseContractChange(send, nullptr, selector);
+    }
     const Type* result = selector == "compare:swap:" ? types_.boolType() : type;
     addSend(send, SendKind::lockOperation, "atomic " + selector, type, result);
     model_.sends[send->id].field = field;
@@ -210,6 +219,7 @@ const Type* Analyzer::checkAtomicSend(const KeywordSend* send, const FieldInfo* 
 
 const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* field, const Type* expected)
 {
+    bool used = statementExpression_ != send;
     const std::string& selector = send->selector;
     if (selector != "use:" && selector != "waitUntil:then:") {
         for (const Node* argument : send->arguments) {
@@ -244,6 +254,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         BlockInfo* info = newBlockInfo(literal, true);
         pushScope(literal);
         LocalInfo* value = declareLocal(param->name, field->type, param, param->range);
+        value->isLockedValue = true;
         info->params.push_back(value);
         model_.localRefs[param->id] = value;
         keyScope(&literal->statements);
@@ -255,19 +266,16 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         if (literal == nullptr) {
             return types_.error();
         }
-        result = checkBlockValue(literal->statements, expected, false);
+        result = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(literal, result);
     }
     else {
         const BlockLiteral* condition = bind(send->arguments[0], "waitUntil: { [v] v count > 0 } then: { [v] … }");
         if (condition != nullptr) {
-            const Type* test = checkBlockValue(condition->statements, types_.boolType(), true);
+            const Type* test = checkInlinedBlock(condition, types_.boolType(), true, nullptr, {condition, send, InlinedKind::other, false, false, nullptr});
             popScope();
             remember(condition, test);
-            if (!alwaysReturns(condition->statements)) {
-                requireAssignable(condition, test, types_.boolType(), "produce");
-            }
         }
         const BlockLiteral* body = bind(send->arguments[1], "waitUntil: { [v] … } then: { [v] … }");
         if (condition == nullptr || body == nullptr) {
@@ -276,7 +284,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
             }
             return types_.error();
         }
-        result = checkBlockValue(body->statements, expected, false);
+        result = checkInlinedBlock(body, nullptr, used, expected, {body, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(body, result);
     }
@@ -291,6 +299,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
 const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* type = canonical(receiver);
+    bool used = statementExpression_ != send;
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     auto unknown = [&](const std::string& message) {
@@ -301,11 +310,11 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         return types_.error();
     };
     if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
-        return unknown("'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+        return unknown("'Interrupts' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
         if (selector != "count:") {
-            return unknown("'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
+            return unknown("'Semaphore' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         checkArgument(send->arguments[0], types_.int64());
         addSend(send, SendKind::lockOperation, "semaphore count:", types_.int64(), types_.semaphore());
@@ -313,7 +322,7 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
     }
     if (isSemaphore(type)) {
         if (selector != "use:") {
-            return unknown("a Semaphore doesn't understand '" + selector + "'; it understands " + semaphoreMessages);
+            return unknown("a Semaphore doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
         if (literal == nullptr || !literal->params.empty()) {
@@ -323,7 +332,8 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         }
         newBlockInfo(literal, true);
         pushScope(&literal->statements);
-        const Type* result = checkBlockValue(literal->statements, expected, false);
+        const Type* result = nullptr;
+        result = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(literal, result);
         addSend(send, SendKind::lockOperation, "semaphore use:", types_.semaphore(), result);
@@ -411,7 +421,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
     const std::string& selector = send->selector;
     if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
         if (selector != "runDeferred") {
-            error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+            error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
             return types_.error();
         }
         if (!options_.freestanding) {
@@ -423,7 +433,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
         return types_.int64();
     }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
-        error(send->selectorRange, "sema.unknownMessage", "'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
+        error(send->selectorRange, "sema.unknownMessage", "'Semaphore' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (!isSemaphore(type)) {
@@ -431,7 +441,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
     }
     if (selector != "acquire" && selector != "release") {
         error(send->selectorRange, "sema.unknownMessage",
-              "a Semaphore doesn't understand '" + selector + "'; it understands " + semaphoreMessages);
+              "a Semaphore doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     addSend(send, SendKind::lockOperation, "semaphore " + selector, types_.semaphore(), types_.voidType());

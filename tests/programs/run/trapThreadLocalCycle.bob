@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: a @[threadLocal] variable needs itself to be made
+# `depth` is made by a message that reads `depth`.
+program trapThreadLocalCycle, 0.1.0
+{
+    @[threadLocal] depth: int32 := self deeper;
+
+    msg deeper -> int32 { return depth + 1; }
+
+    msg main: (args: array) -> int32 { return depth; }
+}

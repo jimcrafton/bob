@@ -1,6 +1,7 @@
 #include "driver/linker.h"
 
 #include "abi.h"
+#include "driver/driverOptions.h"
 #include "driver/toolchain.h"
 
 #include <llvm/ADT/StringRef.h>
@@ -8,8 +9,29 @@
 
 namespace bob::driver {
 
+// Position-independent, with every address resolved at start and then read-only. Its one library is the
+// system's libc, which the stub stands in for here (docs/bob-proposal-linux-port.md §3.1).
+std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths) const
+{
+    std::vector<std::string> args = {paths.linker, "-m", "elf_x86_64", "-pie", "--dynamic-linker", abi::linuxDynamicLinker,
+                                     "-z", "relro", "-z", "now", "-z", "noexecstack", "--gc-sections", "--no-undefined",
+                                     "--entry", abi::linuxEntrySymbol,
+                                     "--defsym=bobCompilerDiagnostic=bobRuntimeTrap",   // as /alternatename below
+                                     "-o", outputPath};
+    if (!debugInfo) {
+        args.push_back("--strip-debug");   // the runtime's own: lld-link leaves it out too, without /debug
+    }
+    args.insert(args.end(), objects.begin(), objects.end());
+    args.push_back(paths.runtimeLibrary);
+    args.push_back(paths.libcStub);
+    return args;
+}
+
 std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) const
 {
+    if (target == TargetSystem::linuxGnu) {
+        return buildElfArguments(paths);
+    }
     std::vector<std::string> args;
     args.push_back(paths.linker);
     args.push_back("/nologo");
@@ -18,6 +40,9 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     args.push_back(freestanding ? (uefi ? "/subsystem:efi_application" : "/subsystem:native")
                                 : (windowsSubsystem ? "/subsystem:windows" : "/subsystem:console"));
     args.push_back("/nodefaultlib");
+    // A module's @[compiletime] messages are in its library for importers to run while
+    // compiling. A program never calls them, but the link still has to resolve this.
+    args.push_back("/alternatename:bobCompilerDiagnostic=bobRuntimeTrap");
     if (dll) {
         args.push_back("/dll");
         args.push_back("/entry:" + std::string(sharedRuntime ? abi::sharedDllEntrySymbol : abi::dllEntrySymbol));
@@ -30,6 +55,15 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
         args.push_back("/entry:" + (freestanding ? entrySymbol : std::string(abi::entrySymbol)));
     }
     args.push_back("/out:" + outputPath);
+    if (debugInfo) {
+        args.push_back("/debug:full");
+        args.push_back("/pdb:" + replaceExtension(outputPath, ".pdb"));
+        args.push_back("/natvis:" + natvisPath);
+        // /debug keeps code nothing uses; without -g it goes, so it goes here too. Identical
+        // functions stay apart, so each address has one name.
+        args.push_back("/opt:ref");
+        args.push_back("/opt:noicf");
+    }
     for (const std::string& object : objects) {
         args.push_back(object);
     }

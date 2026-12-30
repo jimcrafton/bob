@@ -6,7 +6,7 @@ import shapes, 2.0;
     record Point { a: int8; }
 
     msg check: (ok: bool) id: (int32) -> int32 {
-        return ok ifTrue: { 0 } ifFalse: { id };
+        return if ok { 0 } else { id };
     }
 
     msg main: (args: array) -> int32 {
@@ -34,12 +34,12 @@ import shapes, 2.0;
 
         # Closures and weak references across the module boundary.
         triple := geometry scaler: 3;
-        failures := failures + (self check: (triple value: 5) = 15 id: 10);
+        failures := failures + (self check: (triple run: 5) = 15 id: 10);
         offset := 100;
-        watcher := geometry watch: sq with: { [n: int32] n + offset };
+        watcher := geometry watch: sq with: { [n: int32] return n + offset; };
         offset := 200;
         failures := failures + (self check: (watcher fire: 1) = 201 id: 11);
-        failures := failures + (self check: (watcher target ifNil: { 0 } ifNotNil: { [s] s area }) = 16 id: 12);
+        failures := failures + (self check: (watcher target ifNil: { return 0; } ifNotNil: { [s] return s area; }) = 16 id: 12);
 
         # Reflection on imported classes: their descriptors come from their module.
         failures := failures + (self check: sq class name = "Square" and (sq class respondsTo: "area") id: 13);

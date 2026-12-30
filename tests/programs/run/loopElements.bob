@@ -1,0 +1,93 @@
+# expect-exit: 0
+# A loop's elements stay as they were, whatever its body does to the container or to what else holds them.
+program loopElements, 0.1.0
+{
+    class Item {
+        public { name: string; next: Item?; }
+        msg destroy { name := "destroyed"; }
+        msg label -> string { return name; }
+    }
+
+    class Stopped { public { item: Item; } }
+
+    class Store {
+        public { items: array of: Item; kept: Item?; blocks: array of: block { -> string }; }
+        msg fill {
+            items := [];
+            for i in 1 to: 3 { items add: (Item name: "an item too long to be inline \(i)" next: nil); }
+        }
+        msg clearing -> string {
+            text := "";
+            for item in items { items := []; text := text + (item name bytes at: 30) printString; }
+            return text;
+        }
+        msg replacing -> string {
+            text := "";
+            for item in items {
+                items at: 1 put: (Item name: "another item, also too long" next: nil);
+                items removeLast;
+                items add: item;
+                text := text + (item name bytes at: 30) printString;
+            }
+            return text;
+        }
+        msg first -> Item {
+            for item in items { items := []; return item; }
+            return Item name: "none" next: nil;
+        }
+        msg keep { for item in items { items := []; kept := item; if kept <> nil { break; } } }
+        msg collect { for item in items { blocks add: { return item name; }; } items := []; }
+        msg later {
+            last: block { -> string } := { return ""; };
+            for item in items { last := { return item name; }; }
+            items := [];
+            check that: (last run) = "an item too long to be inline 3";
+        }
+        msg stopAt: (at: int64) {
+            n := 0;
+            for item in items {
+                defer { check that: item name <> "destroyed"; }
+                items := [];
+                n := n + 1;
+                if n = at { fail Stopped item: item; }
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        s: Store;
+        s fill;
+        check that: s clearing = "495051";
+        s fill;
+        check that: s replacing = "495051";
+        s fill;
+        check that: s first name = "an item too long to be inline 1";
+        s fill;
+        s keep;
+        check that: (s kept ifNil: s first) name = "an item too long to be inline 1";
+        s fill;
+        s collect;
+        for each in s blocks { check that: (each run bytes count) = 31; }
+        s fill;
+        s later;
+        s fill;
+        s stopAt: 2 ifFailed { [e] check that: e item name = "an item too long to be inline 2"; };
+
+        named: dictionary of: Item;
+        named at: "a key too long to be stored inline" put: (Item name: "a value too long to be inline" next: nil);
+        named keysAndValuesDo: { [key, item]
+            named removeKey: key;
+            check that: key = "a key too long to be stored inline" and item name = "a value too long to be inline";
+        };
+        check that: named isEmpty;
+        pairs: array of: tuple [string, Item];
+        pairs add: ["a word too long to be stored inline", (Item name: "a pair's item, too long for inline" next: nil)];
+        for [word, item] in pairs {
+            pairs := [];
+            check that: word = "a word too long to be stored inline" and item name = "a pair's item, too long for inline";
+        }
+        words := ["one word too long to be stored inline", "two words too long to be stored inline"];
+        words do: { [word] words := []; word printString; check that: word bytes count > 30; };
+        return 0;
+    }
+}

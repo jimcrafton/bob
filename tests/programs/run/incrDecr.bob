@@ -1,0 +1,127 @@
+# expect-exit: 0
+# incr and decr change a number, subrange or enum where it's stored.
+program incrDecr, 0.1.0
+{
+    record Point { x: int32; y: real64; }
+    record Flags { @[bits: 3] mode: uint32; @[bits: 5] level: uint32; }
+    @[packed] record Packed { tag: uint8; size: int64; }
+    enum Color { red := 3; green := 10; blue := 11; }
+    type Percent := 0 to: 100;
+    type Offset := -5 to: 5;
+    type Warm := Color red to: Color green;
+    type Meters := int64;
+
+    class Counter {
+        public { count: int32; ratio: real64; @[atomic] hits: int64; point: Point; color: Color; }
+        private { total: int32; }
+        msg size -> int32 { return total; }
+        msg size := (n: int32) { total := n; }
+        msg go -> int64 { count incr; self.count incr: 2; hits incr; self.hits decr: 3; return hits decr; }
+        msg hitOther: (other: Counter) { other.hits incr: 9; other.count decr; }
+    }
+    @[shareable] class Shared {
+        public { n: int32; seen: int32; }
+        msg up { n incr; self seen incr; }
+    }
+
+    @[overflow: wrap] msg wrapped -> int8 { n: int8 := 127; n incr; n incr: 2; return n; }
+    @[overflow: saturate] msg saturated -> uint8 { n: uint8 := 1; n decr: 5; m: uint8 := 250; m incr: 9; return m - n; }
+    @[noalloc] msg quiet: (n: int32) -> int32 { m := n; for i in 1 to: 10 { m incr: i; m decr; } return m; }
+
+    msg main: (args: array) -> int32 {
+        i := 5;
+        i incr;
+        i incr: 4;
+        i decr;
+        i decr: 2;
+        j := i incr;
+        check that: i = 8 and j = 8;
+        check that: (i decr) + (i incr: 10) = 24;
+        big: uint64 := 18446744073709551614;
+        big incr;
+        check that: big = 18446744073709551615;
+        r: real32 := 1.5;
+        r incr;
+        r decr: 0.25;
+        check that: r = 2.25;
+        m := Meters fromValue: 4;
+        m incr;
+        check that: m value = 5;
+        wait := 1 seconds;
+        wait incr: 2 seconds;
+        check that: wait = 3 seconds;
+
+        p: Percent := 98;
+        p incr;
+        p incr;
+        p decr: 50;
+        check that: p = 50;
+        off: Offset := 5;
+        off decr: 10;
+        check that: off = -5;
+        c := Color red;
+        c incr;
+        d := c incr;
+        check that: c = Color blue and d = Color blue;
+        c decr;
+        check that: c = Color green;
+        w: Warm := Color red;
+        w incr;
+        check that: w = Color green;
+
+        point: Point;
+        point.x incr;
+        point.y decr: 0.5;
+        check that: point.x = 1 and point.y = -0.5;
+        grid: array of: int32 by: [0 to: 2];
+        (grid at: 1) incr: 7;
+        check that: (grid at: 1) = 7;
+        flags: Flags;
+        flags.mode := 7;
+        flags.level incr: 6;
+        flags.level decr;
+        check that: flags.mode = 7 and flags.level = 5;
+        tight: Packed;
+        tight.size incr;
+        check that: tight.size = 1 and tight.tag = 0;
+        unsafe {
+            place := point address;
+            place.x incr;
+        }
+        check that: point.x = 2;
+
+        a: Counter;
+        a count incr;
+        a ratio incr;
+        a color incr;
+        a size incr: 5;
+        a size decr;
+        a hits incr: 10;
+        x := a hits incr;
+        check that: x = 11 and a count = 1 and a ratio = 1.0 and a color = Color green and a size = 4;
+        check that: a go = 8 and a count = 4 and a hits = 8;
+        b: Counter;
+        a hitOther: b;
+        check that: b hits = 9 and b count = -1;
+        s: Shared;
+        s up;
+        check that: s n = 1 and s seen = 1;
+
+        # The amount is worked out before the value is read.
+        k := 1;
+        k incr: ({ k := 10; return 1; } run);
+        check that: k = 11;
+        maybe: int32? := 3;
+        if maybe <> nil {
+            maybe incr;
+            check that: maybe = 4;
+        }
+        counter := { n incr; return n; } context: [n: 0];
+        counter run;
+        check that: counter run = 2;
+        check that: self wrapped = -126 and self saturated = 255 and (self quiet: 1) = 46;
+        while i > 0 { i decr; }
+        check that: i = 0;
+        return 0;
+    }
+}

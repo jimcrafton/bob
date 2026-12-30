@@ -2,24 +2,24 @@
 program closures, 0.1.0
 {
     # A name for a block shape: any block that takes and returns an int32.
-    type Transform := { int32 -> int32 };
+    type Transform := block { int32 -> int32 };
 
     # A callback stored in an object: the block outlives the frame that made it.
     class Button {
         public {
             label: string := "ok";
-            onPress: { int32 -> int32 };
-            onHover: { -> int32 }?;
+            onPress: block { int32 -> int32 };
+            onHover: block { -> int32 }?;
         }
-        msg press: (n: int32) -> int32 { return onPress value: n; }
+        msg press: (n: int32) -> int32 { return onPress run: n; }
         msg hover -> int32 {
-            return onHover ifNil: { -1 } ifNotNil: { [f] f value };
+            return onHover ifNil: { return -1; } ifNotNil: { [f] return f run; };
         }
     }
 
     class Handler {
         public {
-            run: { -> int32 };
+            run: block { -> int32 };
             next: Handler?;
         }
     }
@@ -27,35 +27,35 @@ program closures, 0.1.0
     class Account {
         public { balance: int64; }
         # The closure captures self, so the account lives as long as the closure.
-        msg depositor -> { int64 } {
+        msg depositor -> block { int64 } {
             return { [amount: int64] balance := balance + amount; };
         }
     }
 
     # `count` is captured and changed by the returned block: it lives in a box.
-    msg makeCounter -> { -> int32 } {
+    msg makeCounter -> block { -> int32 } {
         count := 0;
-        return { count := count + 1; count };
+        return { count := count + 1; return count; };
     }
 
     # Parameters are read-only, so the closure copies them.
     msg adder: (n: int32) -> Transform {
-        return { [x: int32] x + n };
+        return { [x: int32] return x + n; };
     }
 
     msg twice: (f: Transform) -> Transform {
-        return { [x: int32] f value: (f value: x) };
+        return { [x: int32] return f run: (f run: x); };
     }
 
-    msg curried: (a: int32) -> { int32 -> Transform } {
-        return { [b: int32] ({ [c: int32] a + b + c }) };
+    msg curried: (a: int32) -> block { int32 -> Transform } {
+        return { [b: int32] return ({ [c: int32] return a + b + c; }); };
     }
 
     msg handlers -> Handler? {
         list: Handler?;
         for i in 1 to: 3 {
             x := i * 10;
-            list := Handler run: { x } next: list;
+            list := Handler run: { return x; } next: list;
         }
         return list;
     }
@@ -64,7 +64,7 @@ program closures, 0.1.0
         total := 0;
         current := list;
         while current <> nil {
-            total := total + (current run value);
+            total := total + (current run run);
             current := current next;
         }
         return total;
@@ -73,23 +73,23 @@ program closures, 0.1.0
     msg main: (args: array) -> int32 {
         a := self makeCounter;
         b := self makeCounter;
-        a value;
-        a value;
-        check that: a value = 3;
-        check that: b value = 1;
+        a run;
+        a run;
+        check that: a run = 3;
+        check that: b run = 1;
 
         add5 := self adder: 5;
-        check that: (add5 value: 10) = 15;
-        check that: ((self twice: add5) value: 1) = 11;
-        check that: (((self curried: 1) value: 2) value: 3) = 6;
+        check that: (add5 run: 10) = 15;
+        check that: ((self twice: add5) run: 1) = 11;
+        check that: (((self curried: 1) run: 2) run: 3) = 6;
 
         scale := 3;
-        button := Button onPress: { [n: int32] n * scale };
+        button := Button onPress: { [n: int32] return n * scale; };
         check that: (button press: 7) = 21;
         scale := 4;
         check that: (button press: 7) = 28;
         check that: button hover = -1;
-        button onHover := { scale + 100 };
+        button onHover := { return scale + 100; };
         check that: button hover = 104;
 
         # each pass of the loop declares a new `x`
@@ -97,15 +97,15 @@ program closures, 0.1.0
 
         account: Account;
         deposit := account depositor;
-        deposit value: 40i64;
-        deposit value: 2i64;
+        deposit run: 40i64;
+        deposit run: 2i64;
         check that: account balance = 42i64;
 
         # a stack block still works as before
         hits := 0;
         tick := { hits := hits + 1; };
-        tick value;
-        tick value;
+        tick run;
+        tick run;
         check that: hits = 2;
 
         return 0;

@@ -1,0 +1,64 @@
+# expect-exit: 0
+# `Thread current`: which thread code runs on, as a value that no other thread ever gets.
+program threadIds, 0.1.0
+{
+    record Seen { thread: uint64; }
+
+    @[extern: "C", symbol: "CreateThread"]
+    msg startThread: (security: uint64) stack: (uint64) entry: (cFunction { pointer to: Seen -> uint32 }) with: (pointer to: Seen) flags: (uint32)
+        id: (uint64) -> uint64;
+    @[extern: "C", symbol: "WaitForSingleObject"] msg waitFor: (handle: uint64) milliseconds: (uint32) -> uint32;
+    @[extern: "C", symbol: "CloseHandle"] msg closeHandle: (handle: uint64) -> int32;
+
+    class Window {
+        private { home: ThreadId := Thread current; }
+        msg isHome -> bool { return home = Thread current; }
+        msg homeThread -> ThreadId { return home; }
+    }
+
+    @[noalloc] msg here -> ThreadId { return Thread current; }
+
+    # A thread C started, before bob has any of its own.
+    unsafe msg foreignThread -> uint64 {
+        seen := Seen thread: 0;
+        handle := self startThread: 0 stack: 0 entry: { [where] where.thread := Thread current value; return 0; } with: seen address flags: 0 id: 0;
+        self waitFor: handle milliseconds: 0xFFFFFFFF;
+        self closeHandle: handle;
+        return seen.thread;
+    }
+
+    msg main: (args: array) -> int32 {
+        me := Thread current;
+        check that: me = Thread current and me = self here and me value <> 0;
+        check that: "\(me)" = me value printString;
+
+        foreign := unsafe (self foreignThread);
+        check that: foreign <> 0 and foreign <> me value;
+        check that: me = Thread current;
+
+        window: Window;
+        check that: window isHome;
+        home := window homeThread;
+        elsewhere := { return home = Thread current; } startOnNewThread;
+        check that: (elsewhere wait) isFalse;
+
+        # One thread after another: the OS gives their numbers out again, bob doesn't.
+        seen: set of: ThreadId;
+        seen add: me;
+        for i in 1 to: 200 {
+            t := { return Thread current; } startOnNewThread;
+            seen add: t wait;
+        }
+        check that: seen count = 201;
+
+        # A pool's worker is one thread, whatever runs on it.
+        pool := TaskPool threads: 1;
+        first := pool start: { return Thread current; };
+        second := pool start: { return Thread current; };
+        check that: first wait = second wait and first wait <> me;
+        names: hashtable keys: ThreadId values: string;
+        names at: me put: "main";
+        check that: (names at: Thread current ifAbsent: { return "?"; }) = "main";
+        return 0;
+    }
+}

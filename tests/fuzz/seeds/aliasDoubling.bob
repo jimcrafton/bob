@@ -1,0 +1,30 @@
+program seed
+{
+    type T0 := int32;
+    type T1 := tuple [a: T0, b: T0];
+    type T2 := tuple [a: T1, b: T1];
+    type T3 := tuple [a: T2, b: T2];
+    type T4 := tuple [a: T3, b: T3];
+    type T5 := tuple [a: T4, b: T4];
+    type T6 := tuple [a: T5, b: T5];
+    type T7 := tuple [a: T6, b: T6];
+    type T8 := tuple [a: T7, b: T7];
+    type T9 := tuple [a: T8, b: T8];
+    type T10 := tuple [a: T9, b: T9];
+    type T11 := tuple [a: T10, b: T10];
+    type T12 := tuple [a: T11, b: T11];
+    type T13 := tuple [a: T12, b: T12];
+    type T14 := tuple [a: T13, b: T13];
+    type T15 := tuple [a: T14, b: T14];
+    type T16 := tuple [a: T15, b: T15];
+    type T17 := tuple [a: T16, b: T16];
+    type T18 := tuple [a: T17, b: T17];
+    type T19 := tuple [a: T18, b: T18];
+    type T20 := tuple [a: T19, b: T19];
+    type T21 := tuple [a: T20, b: T20];
+    type T22 := tuple [a: T21, b: T21];
+    type T23 := tuple [a: T22, b: T22];
+    type T24 := tuple [a: T23, b: T23];
+    record R { a: T24; }
+    msg main: (args: array) -> int32 { return 0; }
+}

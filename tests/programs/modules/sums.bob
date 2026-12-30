@@ -1,0 +1,20 @@
+# Generic blocks beside @[open] classes and readable fields (EndToEnd Modules.GenericsWithOpenClasses).
+module sums, 1.0.0
+{
+    interface {
+        @[open] class Shape { public { n: int32 := 1; } @[open] msg area -> int32 { return n; } msg both -> int32 { return self area + 1; } }
+        generic [T: type] { requires T { msg area -> int32; }
+            class Sum {
+                readable { total: int32; }
+                private { items: array of: T; }
+                msg add: (v: T) { items add: v; total := total + v area; }
+                msg sameAs: (o: Sum) -> bool { return o items count = items count; }
+            }
+        }
+        generic [T: type] {
+            requires T { msg + (o: T) -> T; msg asInt32 -> int32; }
+            class Acc { readable { sum: T; } msg add: (v: T) { sum := sum + v; } @[static] msg twice: (v: T) -> int32 { return (v + v) asInt32; } }
+        }
+        generic [T: type] { @[protocol] class Maker { msg make -> T; } }
+    }
+}

@@ -2,6 +2,7 @@
 #include "bobRuntime.h"
 #include "objectModel.h"
 #include "atomics.h"
+#include "classRegistry.h"
 #include "platform.h"
 #include "runtimeInternal.h"
 
@@ -34,6 +35,16 @@ namespace {
 constexpr uint64_t cacheCapacity = 64;
 
 bob::runtime::SpinLock cacheLock;
+
+}
+
+// The flush looks at `multithreaded` with the lock held, so none starts after this.
+void bob::runtime::settleMethodCaches()
+{
+    LockScope scope(cacheLock);
+}
+
+namespace {
 
 void writeError(const char* text)
 {
@@ -71,6 +82,23 @@ bool sameCString(const char* a, const char* b)
 bool sameProtocol(const BobProtocol* a, const BobProtocol* b)
 {
     return a == b || (a != nullptr && b != nullptr && sameCString(a->qualifiedName, b->qualifiedName));
+}
+
+// By address first: only a protocol from another image that shares the runtime needs its name compared.
+const BobConformance* findConformance(const BobClass* cls, const BobProtocol* protocol)
+{
+    const uint32_t count = cls->conformanceCount;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (cls->conformances[i].protocol == protocol) {
+            return &cls->conformances[i];
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (sameProtocol(cls->conformances[i].protocol, protocol)) {
+            return &cls->conformances[i];
+        }
+    }
+    return nullptr;
 }
 
 bool sameText(const char* text, const BobStr* string)
@@ -277,12 +305,15 @@ bool bobObjectIsOnStack(void* object)
     return object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectStack) != 0;
 }
 
+bool bobClassConforms(const BobClass* cls, const void* protocol)
+{
+    return findConformance(cls, static_cast<const BobProtocol*>(protocol)) != nullptr;
+}
+
 void* const* bobWitness(const BobClass* cls, const void* protocol)
 {
-    for (uint32_t i = 0; i < cls->conformanceCount; ++i) {
-        if (sameProtocol(cls->conformances[i].protocol, static_cast<const BobProtocol*>(protocol))) {
-            return cls->conformances[i].witness;
-        }
+    if (const BobConformance* found = findConformance(cls, static_cast<const BobProtocol*>(protocol))) {
+        return found->witness;
     }
     writeError("bob: '");
     writeClassName(cls);
@@ -309,7 +340,7 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                     writeError("' by reflection; declare it @[reflect: invoke]\n");
                     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::doesNotUnderstand));
                 }
-                // msgSend.asm reads the cache without a lock. Entries go from empty to
+                // bob_msgSend reads the cache without a lock. Entries go from empty to
                 // filled, imp first, so a reader that sees the selector sees its imp; a
                 // full cache is only flushed while the program has one thread.
                 bob::runtime::LockScope scope(cacheLock);
@@ -328,7 +359,7 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                         stored = true;
                     }
                 }
-                // Keep at least one empty entry so the probe loop in msgSend.asm terminates.
+                // Keep at least one empty entry so the probe loop in bob_msgSend terminates.
                 if (!stored && !bob::runtime::multithreaded) {
                     for (uint64_t k = 0; k <= cache->mask; ++k) {
                         cache->entries[k].selector = nullptr;
@@ -545,6 +576,9 @@ uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobS
             if (field.ownership != 0) {
                 fieldMismatch(cls, name, "is weak or unowned and can't be read or written by reflection");
             }
+            if (write != 0 && field.readOnly != 0) {
+                fieldMismatch(cls, name, "is in a 'readable { }' section, so reflection only reads it");
+            }
             if (write != 0 && current->meta->level < invokeLevel) {
                 fieldMismatch(cls, name, "can't be written by reflection; declare its class @[reflect: invoke]");
             }
@@ -584,7 +618,7 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
     if (cls->meta == nullptr || cls->meta->create == nullptr) {
         writeError("bob: reflection: '");
         writeClassName(cls);
-        writeError("' can't be created by reflection: it needs @[reflect: invoke] and a default for every field\n");
+        writeError("' can't be created by reflection: it needs @[reflect: invoke], a default for every field and no abstract messages\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::reflectionMismatch));
     }
     bool fits = expectedProtocol == nullptr ? bobClassIsKindOf(cls, expectedClass) : false;
@@ -600,15 +634,8 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
     return cls->meta->create();
 }
 
-// The registry's brackets (see bob::abi::classRegistrySection). The linker sorts
-// `.bobcls$…` contributions by suffix and may pad between them with zeros.
-#pragma section(".bobcls$a", read)
-#pragma section(".bobcls$z", read)
-extern "C" __declspec(allocate(".bobcls$a")) const BobClass* const bobClassRegistryStart[] = {nullptr};
-extern "C" __declspec(allocate(".bobcls$z")) const BobClass* const bobClassRegistryEnd[] = {nullptr};
-
 // Each image that shares this runtime (a program and its bob DLLs, design §6.9) registers
-// its own registry range when it starts; the runtime's own brackets cover a statically
+// its own registry range when it starts; the runtime's own (platform/classRegistry.h) covers a statically
 // linked program. Images are never unloaded, so a range stays valid.
 namespace {
 
@@ -629,7 +656,7 @@ using ClassVisitor = void (*)(const BobClass* cls, const void* image, void* cont
 
 void forEachClass(ClassVisitor visit, void* context)
 {
-    for (const BobClass* const* entry = bobClassRegistryStart + 1; entry < bobClassRegistryEnd; ++entry) {
+    for (const BobClass* const* entry = bob::runtime::classRegistry::first(); entry < bob::runtime::classRegistry::last(); ++entry) {
         if (*entry != nullptr) {
             visit(*entry, nullptr, context);
         }
@@ -658,11 +685,40 @@ struct ProtocolSearch {
     void* result;
 };
 
+void inheritSlots(void** slots, void* const* inherited, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        if (slots[i] == nullptr) {
+            slots[i] = inherited[i];
+        }
+    }
+}
+
 }
 
 void* bobLibraryLoad(const BobStr* path, int32_t* error)
 {
     return bob::runtime::platformLoadLibrary(bobStrBytes(path), bobStrCount(path), error);
+}
+
+void bobLinkClasses(const BobClassLink* first, const BobClassLink* last)
+{
+    bool isDone = false;
+    for (uint32_t depth = 1; !isDone; ++depth) {
+        isDone = true;
+        for (const BobClassLink* link = first; link < last; ++link) {
+            isDone = isDone && link->depth <= depth;
+            if (link->depth != depth) {
+                continue;
+            }
+            link->cls->superclass = *link->superclass;
+            inheritSlots(reinterpret_cast<void**>(link->cls + 1), reinterpret_cast<void* const*>(link->cls->superclass + 1), link->vtableSlots);
+            if (link->classSlots != 0) {
+                inheritSlots(const_cast<void**>(link->cls->classTable) + bob::abi::classTableFirstMessage,
+                             link->cls->superclass->classTable + bob::abi::classTableFirstMessage, link->classSlots);
+            }
+        }
+    }
 }
 
 void bobRegisterClasses(const BobClass* const* first, const BobClass* const* last, const void* image)

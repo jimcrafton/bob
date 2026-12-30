@@ -20,6 +20,12 @@
 
 namespace {
 
+std::string readFile(const std::string& path)
+{
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
+    return buffer ? std::string((*buffer)->getBuffer()) : std::string();
+}
+
 class Freestanding : public ::testing::Test {
 protected:
     void SetUp() override
@@ -50,6 +56,10 @@ protected:
         options.profile = bob::driver::Profile::uefi;
         options.entrySymbol = "efi_main";
         options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
+        if (int result = buildModules({"pcBoot"}, {}, optLevel, output); result != 0) {
+            return result;
+        }
         llvm::raw_string_ostream out(output);
         llvm::raw_string_ostream err(output);
         bob::driver::Driver driver(out, err);
@@ -73,23 +83,25 @@ protected:
         return driver.run(options);
     }
 
-    // The kernel's modules into <work>/modules: pluginApi (static) and the bob DLLs
-    // tally and doubler, built for Windows with `--dll=bob` like any other.
-    int buildBootModules(int optLevel, std::string& output)
+    // Modules of tests/programs/boot into <work>/modules: static ones, then bob DLLs
+    // built for Windows with `--dll=bob` like any other.
+    int buildModules(const std::vector<std::string>& statics, const std::vector<std::string>& dlls, int optLevel, std::string& output)
     {
         std::string directory = workPath("modules");
         llvm::sys::fs::create_directories(directory);
-        for (const char* name : {"pluginApi", "tally", "doubler"}) {
-            std::string source = directory + "/" + name + ".bob";
-            if (llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + name + ".bob", source)) {
-                output = std::string("can't copy ") + name + ".bob";
+        std::vector<std::string> names = statics;
+        names.insert(names.end(), dlls.begin(), dlls.end());
+        for (size_t i = 0; i < names.size(); ++i) {
+            std::string source = directory + "/" + names[i] + ".bob";
+            if (llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + names[i] + ".bob", source)) {
+                output = "can't copy " + names[i] + ".bob";
                 return 1;
             }
             bob::driver::DriverOptions options;
             options.inputPath = source;
             options.runtimeDir = BOB_TEST_RUNTIME_DIR;
             options.optLevel = optLevel;
-            options.dll = std::string(name) != "pluginApi";
+            options.dll = i >= statics.size();
             options.bobDll = options.dll;
             llvm::raw_string_ostream out(output);
             bob::driver::Driver driver(out, out);
@@ -100,14 +112,38 @@ protected:
         return 0;
     }
 
+    // Builds tests/programs/boot/<program>.bob as a Windows program over `module` and runs it:
+    // its exit code, and what it printed (or why it didn't build) in `output`.
+    int runHosted(const std::string& program, const std::string& module, const std::vector<std::string>& arguments, int optLevel, std::string& output)
+    {
+        if (int result = buildModules({module}, {}, optLevel, output); result != 0) {
+            return result;
+        }
+        std::string exe = workPath(program + ".exe");
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + program + ".bob";
+        options.outputPath = exe;
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        if (int result = driver.run(options); result != 0) {
+            return result;
+        }
+        std::string printed = workPath(program + ".txt");
+        llvm::StringRef printedRef(printed);
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, printedRef, printedRef};
+        std::vector<llvm::StringRef> args = {exe};
+        args.insert(args.end(), arguments.begin(), arguments.end());
+        std::string error;
+        int exitCode = llvm::sys::ExecuteAndWait(exe, args, std::nullopt, redirects, 60, 0, &error);
+        output += error + readFile(printed);
+        return exitCode;
+    }
+
     llvm::SmallString<260> workDir_;
 };
-
-std::string readFile(const std::string& path)
-{
-    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
-    return buffer ? std::string((*buffer)->getBuffer()) : std::string();
-}
 
 uint32_t readU32(const std::string& bytes, size_t offset)
 {
@@ -221,6 +257,7 @@ TEST_F(Freestanding, UefiHelloBootsUnderQemu)
         EXPECT_EQ(exitCode, 17) << "-O" << optLevel << " " << error << "\n" << text;
         EXPECT_NE(text.find("hello from bob, 42\n"), std::string::npos) << text;
         EXPECT_NE(text.find("sum 2001000 of 2001\n"), std::string::npos) << text;
+        EXPECT_NE(text.find("supports husky woof quiet\n"), std::string::npos) << text;
         EXPECT_NE(text.find("bob: runtime trap: index out of range\n"), std::string::npos) << text;
     }
 }
@@ -245,7 +282,7 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         std::string esp = workPath("boot" + std::to_string(optLevel));
         ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
         std::string output;
-        ASSERT_EQ(buildBootModules(optLevel, output), 0) << output;
+        ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "peLoader", "pluginApi"}, {"tally", "doubler"}, optLevel, output), 0) << output;
         for (const char* dll : {"tally.dll", "doubler.dll"}) {
             ASSERT_FALSE(llvm::sys::fs::copy_file(workPath("modules") + "/" + dll, esp + "/" + dll)) << dll;
         }
@@ -261,9 +298,69 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         EXPECT_NE(text.find("kernel: started at "), std::string::npos) << text;
         EXPECT_NE(text.find("plugin: doubling 21\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: plugins said doubler, made in a DLL 42 242;\n"), std::string::npos) << text;
+        EXPECT_NE(text.find("kernel: made and dropped 16 MB of strings\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: tick 5\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: boot ok\n"), std::string::npos) << text;
     }
+}
+
+// The loader's PE module (tests/programs/boot/peLoader.bob) over damaged copies of a real
+// image, as an ordinary program: each is refused for the right reason, and none makes it
+// read or write outside the file and the image.
+TEST_F(Freestanding, PeLoaderRefusesDamagedImages)
+{
+    for (int optLevel : {0, 2}) {
+        std::string output;
+        std::string image = workPath("damaged.efi");
+        ASSERT_EQ(build(image, optLevel, output), 0) << output;
+        EXPECT_EQ(runHosted("peLoaderCheck", "peLoader", {image}, optLevel, output), 0) << "-O" << optLevel << " " << output;
+    }
+}
+
+TEST_F(Freestanding, PageHeapReusesAndJoinsPages)
+{
+    for (int optLevel : {0, 2}) {
+        std::string output;
+        EXPECT_EQ(runHosted("pageHeapCheck", "pcBoot", {}, optLevel, output), 0) << "-O" << optLevel << " " << output;
+    }
+}
+
+// The boot loader says why it can't load a damaged or missing kernel, and stops.
+TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
+{
+    std::optional<std::string> qemu = findQemu();
+    if (!qemu) {
+        GTEST_SKIP() << "qemu-system-x86_64 not found";
+    }
+    llvm::SmallString<260> firmware(llvm::sys::path::parent_path(*qemu));
+    llvm::sys::path::append(firmware, "share", "edk2-x86_64-code.fd");
+    if (!llvm::sys::fs::exists(firmware)) {
+        GTEST_SKIP() << "no UEFI firmware at " << std::string(firmware);
+    }
+    std::string esp = workPath("damaged");
+    ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
+    std::string output;
+    ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "peLoader"}, {}, 2, output), 0) << output;
+    ASSERT_EQ(buildBoot("bootLoader", false, esp + "/EFI/BOOT/BOOTX64.EFI", 2, output), 0) << output;
+    // The loader itself is an image like any other: half of it stands in for the kernel.
+    std::string kernel = readFile(esp + "/EFI/BOOT/BOOTX64.EFI");
+    std::error_code ec;
+    {
+        llvm::raw_fd_ostream file(esp + "/kernel.efi", ec);
+        ASSERT_FALSE(ec);
+        file << kernel.substr(0, kernel.size() / 2);
+    }
+    auto bootDamaged = [&](const std::string& name, const std::string& reason) {
+        std::string serial = workPath(name + "Serial.txt");
+        std::string error;
+        int exitCode = boot(*qemu, std::string(firmware), esp, serial, error);
+        std::string text = readFile(serial);
+        EXPECT_EQ(exitCode, (3 << 1) | 1) << error << "\n" << text;
+        EXPECT_NE(text.find("loader: can't load kernel.efi: " + reason + "\n"), std::string::npos) << text;
+    };
+    bootDamaged("damaged", "LoadError badImage: BadImage badSection");
+    ASSERT_FALSE(llvm::sys::fs::remove(esp + "/kernel.efi"));
+    bootDamaged("missing", "LoadError notFound: 14");
 }
 
 // Interrupt handlers that own their data (design §6.8 decision 8), in ring 0 under

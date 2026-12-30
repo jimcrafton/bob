@@ -1,0 +1,21 @@
+# expect-exit: 101
+# expect-stderr: 'Label' needs the executor 'ui', whose 'run:' has ended
+# A class value hides that the class it makes has a field that starts with a `ui` object.
+program trapExecutorField
+{
+    @[executor] ui;
+    @[runsOn: ui] class Label { public { title: string; } }
+    class Panel { public { width: int64; } }
+    class Titled inherits Panel { public { label: Label; } }
+
+    msg main -> int32
+    {
+        kind: Class of: Panel := Titled;
+        ui run: {
+            made := kind width: 1;
+            check that: made width = 1;
+        };
+        lost := kind width: 2;
+        return lost width asInt32;
+    }
+}

@@ -91,7 +91,9 @@ void Analyzer::declareConstant(const Node* declaration)
         nameRange = decl->nameRange;
         typeNode = decl->type;
         value = decl->initializer;
-        if (value == nullptr) {
+        // In an interface a tool gives, @[initialized] stands in for a value nobody worked out; code needs the value.
+        const bool known = importing() && options_.interfaces.count(unitModule_->name) != 0 && hasAttribute(decl, "initialized");
+        if (value == nullptr && !known) {
             error(decl->nameRange, "sema.invalidConstant", "constant '" + name + "' needs a value: '@[constant] " + name + ": T := value;'");
             return;
         }
@@ -101,14 +103,13 @@ void Analyzer::declareConstant(const Node* declaration)
         return;
     }
     for (const Attribute* attribute : declaration->attributes) {
+        if (value == nullptr && attribute->name == "initialized") {
+            continue;
+        }
         if (attribute->name != "constant" || attribute->value != nullptr) {
             misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a constant");
         }
     }
-    auto item = std::make_unique<CompileTimeItem>();
-    item->kind = CompileTimeItem::Kind::constant;
-    item->node = declaration;
-    item->code = stripCompileTime(value);
     auto constant = std::make_unique<ConstantInfo>();
     constant->name = name;
     constant->decl = declaration;
@@ -116,8 +117,14 @@ void Analyzer::declareConstant(const Node* declaration)
     constant->nameRange = nameRange;
     constant->typeNode = typeNode;
     constant->value = value;
-    constant->item = item.get();
-    model_.compileTimeItems.push_back(std::move(item));
+    if (value != nullptr) {
+        auto item = std::make_unique<CompileTimeItem>();
+        item->kind = CompileTimeItem::Kind::constant;
+        item->node = declaration;
+        item->code = stripCompileTime(value);
+        constant->item = item.get();
+        model_.compileTimeItems.push_back(std::move(item));
+    }
     model_.constants.push_back(std::move(constant));
 }
 
@@ -193,6 +200,19 @@ void Analyzer::checkConstant(ConstantInfo* constant)
         constant->type = types_.error();
         return;
     }
+    DepthScope depth(*this, constant->nameRange);
+    if (!depth) {
+        constant->type = types_.error();
+        constant->state = 2;
+        return;
+    }
+    if (constant->value == nullptr) {
+        constant->type = resolveType(constant->typeNode);
+        constant->state = 2;
+        return;
+    }
+    OperandChecks* savedOperands = operandChecks_;
+    operandChecks_ = nullptr;
     constant->state = 1;
     constant->item->context = compileTimeContext(constant->name);
     const Type* declared = constant->typeNode != nullptr ? resolveType(constant->typeNode) : nullptr;
@@ -221,6 +241,7 @@ void Analyzer::checkConstant(ConstantInfo* constant)
     if (constant->type == nullptr) {
         constant->type = type;
     }
+    operandChecks_ = savedOperands;
     constant->state = 2;
 }
 
@@ -306,6 +327,7 @@ void Analyzer::noteCall(const Node* site, const MessageInfo* target)
     if (target == nullptr) {
         return;
     }
+    checkPrivateUse(site->range, target);
     if (target->compileTimeOnly && !context_.compileTime) {
         error(site, "sema.compileTimeOnly",
               "'" + target->selector + "' is @[compiletime]: call it from compile-time code, such as '@[compiletime] (…)' or a constant");
@@ -453,7 +475,7 @@ const Type* Analyzer::checkMetaQuery(const UnarySend* send, const Type* metaType
         std::vector<const FieldInfo*> fields;
         const std::vector<FieldInfo>& all = subject->kind == TypeKind::record ? subject->record->fields : subject->classInfo->fields;
         for (const FieldInfo& field : all) {
-            if (field.owner == nullptr || field.isPublic || canAccessField(&field)) {
+            if (field.owner == nullptr || field.isPublic || canUsePrivate(currentClass(), field.owner, true)) {
                 fields.push_back(&field);
             }
         }
@@ -464,10 +486,157 @@ const Type* Analyzer::checkMetaQuery(const UnarySend* send, const Type* metaType
         noteConstruct(fieldMeta);
         return result;
     }
+    if (isBlock(subject) || isCFunction(subject)) {
+        if (const Type* result = checkBlockMeta(send, subject)) {
+            return result;
+        }
+    }
     error(send->selectorRange, "sema.unknownMessage",
           "'meta' of '" + typeName(subject) + "' has no '" + selector +
-              "'; it knows size, alignment, typeName, name, type, count, members, elementType and fields");
+              "'; it knows size, alignment, typeName, name, type, count, members, elementType and fields" +
+              (isBlock(subject) || isCFunction(subject) ? ", and for a block parameters, resultType, context, escapes, escapeReason and representation"
+                                                        : ""));
     return types_.error();
+}
+
+const Type* Analyzer::checkBlockMeta(const UnarySend* send, const Type* subject)
+{
+    const std::string& selector = send->selector;
+    auto constant = [&](ConstValue value) {
+        const Type* type = value.type;
+        addSend(send, SendKind::constantValue, selector, subject, type);
+        model_.sends[send->id].value = makeConst(std::move(value));
+        return type;
+    };
+    auto text = [&](const std::string& s) {
+        ConstValue value;
+        value.type = types_.string();
+        value.text = s;
+        return value;
+    };
+    if (selector == "parameters") {
+        const Type* entry = types_.tupleOf({{"label", types_.string()}, {"typeName", types_.string()}});
+        ConstValue value;
+        value.type = types_.arrayOf(entry);
+        for (size_t i = 0; i < subject->params.size(); ++i) {
+            ConstValue parameter;
+            parameter.type = entry;
+            parameter.elements.push_back(text(i < subject->labels.size() ? subject->labels[i] : ""));
+            parameter.elements.push_back(text(typeName(subject->params[i])));
+            value.elements.push_back(parameter);
+        }
+        return constant(value);
+    }
+    if (selector == "resultType") {
+        const Type* result = subject->result != nullptr ? canonical(subject->result) : types_.voidType();
+        addSend(send, SendKind::metaInfo, typeName(result), result, types_.metaInfoOf(result));
+        return types_.metaInfoOf(result);
+    }
+    ConstValue placeholder;
+    if (selector == "context") {
+        placeholder.type = types_.arrayOf(types_.tupleOf({{"name", types_.string()}, {"held", types_.string()}}));
+    }
+    else if (selector == "escapes") {
+        placeholder.type = types_.boolType();
+    }
+    else if (selector == "escapeReason" || selector == "representation") {
+        placeholder = text("");
+    }
+    else {
+        return nullptr;
+    }
+    // Which block, and how it's compiled, are only known once the whole unit is checked.
+    auto meta = nodeCast<UnarySend>(send->receiver);
+    const SendInfo* metaSend = model_.sendOf(send->receiver);
+    if (meta == nullptr || meta->selector != "meta" || metaSend == nullptr || metaSend->kind != SendKind::metaInfo ||
+        model_.typeOf(meta->receiver)->kind == TypeKind::meta) {
+        error(send->selectorRange, "sema.invalidMeta",
+              "'meta " + selector + "' is about one block, so it needs the block itself, as in 'b meta " + selector + "', not its type");
+        return types_.error();
+    }
+    const Type* type = constant(placeholder);
+    auto answer = const_cast<ConstValue*>(model_.sends[send->id].value);
+    for (BlockMetaQuery& query : blockMetaQueries_) {
+        if (query.send == send) {
+            query.answer = answer;
+            return type;
+        }
+    }
+    blockMetaQueries_.push_back({send, meta->receiver, answer, nullptr});
+    return type;
+}
+
+const BlockInfo* Analyzer::metaBlock(const Node* value, int depth) const
+{
+    if (value == nullptr || depth > 16) {
+        return nullptr;
+    }
+    if (value->kind == NodeKind::blockLiteral) {
+        return model_.blockOf(value);
+    }
+    if (model_.blockContexts.count(value->id) != 0) {
+        return model_.blockOf(static_cast<const KeywordSend*>(value)->receiver);
+    }
+    if (value->kind == NodeKind::identifier) {
+        auto values = blockValues_.find(model_.localOf(value));
+        if (values != blockValues_.end() && values->second.size() == 1) {
+            return metaBlock(values->second.front(), depth + 1);
+        }
+    }
+    return nullptr;
+}
+
+void Analyzer::noteBlockValue(const LocalInfo* local, const Node* value)
+{
+    if (local != nullptr && (isBlock(local->type) || isCFunction(local->type))) {
+        blockValues_[local].push_back(value);
+    }
+}
+
+void Analyzer::resolveBlockMeta()
+{
+    for (BlockMetaQuery& query : blockMetaQueries_) {
+        query.block = metaBlock(query.value);
+        if (query.block == nullptr) {
+            error(query.send->selectorRange, "sema.invalidMeta",
+                  "'meta " + query.send->selector +
+                      "' needs to know which block this is: a block literal, or a variable given one once and never assigned "
+                      "again (a parameter or a field could hold any block of its type)");
+        }
+    }
+}
+
+void Analyzer::answerBlockMeta()
+{
+    for (const BlockMetaQuery& query : blockMetaQueries_) {
+        if (query.block == nullptr) {
+            continue;
+        }
+        const std::string& selector = query.send->selector;
+        if (selector == "context") {
+            const Type* entry = canonical(query.answer->type)->inner;
+            for (const LocalInfo* captured : query.block->captures) {
+                ConstValue item;
+                item.type = entry;
+                ConstValue name;
+                name.type = types_.string();
+                name.text = capturedName(captured);
+                ConstValue held = name;
+                held.text = captureHoldingName(captureHolding(model_, query.block, captured));
+                item.elements = {name, held};
+                query.answer->elements.push_back(item);
+            }
+        }
+        else if (selector == "escapes") {
+            query.answer->bits = blockEscapes(model_, query.block) ? 1 : 0;
+        }
+        else if (selector == "escapeReason") {
+            blockEscapes(model_, query.block, &query.answer->text);
+        }
+        else if (selector == "representation") {
+            query.answer->text = blockRepresentationName(blockRepresentation(model_, query.block));
+        }
+    }
 }
 
 // `FieldMeta { name; typeName; offset; size }`: the elements of `T meta fields` and `c fields`.
@@ -527,7 +696,7 @@ const Type* Analyzer::checkCompilerSend(const KeywordSend* send)
         check(argument, nullptr);
     }
     error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
-          "'compiler' understands 'error:', 'warning:' and 'note:'");
+          "'compiler' understands " + understoodMessages(types_.compilerObject()));
     return types_.error();
 }
 

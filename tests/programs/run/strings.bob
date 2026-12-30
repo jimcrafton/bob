@@ -18,7 +18,7 @@ program strings, 0.1.0
         check that: t = "héllo, wörld" and t <> s;
         check that: "abc" < "abd" and "ab" < "abc" and "b" > "abc";
         check that: (t startsWith: "hé") and (t endsWith: "rld") and (t includesSubstring: ", w");
-        check that: "" isEmpty and t isEmpty not;
+        check that: "" isEmpty and t isEmpty isFalse;
 
         # grapheme clusters: e + combining acute, a family emoji (ZWJ sequence), two flags
         accent := "e\u{301}";

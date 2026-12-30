@@ -9,6 +9,7 @@
 #include "objectModel.h"
 #include "platform.h"
 #include "runtimeInternal.h"
+#include "waiting.h"
 
 #include <cstddef>
 
@@ -24,14 +25,11 @@ volatile bool multithreaded = false;
 
 void SpinLock::lock()
 {
-    if (!multithreaded) {
+    // Hosted, C may call in on a thread of its own while a lock is held.
+    if (!multithreaded && !platformHasThreads) {
         return;
     }
-    while (atomic::exchange(&word_, 1) != 0) {
-        while (word_ != 0) {
-            atomic::spinPause();
-        }
-    }
+    lockWord(&word_);
     held_ = true;
 }
 
@@ -39,7 +37,7 @@ void SpinLock::unlock()
 {
     if (held_) {
         held_ = false;
-        atomic::exchange(&word_, 0);
+        unlockWord(&word_);
     }
 }
 
@@ -52,21 +50,27 @@ using namespace bob::runtime;
 struct BobTurnWaiter {
     BobTurnWaiter* next;
     BobTask* task;
-    int64_t event;
+    Signal ready;
     uint64_t thread;
     const char* what;
 };
 
 namespace {
 
+Signal& finished(BobTask* task)
+{
+    static_assert(sizeof(Signal) == sizeof(task->done));
+    return *reinterpret_cast<Signal*>(&task->done);
+}
+
 void destroyTask(void* object)
 {
     auto* task = static_cast<BobTask*>(object);
-    if (task->done != 0 && task->resultType != nullptr && task->resultType->release != nullptr) {
+    if (finished(task).isSet() && task->resultType != nullptr && task->resultType->release != nullptr) {
         task->resultType->release(task->result);
     }
     bobRelease(task->environment);
-    platformEventClose(task->event);
+    platformThreadHandleClose(task->threadHandle);
 }
 
 // Tasks started and not yet past their last release, and those of them already
@@ -75,14 +79,20 @@ void destroyTask(void* object)
 volatile uint32_t tasksRunning = 0;
 volatile uint32_t tasksFinishing = 0;
 
+void writeError(const char* text);
 void turnClaim(BobTurn* turn, const char* what);
 void turnLeave(BobTurn* turn);
 
 // On the task's own thread: run the block, publish the result, let go. A task
 // queued on a @[shareable] object was handed its turn; it runs inside it.
-void taskMain(void* argument)
+void taskMain(void* argument, int32_t apartment = bob::abi::threadOptionUnset)
 {
     auto* task = static_cast<BobTask*>(argument);
+    const bool inApartment = apartment != bob::abi::threadOptionUnset;
+    if (inApartment && !platformApartmentOpen(apartment)) {
+        writeError("bob: COM couldn't be set up on a new thread for its 'ThreadOptions apartment:'\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::threadNotStarted));
+    }
     if (task->turn != nullptr) {
         turnClaim(task->turn, task->what);
         task->run(task);
@@ -96,15 +106,27 @@ void taskMain(void* argument)
     void* environment = task->environment;
     task->environment = nullptr;
     bobRelease(environment);
+    ThreadState* state = currentThreadState();
+    // One sent to an executor doesn't end the thread that runs it.
+    const bool endsThread = state->ownThread && task->executor == nullptr;
+    if (endsThread) {
+        releaseThreadLocals(state);
+    }
     atomic::fetchAdd(&tasksFinishing, 1);
-    atomic::exchange(&task->done, 1);
-    platformEventSet(task->event);
+    finished(task).set();
     bobRelease(task);
+    if (endsThread) {
+        releaseThreadLocals(state);   // a result's `destroy` may have made some again
+    }
+    // Last: what the block captured and a result nobody kept may be COM objects.
+    if (inApartment) {
+        platformApartmentClose();
+    }
     atomic::fetchAdd(&tasksRunning, static_cast<uint32_t>(-1));
     atomic::fetchAdd(&tasksFinishing, static_cast<uint32_t>(-1));
 }
 
-// A pool of workers sleeping on a semaphore that counts queued tasks (design §10.4
+// A pool of workers sleeping until a task is queued (design §10.4
 // decision 9), first in, first out.
 // - The default pool has one worker per processor, started on first use. One of
 //   its workers that blocks in `wait` is replaced while it waits, so a task waiting
@@ -117,7 +139,7 @@ void taskMain(void* argument)
 // A worker's thread value is its pool.
 struct Pool {
     SpinLock lock;
-    int64_t semaphore;
+    Arrivals arrivals;
     uint32_t target;
     uint32_t workers;
     uint32_t blocked;
@@ -132,14 +154,14 @@ struct Pool {
 Pool defaultPool;
 volatile bool defaultReady = false;
 bool defaultFailed = false;
-bool threadsBegun = false;
 
-// The first task or pool is made on the main thread, before any other exists.
+// Before the program's first task or pool, or a thread that C started (attachThread), whichever is first.
 void beginThreads()
 {
-    if (!threadsBegun) {
-        platformSetThreadValue(&mainThreadState);
-        threadsBegun = true;
+    if (!multithreaded) {
+        if (platformThreadValue() == nullptr) {
+            platformSetThreadValue(&mainThreadState);
+        }
         multithreaded = true;
     }
 }
@@ -154,6 +176,8 @@ SpinLock registryLock;
 ThreadState* registry = &mainThreadState;
 int64_t endedObjects = 0;
 int64_t endedBytes = 0;
+// `main` has returned: a worker woken without a task lets go of its @[threadLocal] values.
+volatile bool programEnding = false;
 
 void* popTask(Pool* pool)
 {
@@ -185,7 +209,6 @@ void pushTask(Pool* pool, void* task)
 void releasePool(Pool* pool)
 {
     if (atomic::fetchAdd(&pool->references, static_cast<uint32_t>(-1)) == 1) {
-        platformSemaphoreClose(pool->semaphore);
         if (pool->queue != nullptr) {
             platformFree(pool->queue);
         }
@@ -194,12 +217,28 @@ void releasePool(Pool* pool)
 }
 
 // A task on a thread of its own.
-void taskThread(void* argument)
+void runTaskThread(void* argument, int32_t apartment)
 {
     ThreadState state{};
+    state.ownThread = true;
     beginThreadState(&state);
-    taskMain(argument);
+    taskMain(argument, apartment);
     endThreadState(&state);
+}
+
+void taskThread(void* argument)
+{
+    runTaskThread(argument, bob::abi::threadOptionUnset);
+}
+
+void staTaskThread(void* argument)
+{
+    runTaskThread(argument, static_cast<int32_t>(bob::abi::ComApartment::sta));
+}
+
+void mtaTaskThread(void* argument)
+{
+    runTaskThread(argument, static_cast<int32_t>(bob::abi::ComApartment::mta));
 }
 
 void workerLoop(Pool* pool);
@@ -210,17 +249,28 @@ void poolWorker(void* argument)
     state.pool = argument;
     beginThreadState(&state);
     workerLoop(static_cast<Pool*>(argument));
+    releaseThreadLocals(&state);
     endThreadState(&state);
 }
 
 void workerLoop(Pool* pool)
 {
     for (;;) {
-        platformSemaphoreWait(pool->semaphore);
+        if (!pool->arrivals.take()) {
+            if (programEnding) {
+                releaseThreadLocals(currentThreadState());
+            }
+            continue;
+        }
         pool->lock.lock();
         void* task = pool->count != 0 ? popTask(pool) : nullptr;
         pool->lock.unlock();
+        // One more arrives for each worker once the pool is closed.
         if (task == nullptr) {
+            {
+                LockScope scope(registryLock);
+                currentThreadState()->pool = nullptr;
+            }
             releasePool(pool);
             return;
         }
@@ -245,7 +295,7 @@ void addWorker(Pool* pool)
     if (!pool->replacesBlocked) {
         atomic::fetchAdd(&pool->references, 1);
     }
-    if (platformThreadStart(poolWorker, pool)) {
+    if (platformThreadStart(poolWorker, pool, nullptr, nullptr) == ThreadStart::started) {
         ++pool->workers;
     }
     else if (!pool->replacesBlocked) {
@@ -262,7 +312,6 @@ bool ensureDefaultPool()
     LockScope scope(defaultPool.lock);
     if (!defaultReady && !defaultFailed) {
         defaultPool.replacesBlocked = true;
-        defaultPool.semaphore = platformSemaphoreCreate();
         defaultPool.target = platformProcessorCount();
         for (uint32_t i = 0; i < defaultPool.target; ++i) {
             addWorker(&defaultPool);
@@ -278,7 +327,79 @@ void enqueue(Pool* pool, BobTask* task)
     pool->lock.lock();
     pushTask(pool, task);
     pool->lock.unlock();
-    platformSemaphoreRelease(pool->semaphore);
+    pool->arrivals.add();
+}
+
+}
+
+namespace bob::runtime {
+
+WorkerSleeps::WorkerSleeps() : pool_(nullptr)
+{
+    Pool* pool = currentPool();
+    if (pool == nullptr || !pool->replacesBlocked) {
+        return;
+    }
+    pool_ = pool;
+    LockScope scope(pool->lock);
+    ++pool->blocked;
+    if (pool->workers - pool->blocked < pool->target) {
+        addWorker(pool);
+    }
+}
+
+WorkerSleeps::~WorkerSleeps()
+{
+    if (auto* pool = static_cast<Pool*>(pool_)) {
+        LockScope scope(pool->lock);
+        --pool->blocked;
+    }
+}
+
+ThreadState mainThreadState;
+
+namespace {
+
+volatile uint32_t attachedThreads = 0;
+
+// On the thread itself, as it ends. False when that isn't so: a fiber was deleted from elsewhere, and the
+// thread may go on.
+bool detachThread(void* room)
+{
+    if (platformThreadValue() != room) {
+        return false;
+    }
+    auto* state = static_cast<ThreadState*>(room);
+    releaseThreadLocals(state);
+    endThreadState(state);
+    platformSetThreadValue(nullptr);
+    atomic::fetchAdd(&attachedThreads, static_cast<uint32_t>(-1));
+    return true;
+}
+
+// A thread bob didn't start gets a state of its own (docs/semantics.md "Threads that C started").
+ThreadState* attachThread()
+{
+    auto* state = static_cast<ThreadState*>(platformThreadRoom(sizeof(ThreadState), detachThread));
+    if (state == nullptr) {
+        writeError("bob: the system had no room to register a thread that C started\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
+    }
+    if (!multithreaded) {
+        multithreaded = true;
+        settleMethodCaches();
+    }
+    state->attached = true;
+    atomic::fetchAdd(&attachedThreads, 1);
+    beginThreadState(state);
+    return state;
+}
+
+}
+
+uint32_t runningTasks()
+{
+    return tasksRunning;
 }
 
 BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
@@ -294,8 +415,10 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     task->turn = nullptr;
     task->what = nullptr;
     task->pool = nullptr;
+    task->threadHandle = 0;
+    task->executor = nullptr;
+    task->nextQueued = nullptr;
     bobRetain(environment);
-    task->event = platformEventCreate();
     multithreaded = true;
     // The runner's own reference, released when the block has run.
     bobRetain(task);
@@ -303,46 +426,18 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     return task;
 }
 
-// Waits on an event; a default-pool worker that blocks is replaced for as long as it waits.
-bool waitBlocking(int64_t event, int64_t timeoutNanoseconds)
+void runQueuedTask(BobTask* task)
 {
-    Pool* pool = currentPool();
-    bool compensate = timeoutNanoseconds != 0 && pool != nullptr && pool->replacesBlocked;
-    if (compensate) {
-        LockScope scope(pool->lock);
-        ++pool->blocked;
-        if (pool->workers - pool->blocked < pool->target) {
-            addWorker(pool);
-        }
-    }
-    bool set = platformEventWait(event, timeoutNanoseconds);
-    if (compensate) {
-        LockScope scope(pool->lock);
-        --pool->blocked;
-    }
-    return set;
+    taskMain(task);
 }
-
-}
-
-namespace bob::runtime {
-
-bool waitForEvent(int64_t event, int64_t timeoutNanoseconds)
-{
-    return waitBlocking(event, timeoutNanoseconds);
-}
-
-uint32_t runningTasks()
-{
-    return tasksRunning;
-}
-
-ThreadState mainThreadState;
 
 ThreadState* lookupThreadState()
 {
     auto* state = static_cast<ThreadState*>(platformThreadValue());
-    return state != nullptr ? state : &mainThreadState;
+    if (state != nullptr) {
+        return state;
+    }
+    return platformHasThreads ? attachThread() : &mainThreadState;
 }
 
 void beginThreadState(ThreadState* state)
@@ -398,6 +493,18 @@ void dispatch(BobTask* task)
     enqueue(&defaultPool, task);
 }
 
+void wakeHolders()
+{
+    LockScope scope(registryLock);
+    for (const ThreadState* state = registry; state != nullptr; state = state->next) {
+        if (state->newestLocal == nullptr || state->pool == nullptr) {
+            continue;
+        }
+        // One about to sleep misses it: bobTasksQuiesce asks again.
+        static_cast<Pool*>(state->pool)->arrivals.wakeAll();
+    }
+}
+
 struct BobTaskPool {
     BobObjectHeader header;
     // Null when the platform has no threads: its tasks then run in place.
@@ -414,7 +521,7 @@ void destroyTaskPool(void* object)
     uint32_t workers = pool->workers;
     pool->lock.unlock();
     for (uint32_t i = 0; i < workers; ++i) {
-        platformSemaphoreRelease(pool->semaphore);
+        pool->arrivals.add();
     }
     releasePool(pool);
 }
@@ -438,16 +545,12 @@ void writeError(const char* text)
 
 void lockGuard(BobTurn* turn)
 {
-    while (atomic::exchange(&turn->guard, 1) != 0) {
-        while (turn->guard != 0) {
-            atomic::spinPause();
-        }
-    }
+    lockWord(&turn->guard);
 }
 
 void unlockGuard(BobTurn* turn)
 {
-    atomic::exchange(&turn->guard, 0);
+    unlockWord(&turn->guard);
 }
 
 void append(BobTurn* turn, BobTurnWaiter* waiter)
@@ -488,7 +591,7 @@ void turnLeave(BobTurn* turn)
     if (next->task == nullptr) {
         turn->owner = next->thread;
         unlockGuard(turn);
-        platformEventSet(next->event);
+        next->ready.set();
         return;
     }
     turn->owner = pendingOwner;
@@ -501,6 +604,23 @@ void turnLeave(BobTurn* turn)
 }
 
 extern "C" {
+
+static void startTaskThread(BobTask* task, void (*entry)(void*), const ThreadOptions* options)
+{
+    switch (platformThreadStart(entry, task, options, &task->threadHandle)) {
+    case ThreadStart::started:
+        return;
+    case ThreadStart::none:
+        taskMain(task);
+        return;
+    case ThreadStart::badProcessor:
+        writeError("bob: 'ThreadOptions processors:' has a processor this program can't use\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
+    case ThreadStart::failed:
+        writeError("bob: the system couldn't create a thread for 'startOnNewThread'\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::threadNotStarted));
+    }
+}
 
 BobClass bobTaskClass = {nullptr, nullptr, 0, destroyTask, nullptr, 0, 0, nullptr};
 BobClass bobTaskPoolClass = {nullptr, nullptr, 0, destroyTaskPool, nullptr, 0, 0, nullptr};
@@ -525,7 +645,6 @@ void* bobTaskPoolCreate(int64_t threads)
     auto* object = static_cast<BobTaskPool*>(bobAllocBuffer(&bobTaskPoolClass, sizeof(BobTaskPool)));
     beginThreads();
     auto* pool = static_cast<Pool*>(platformAllocate(sizeof(Pool)));
-    pool->semaphore = platformSemaphoreCreate();
     pool->target = static_cast<uint32_t>(threads);
     pool->references = 1;
     {
@@ -565,9 +684,29 @@ void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, vo
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
     BobTask* task = newTask(run, function, environment, resultSize, resultType);
-    if (!platformThreadStart(taskThread, task)) {
-        taskMain(task);
+    startTaskThread(task, taskThread, nullptr);
+    return task;
+}
+
+void* bobTaskStartThreadWith(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType,
+                             const BobStr* name, int64_t stackSize, int32_t priority, const int64_t* processors, uint64_t processorCount,
+                             int32_t apartment)
+{
+    if (stackSize < 0) {
+        writeError("bob: 'ThreadOptions stackSize:' takes a number of bytes, or 0 for the default\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
     }
+    ThreadOptions options{stringBytes(name), stringCount(name), static_cast<uint64_t>(stackSize), priority, 0};
+    for (uint64_t i = 0; i < processorCount; ++i) {
+        if (processors[i] < 0 || processors[i] > 63) {
+            writeError("bob: 'ThreadOptions processors:' takes numbers from 0 to 63\n");
+            bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
+        }
+        options.processors |= uint64_t(1) << processors[i];
+    }
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    const bool sta = apartment == static_cast<int32_t>(bob::abi::ComApartment::sta);
+    startTaskThread(task, apartment == bob::abi::threadOptionUnset ? taskThread : sta ? staTaskThread : mtaTaskThread, &options);
     return task;
 }
 
@@ -576,7 +715,7 @@ void* bobTaskStartThread(void (*run)(void* task), void* function, void* environm
 bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
 {
     auto* task = static_cast<BobTask*>(object);
-    if (task->done != 0) {
+    if (finished(task).isSet()) {
         return true;
     }
     // Queued behind the message that's waiting: it can never start.
@@ -588,14 +727,22 @@ bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
         writeError("', which is queued behind it on the same object; answer the Task instead of waiting\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnQueue));
     }
+    // Queued on the executor that this thread runs: it can't start until this returns.
+    if (task->executor != nullptr && timeoutNanoseconds != 0 && executorRunsHere(task->executor)) {
+        writeError("bob: the thread that runs '");
+        writeError(task->executor->name);
+        writeError("' is waiting for '");
+        writeError(task->what);
+        writeError("', which is queued for that same thread; answer the Task instead of waiting, or send a plain (not @[async]) message\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnQueue));
+    }
     // The only worker of its pool, waiting for a task only that worker could run.
     if (task->pool != nullptr && timeoutNanoseconds < 0 && task->pool == currentPool() && static_cast<Pool*>(task->pool)->target == 1) {
         writeError("bob: a task on a 'TaskPool threads: 1' is waiting for a task queued behind it on the same pool, which can't start until "
                    "the first one finishes; start it on another pool, or answer the Task instead of waiting\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnPool));
     }
-    waitBlocking(task->event, timeoutNanoseconds);
-    return task->done != 0;
+    return finished(task).wait(timeoutNanoseconds);
 }
 
 // A plain send from outside a @[shareable] object: wait for the turn (first come,
@@ -626,11 +773,10 @@ void bobTurnEnter(void* object, const char* what)
         unlockGuard(turn);
         return;
     }
-    BobTurnWaiter waiter{nullptr, nullptr, platformEventCreate(), me, what};
+    BobTurnWaiter waiter{nullptr, nullptr, {}, me, what};
     append(turn, &waiter);
     unlockGuard(turn);
-    waitBlocking(waiter.event, -1);
-    platformEventClose(waiter.event);
+    waiter.ready.wait(-1);
 }
 
 void bobTurnLeave(void* object)
@@ -671,7 +817,7 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
         return task;
     }
     auto* waiter = static_cast<BobTurnWaiter*>(platformAllocate(sizeof(BobTurnWaiter)));
-    *waiter = BobTurnWaiter{nullptr, task, 0, 0, what};
+    *waiter = BobTurnWaiter{nullptr, task, {}, 0, what};
     append(turn, waiter);
     unlockGuard(turn);
     return task;
@@ -700,9 +846,58 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::destroyCopy));
 }
 
+uint64_t bobTaskNativeHandle(void* object)
+{
+    const int64_t handle = static_cast<BobTask*>(object)->threadHandle;
+    if (handle == 0) {
+        writeError("bob: only a task started with 'startOnNewThread' has a thread of its own, and so a native handle\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(handle);
+}
+
+uint64_t bobThreadNativeHandle()
+{
+    const int64_t handle = platformThreadHandle();
+    if (handle == 0) {
+        writeError("bob: the system gave no handle for the current thread\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(handle);
+}
+
+uint64_t bobNativeHandleDuplicate(uint64_t handle)
+{
+    const int64_t made = platformThreadHandleDuplicate(static_cast<int64_t>(handle));
+    if (made == 0) {
+        writeError("bob: the system couldn't duplicate a thread's native handle\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(made);
+}
+
+uint64_t bobNativeHandleCheck(uint64_t handle)
+{
+    if (handle == 0) {
+        writeError("bob: this 'NativeThread' has no handle; 'duplicateNativeHandle' makes one that does\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return handle;
+}
+
+void bobNativeHandleClose(uint64_t handle)
+{
+    platformThreadHandleClose(static_cast<int64_t>(handle));
+}
+
+uint64_t bobThreadCurrent()
+{
+    return platformThreadNumber();
+}
+
 bool bobTaskIsDone(void* object)
 {
-    return static_cast<BobTask*>(object)->done != 0;
+    return finished(static_cast<BobTask*>(object)).isSet();
 }
 
 // Used only by the code that runs the `Tasks run:` block, so it needs no lock.
@@ -758,14 +953,43 @@ void bobTaskGroupWait(void* object)
     platformFree(group);
 }
 
-// At exit: let finished tasks complete their last release; true when no task
-// is still running (only then does the leak report mean anything).
+// At exit: let finished tasks complete their last release, and idle workers release their
+// @[threadLocal] values; true when no task is still running (only then does the leak
+// report mean anything).
 bool bobTasksQuiesce()
 {
-    while (tasksFinishing != 0) {
-        atomic::spinPause();
+    programEnding = true;
+    for (;;) {
+        uint32_t looks = 0;
+        while (const uint32_t finishing = tasksFinishing) {
+            if (++looks < 1000) {
+                atomic::spinPause();
+            }
+            else {
+                platformWaitWhile(&tasksFinishing, finishing, 1000000);
+            }
+        }
+        if (tasksRunning != 0 || threadLocalHolders() == 0) {
+            break;
+        }
+        wakeHolders();
+        const uint32_t never = 0;
+        platformWaitWhile(&never, 0, 1000000);
     }
-    return tasksRunning == 0;
+    // A thread of C's that's still there may hold values, or be running bob code.
+    return tasksRunning == 0 && attachedThreads == 0;
+}
+
+void bobThreadMain()
+{
+    platformSetThreadValue(&mainThreadState);
+}
+
+void bobThreadEnter()
+{
+    if (!platformThreadHasValue()) {
+        lookupThreadState();
+    }
 }
 
 }

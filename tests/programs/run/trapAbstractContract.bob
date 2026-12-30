@@ -1,0 +1,17 @@
+# expect-exit: 101
+# expect-stderr: bob: precondition failed in 'Shape grow:': grow by something (trapAbstractContract.bob:7:48)
+program trapAbstractContract, 0.1.0
+{
+    # The contract of a message without a body is checked in the class that defines it.
+    class Shape {
+        msg grow: (by: int64) -> int64 { pre { check that: by > 0 because: "grow by something"; } }
+    }
+    class Circle inherits Shape {
+        msg grow: (by: int64) -> int64 { return by; }
+    }
+
+    msg main: (args: array) -> int32 {
+        c: Circle;
+        return (c grow: 0) asInt32;
+    }
+}

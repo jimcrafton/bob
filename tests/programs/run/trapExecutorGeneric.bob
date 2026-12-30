@@ -1,0 +1,21 @@
+# expect-exit: 101
+# expect-stderr: 'size' needs the executor 'ui', whose 'run:' has ended
+# A block made in a generic class on `ui` is checked when it runs, as any other is.
+program trapExecutorGeneric
+{
+    @[executor] ui;
+    @[runsOn: ui] class Label { public { title: string; } msg size -> int64 { return title bytes count; } }
+    generic [T: type] {
+        @[runsOn: ui] class Box {
+            public { value: T; }
+            msg sizer -> block { -> int64 } { label := Label title: "abc"; return { return label size; }; }
+        }
+    }
+    @[alias] type Boxed := Box of: int64;
+
+    msg main -> int32
+    {
+        sizer := ui run: { return (Boxed value: 1) sizer; };
+        return (sizer run) asInt32;
+    }
+}

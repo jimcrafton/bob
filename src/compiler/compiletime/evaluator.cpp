@@ -1,6 +1,7 @@
 #include "compiletime/evaluator.h"
 
 #include "abi.h"
+#include "analyzer.h"
 #include "bobRuntime.h"
 #include "codegen/codeGenerator.h"
 #include "hostedRuntime.h"
@@ -58,6 +59,8 @@ const char* trapText(int32_t reason)
         return "out of memory";
     case abi::TrapReason::doesNotUnderstand:
         return "message not understood";
+    case abi::TrapReason::changedWhileSorted:
+        return "changed an array while it was being sorted";
     case abi::TrapReason::linkedLater:
         return "a call to a C function that only the final program links in";
     default:
@@ -70,11 +73,13 @@ const char* trapText(int32_t reason)
 // imported module's library supplies come from objects or libraries given to the
 // final link: each stands in as a function that stops the evaluation and names itself.
 // So do an imported bob DLL's symbols (`bob.M.…`, `class.M.…`): its code runs against
-// bobrt.dll, so the JIT doesn't load it.
+// bobrt.dll, so the JIT doesn't load it. So do those of a module whose library isn't there, which `--make`
+// may still be compiling, and those of a module built for another system than bobc runs on (design §11.7,
+// LD5), its data included: a class there answers every send with the same stop.
 class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
 public:
-    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> dllPrefixes)
-        : jit_(jit), imports_(std::move(imports)), dllPrefixes_(std::move(dllPrefixes))
+    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> prefixes, std::set<std::string> otherTargetData)
+        : jit_(jit), imports_(std::move(imports)), prefixes_(std::move(prefixes)), otherTargetData_(std::move(otherTargetData))
     {
     }
 
@@ -91,18 +96,23 @@ public:
         bool any = false;
         for (const auto& [name, flags] : symbols) {
             std::string symbol = (*name).str();
-            bool fromDll = false;
-            for (const std::string& prefix : dllPrefixes_) {
-                fromDll = fromDll || llvm::StringRef(symbol).starts_with(prefix);
+            bool fromModule = false;
+            for (const std::string& prefix : prefixes_) {
+                fromModule = fromModule || llvm::StringRef(symbol).starts_with(prefix);
             }
-            if (imports_.count(symbol) == 0 && !fromDll) {
+            if (imports_.count(symbol) == 0 && !fromModule) {
                 continue;
             }
-            auto stub = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), false), llvm::GlobalValue::ExternalLinkage, symbol,
-                                               module.get());
+            const bool isData = otherTargetData_.count(symbol) != 0;
+            auto stub = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), false),
+                                               isData ? llvm::GlobalValue::PrivateLinkage : llvm::GlobalValue::ExternalLinkage,
+                                               isData ? symbol + ".unavailable" : symbol, module.get());
             builder.SetInsertPoint(llvm::BasicBlock::Create(*context, "entry", stub));
             builder.CreateCall(report, {builder.CreateGlobalString(symbol, "name")});
             builder.CreateUnreachable();
+            if (isData) {
+                addData(*module, symbol, stub);
+            }
             any = true;
         }
         if (!any) {
@@ -112,9 +122,30 @@ public:
     }
 
 private:
+    // What a class's global holds (BobClass, objectModel.h) with nothing in it but `stub` for each message it may be
+    // sent. Any other data is zeros.
+    static void addData(llvm::Module& module, const std::string& symbol, llvm::Function* stub)
+    {
+        constexpr size_t slots = 1024;
+        llvm::LLVMContext& context = module.getContext();
+        llvm::Type* ptr = llvm::PointerType::get(context, 0);
+        const std::vector<llvm::Constant*> stubs(slots, stub);
+        llvm::ArrayType* tableType = llvm::ArrayType::get(ptr, slots);
+        llvm::Constant* table = llvm::ConstantArray::get(tableType, stubs);
+        auto classTable = new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table, symbol + ".table");
+        static_assert(offsetof(BobClass, classTable) + sizeof(void*) == sizeof(BobClass), "the vtable follows the class table");
+        llvm::ArrayType* before = llvm::ArrayType::get(llvm::Type::getInt64Ty(context), offsetof(BobClass, classTable) / 8);
+        llvm::StructType* type = llvm::StructType::get(context, {before, ptr, tableType});
+        llvm::Constant* value = llvm::StringRef(symbol).starts_with("class.")
+                                    ? llvm::ConstantStruct::get(type, {llvm::Constant::getNullValue(before), classTable, table})
+                                    : llvm::Constant::getNullValue(type);
+        new llvm::GlobalVariable(module, type, false, llvm::GlobalValue::ExternalLinkage, value, symbol);
+    }
+
     llvm::orc::LLJIT& jit_;
     std::set<std::string> imports_;
-    std::vector<std::string> dllPrefixes_;
+    std::vector<std::string> prefixes_;
+    std::set<std::string> otherTargetData_;
 };
 
 // A bare literal (`@[constant] WM_PAINT := 15;`) is its own value, so it needs no JIT
@@ -273,8 +304,8 @@ ConstValue readValue(const uint8_t* address, const Type* type)
 
 class Evaluator {
 public:
-    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics)
-        : unit_(unit), model_(model), diagnostics_(diagnostics)
+    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
+        : unit_(unit), model_(model), diagnostics_(diagnostics), target_(target), verifyIr_(verifyIr)
     {
     }
 
@@ -307,6 +338,7 @@ private:
                 if (!classes.insert(c).second) {
                     continue;
                 }
+                addModule(c->origin.module);
                 pending.push_back(c->initializer);
                 pending.push_back(c->initMessage);
                 for (const sema::FieldInfo& field : c->fields) {
@@ -323,6 +355,9 @@ private:
             if (message == nullptr || !seen.insert(message).second) {
                 continue;
             }
+            addModule(message->origin.module != nullptr ? message->origin.module
+                      : message->owner != nullptr       ? message->owner->origin.module
+                                                        : nullptr);
             for (sema::ConstantInfo* constant : message->constantsUsed) {
                 result.push_back(constant->item);
             }
@@ -333,9 +368,9 @@ private:
             }
             for (const sema::MessageInfo* target : message->calls) {
                 pending.push_back(target);
-                if (target->isInstance) {
+                if (target->isInstance || target->self != nullptr) {
                     for (const auto& other : model_.messages) {
-                        if (other->isInstance && other->selector == target->selector) {
+                        if (other->isInstance == target->isInstance && other->selector == target->selector) {
                             pending.push_back(other.get());
                         }
                     }
@@ -346,6 +381,18 @@ private:
             }
         }
         return result;
+    }
+
+    void addModule(const sema::ModuleInfo* module)
+    {
+        // The core is part of the compiler.
+        if (module == nullptr || model_.moduleNamed(module->name) != module) {
+            return;
+        }
+        model_.modulesRun.insert(module->name);
+        for (const auto& [name, fingerprint] : module->dependencies) {
+            model_.modulesRun.insert(name);
+        }
     }
 
     std::string describe(const CompileTimeItem* item) const
@@ -390,6 +437,19 @@ private:
         return false;
     }
 
+    // The imported module a generated symbol belongs to (`bob.core.io.…` is core.io's, not core's), or null.
+    const sema::ModuleInfo* ownerOf(llvm::StringRef symbol) const
+    {
+        const sema::ModuleInfo* owner = nullptr;
+        for (const auto& module : model_.modules) {
+            const bool isIts = symbol.starts_with("bob." + module->name + ".") || symbol.starts_with("class." + module->name + ".");
+            if (isIts && (owner == nullptr || module->name.size() > owner->name.size())) {
+                owner = module.get();
+            }
+        }
+        return owner;
+    }
+
     bool execute(CompileTimeItem* item)
     {
         if (item->kind != CompileTimeItem::Kind::block) {
@@ -410,10 +470,13 @@ private:
         if (llvm::Error error = (*jit)->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)))) {
             return fail(item, llvm::toString(std::move(error)));
         }
+        if (needsMissingLibrary(model_, target_)) {
+            return fail(item, "it runs code of an imported module that has an interface but no compiled code next to it");
+        }
         // Compile-time code may call into imported modules: load their code too.
         for (const auto& module : model_.modules) {
             // A bob DLL's code runs against bobrt.dll, not the compiler's runtime.
-            if (module->libraryPath.empty() || !module->dll.empty()) {
+            if (module->libraryPath.empty() || !module->dll.empty() || target_ != hostSystem) {
                 continue;
             }
             if (llvm::StringRef(module->libraryPath).ends_with(".lib")) {
@@ -436,23 +499,32 @@ private:
                 imports.insert(message->cSymbol);
             }
         }
-        std::vector<std::string> dllPrefixes;
+        std::vector<std::string> prefixes;
         for (const auto& module : model_.modules) {
-            if (!module->dll.empty()) {
-                dllPrefixes.push_back("bob." + module->name + ".");
-                dllPrefixes.push_back("class." + module->name + ".");
+            if (!module->dll.empty() || module->libraryPath.empty() || target_ != hostSystem) {
+                prefixes.push_back("bob." + module->name + ".");
+                prefixes.push_back("class." + module->name + ".");
             }
         }
-        (*jit)->getMainJITDylib().addGenerator(std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(dllPrefixes)));
 
         const std::string thunk = "bob.compiletime.thunk";
         auto context = std::make_unique<llvm::LLVMContext>();
         std::unique_ptr<llvm::Module> module =
             codegen::generateEvaluationModule(unit_, model_, *context, (*jit)->getDataLayout().getStringRepresentation(),
                                               (*jit)->getTargetTriple().str(), item, thunk);
+        std::set<std::string> otherTargetData;
+        if (target_ != hostSystem) {
+            for (const llvm::GlobalVariable& global : module->globals()) {
+                if (global.isDeclaration()) {
+                    otherTargetData.insert(global.getName().str());
+                }
+            }
+        }
+        (*jit)->getMainJITDylib().addGenerator(
+            std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData)));
         std::string problems;
         llvm::raw_string_ostream stream(problems);
-        if (llvm::verifyModule(*module, &stream)) {
+        if (verifyIr_ && llvm::verifyModule(*module, &stream)) {
             return fail(item, "internal error, invalid code was generated:\n" + problems);
         }
         if (llvm::Error error = (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(context)))) {
@@ -484,6 +556,12 @@ private:
         if (result.timedOut) {
             return fail(item, "it ran for more than " + std::to_string(timeoutMilliseconds / 1000) + " seconds (an endless loop?)");
         }
+        if (const sema::ModuleInfo* owner = target_ != hostSystem && !result.completed ? ownerOf(result.unavailable) : nullptr) {
+            diagnostics_.error(item->node->range, "compiletime.otherTarget",
+                               "couldn't run " + describe(item) + ": it needs code from module '" + owner->name + "', which is compiled for " +
+                                   targetName(target_) + ", and compile-time code runs on " + targetName(hostSystem) + ", where bobc does");
+            return false;
+        }
         if (!result.completed) {
             std::string detail = result.output.empty() ? "" : " (" + result.output.substr(0, result.output.find('\n')) + ")";
             return fail(item, std::string("it trapped: ") + trapText(result.trapReason) + detail);
@@ -501,18 +579,30 @@ private:
     const ast::Unit* unit_;
     sema::SemanticModel& model_;
     DiagnosticEngine& diagnostics_;
+    const TargetSystem target_;
+    const bool verifyIr_;
     std::map<const CompileTimeItem*, int> state_;
 };
 
 }
 
-bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics)
+bool needsMissingLibrary(const sema::SemanticModel& model, TargetSystem target)
+{
+    // Another system's code never runs here, so its library isn't waited for.
+    return target == hostSystem &&
+           std::any_of(model.modules.begin(), model.modules.end(),
+                       [&](const auto& module) { return module->dll.empty() && module->libraryPath.empty() && model.modulesRun.count(module->name) != 0; });
+}
+
+bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
 {
     if (model.compileTimeItems.empty()) {
         return true;
     }
-    Evaluator evaluator(unit, model, diagnostics);
-    return evaluator.run();
+    Evaluator evaluator(unit, model, diagnostics, target, verifyIr);
+    const bool ok = evaluator.run();
+    sema::reportCopiesAtUses(model, diagnostics);
+    return ok;
 }
 
 }

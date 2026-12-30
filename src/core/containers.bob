@@ -1,0 +1,482 @@
+# The messages of arrays and slices that bob's core has in bob (docs/semantics.md, "The core"); the compiler still has the
+# others built in. bobc reads this before every unit, and each unit makes its own copy of what it uses, for the types it uses.
+#
+# What `implementation` declares can only be sent from here: a program doesn't see it, and may use the same names.
+#
+# One sort does all three: a slice sorts what it's a view of, and the arrays sort a view of their elements. Only here can a
+# slice hold strings and objects.
+#
+# The sort is ported from the MSVC STL, stl/inc/algorithm: _Sort_unchecked and what it calls.
+#   Copyright (c) Microsoft Corporation.
+#   SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Iterators became indices, and `last` is one past the end, as there.
+# The partition isn't from there: it makes no jump that depends on a comparison (docs/benchmarks.md "Sorting").
+#
+# It's here twice, for `<` and for a block, because `<` needs no call and no count of references. Keep them alike; the
+# test Core.BothSortsAreAlike checks it.
+module core.containers, 1.0.0
+{
+    interface {
+        generic [T: type] {
+            requires T { msg < (other: T) -> bool; }
+            extends array of: T {
+                # The smallest first. Equal elements may change places.
+                @[mutating] msg sort {
+                    if self count > 1 {
+                        # The variable is empty meanwhile, so nothing else can change what the view reaches.
+                        items := self detached;
+                        (items elements) sort;
+                        self reattach: items;
+                    }
+                }
+            }
+        }
+
+        generic [T: type] {
+            extends array of: T {
+                # `before` says whether its first element goes before its second one. Equal elements may change places.
+                @[mutating] msg sort: (before: block { T, T -> bool }) {
+                    if self count > 1 {
+                        # The variable is empty meanwhile, so nothing else can change what the view reaches.
+                        items := self detached;
+                        (items elements) sort: before;
+                        self reattach: items;
+                    }
+                }
+            }
+        }
+
+        generic [T: type, I: type] {
+            requires T { msg < (other: T) -> bool; }
+            extends array of: T by: I {
+                @[mutating] msg sort {
+                    (self elements) sort;
+                }
+            }
+        }
+
+        generic [T: type, I: type] {
+            extends array of: T by: I {
+                @[mutating] msg sort: (before: block { T, T -> bool }) {
+                    (self elements) sort: before;
+                }
+            }
+        }
+
+        generic [T: type] {
+            requires T { msg < (other: T) -> bool; }
+            extends slice of: T {
+                msg sort {
+                    self sortFrom: 0 to: self count ideal: self count;
+                }
+            }
+        }
+
+        generic [T: type] {
+            extends slice of: T {
+                msg sort: (before: block { T, T -> bool }) {
+                    self sortFrom: 0 to: self count ideal: self count by: before;
+                }
+            }
+        }
+    }
+
+    implementation {
+        generic [T: type] {
+            extends array of: T {
+                # The array with its elements to itself, taken out of the variable, which is empty then
+                @[intrinsic: "array.detach", mutating] msg detached -> array of: T;
+                # Puts it back; traps if something was put into the variable meanwhile
+                @[intrinsic: "array.reattach", mutating] msg reattach: (items: array of: T);
+                # A view of them, for as long as the array stays as it is
+                @[intrinsic: "array.elements"] msg elements -> slice of: T;
+            }
+        }
+
+        generic [T: type, I: type] {
+            extends array of: T by: I {
+                @[intrinsic: "array.elements", mutating] msg elements -> slice of: T;
+            }
+        }
+
+        generic [T: type] {
+            requires T { msg < (other: T) -> bool; }
+            extends slice of: T {
+                # _Insertion_sort_unchecked: insertion sort [first, last)
+                msg insertionSortFrom: (first: int64) to: (last: int64) {
+                    if first <> last {
+                        mid := first + 1;
+                        while mid <> last {
+                            hole := mid;
+                            value := self at: mid;
+                            if value < (self at: first) {
+                                # found a new earliest element, move it to the front (_Move_backward_unchecked)
+                                while hole <> first {
+                                    self at: hole put: (self at: hole - 1);
+                                    hole := hole - 1;
+                                }
+                                self at: first put: value;
+                            }
+                            else {
+                                # look for the insertion point after first
+                                previous := hole - 1;
+                                while value < (self at: previous) {
+                                    self at: hole put: (self at: previous);
+                                    hole := previous;
+                                    previous := previous - 1;
+                                }
+                                self at: hole put: value;
+                            }
+                            mid := mid + 1;
+                        }
+                    }
+                }
+
+                # _Med3_unchecked: sort the median of three elements to the middle
+                msg medianOf: (first: int64) mid: (mid: int64) last: (last: int64) {
+                    if (self at: mid) < (self at: first) {
+                        self swap: mid with: first;
+                    }
+                    if (self at: last) < (self at: mid) {
+                        # swap middle and last, then test first again
+                        self swap: last with: mid;
+                        if (self at: mid) < (self at: first) {
+                            self swap: mid with: first;
+                        }
+                    }
+                }
+
+                # _Guess_median_unchecked: sort the median element to the middle; `last` is the last element
+                msg guessMedianFrom: (first: int64) at: (mid: int64) to: (last: int64) {
+                    count := last - first;
+                    if 40 < count {
+                        # Tukey's ninther
+                        step := (count + 1) shr 3;
+                        twoSteps := step shl 1;
+                        self medianOf: first mid: first + step last: first + twoSteps;
+                        self medianOf: mid - step mid: mid last: mid + step;
+                        self medianOf: last - twoSteps mid: last - step last: last;
+                        self medianOf: first + step mid: mid last: last - step;
+                    }
+                    else {
+                        self medianOf: first mid: mid last: last;
+                    }
+                }
+
+                # Without a branch on a comparison, whose outcome can't be predicted (Lomuto's partition): each element is
+                # exchanged with the first one that isn't less than the pivot, itself perhaps. What's in place already at
+                # either end is left alone. The pivot is at `first`; answers where it belongs.
+                msg divideFrom: (first: int64) to: (last: int64) -> int64 {
+                    pivot := self at: first;
+                    border := first + 1;
+                    end := last;
+                    while border < end and (self at: border) < pivot {
+                        border := border + 1;
+                    }
+                    while border < end and ((self at: end - 1) < pivot) isFalse {
+                        end := end - 1;
+                    }
+                    for i in border to: end - 1 {
+                        step: int64 := if (self at: i) < pivot { 1 } else { 0 };
+                        self swap: i with: border;
+                        border := border + step;
+                    }
+                    self swap: first with: border - 1;
+                    return border - 1;
+                }
+
+                # The elements equal to the one at `first`, when none is less, go to the front
+                msg equalFrom: (first: int64) to: (last: int64) -> int64 {
+                    pivot := self at: first;
+                    low := first + 1;
+                    high := last;
+                    loop {
+                        while low < high and (pivot < (self at: low)) isFalse {
+                            low := low + 1;
+                        }
+                        while low < high and pivot < (self at: high - 1) {
+                            high := high - 1;
+                        }
+                        if low >= high {
+                            return low;
+                        }
+                        high := high - 1;
+                        self swap: low with: high;
+                        low := low + 1;
+                    }
+                }
+
+                # Divide [first, last) at the median. Answers where the elements equal to it that are in place begin and end.
+                msg partitionFrom: (first: int64) to: (last: int64) -> tuple [int64, int64] {
+                    middle := first + ((last - first) shr 1);
+                    self guessMedianFrom: first at: middle to: last - 1;
+                    self swap: first with: middle;
+                    # What's before `first` is in place already, so if it isn't less than this pivot, it's equal to it.
+                    if first > 0 and ((self at: first - 1) < (self at: first)) isFalse {
+                        return [first, self equalFrom: first to: last];
+                    }
+                    place := self divideFrom: first to: last;
+                    return [place, place + 1];
+                }
+
+                # _Push_heap_by_index: percolate `start` to `top` or where `value` belongs, in the heap from `first`
+                msg pushHeap: (first: int64) hole: (start: int64) top: (top: int64) value: (value: T) {
+                    hole := start;
+                    index := (hole - 1) shr 1;
+                    while top < hole and (self at: first + index) < value {
+                        self at: first + hole put: (self at: first + index);
+                        hole := index;
+                        index := (hole - 1) shr 1;
+                    }
+                    self at: first + hole put: value;
+                }
+
+                # _Pop_heap_hole_by_index: percolate `top` to `bottom`, then push `value`
+                msg popHeap: (first: int64) hole: (top: int64) bottom: (bottom: int64) value: (value: T) {
+                    hole := top;
+                    index := top;
+                    lastWithTwo := (bottom - 1) shr 1;
+                    while index < lastWithTwo {
+                        # move the hole down to the larger child
+                        index := 2 * index + 2;
+                        if (self at: first + index) < (self at: first + index - 1) {
+                            index := index - 1;
+                        }
+                        self at: first + hole put: (self at: first + index);
+                        hole := index;
+                    }
+                    if index = lastWithTwo and bottom % 2 = 0 {
+                        # only one child at the bottom
+                        self at: first + hole put: (self at: first + bottom - 1);
+                        hole := bottom - 1;
+                    }
+                    self pushHeap: first hole: hole top: top value: value;
+                }
+
+                # _Make_heap_unchecked, then _Sort_heap_unchecked with _Pop_heap_unchecked
+                msg heapSortFrom: (first: int64) to: (last: int64) {
+                    bottom := last - first;
+                    hole := bottom shr 1;
+                    while hole > 0 {
+                        hole := hole - 1;
+                        self popHeap: first hole: hole bottom: bottom value: (self at: first + hole);
+                    }
+                    while bottom >= 2 {
+                        bottom := bottom - 1;
+                        value := self at: first + bottom;
+                        self at: first + bottom put: (self at: first);
+                        self popHeap: first hole: 0 bottom: bottom value: value;
+                    }
+                }
+
+                # _Sort_unchecked: order [from, to); `ideal` is how many divisions are left before it heap sorts
+                # `from` is 0 except in its own calls: partitionFrom:to: relies on what is before it.
+                msg sortFrom: (from: int64) to: (to: int64) ideal: (divisions: int64) {
+                    first := from;
+                    last := to;
+                    ideal := divisions;
+                    loop {
+                        if last - first <= 32 {
+                            self insertionSortFrom: first to: last;
+                            return;
+                        }
+                        if ideal <= 0 {
+                            self heapSortFrom: first to: last;
+                            return;
+                        }
+                        [middle, after] := self partitionFrom: first to: last;
+                        ideal := (ideal shr 1) + (ideal shr 2);
+                        if middle - first < last - after {
+                            self sortFrom: first to: middle ideal: ideal;
+                            first := after;
+                        }
+                        else {
+                            self sortFrom: after to: last ideal: ideal;
+                            last := middle;
+                        }
+                    }
+                }
+            }
+        }
+
+        # The same with a block
+        generic [T: type] {
+            extends slice of: T {
+                msg insertionSortFrom: (first: int64) to: (last: int64) by: (before: block { T, T -> bool }) {
+                    if first <> last {
+                        mid := first + 1;
+                        while mid <> last {
+                            hole := mid;
+                            value := self at: mid;
+                            if before run: [value, self at: first] {
+                                while hole <> first {
+                                    self at: hole put: (self at: hole - 1);
+                                    hole := hole - 1;
+                                }
+                                self at: first put: value;
+                            }
+                            else {
+                                previous := hole - 1;
+                                while before run: [value, self at: previous] {
+                                    self at: hole put: (self at: previous);
+                                    hole := previous;
+                                    previous := previous - 1;
+                                }
+                                self at: hole put: value;
+                            }
+                            mid := mid + 1;
+                        }
+                    }
+                }
+
+                msg medianOf: (first: int64) mid: (mid: int64) last: (last: int64) by: (before: block { T, T -> bool }) {
+                    if before run: [self at: mid, self at: first] {
+                        self swap: mid with: first;
+                    }
+                    if before run: [self at: last, self at: mid] {
+                        self swap: last with: mid;
+                        if before run: [self at: mid, self at: first] {
+                            self swap: mid with: first;
+                        }
+                    }
+                }
+
+                msg guessMedianFrom: (first: int64) at: (mid: int64) to: (last: int64) by: (before: block { T, T -> bool }) {
+                    count := last - first;
+                    if 40 < count {
+                        step := (count + 1) shr 3;
+                        twoSteps := step shl 1;
+                        self medianOf: first mid: first + step last: first + twoSteps by: before;
+                        self medianOf: mid - step mid: mid last: mid + step by: before;
+                        self medianOf: last - twoSteps mid: last - step last: last by: before;
+                        self medianOf: first + step mid: mid last: last - step by: before;
+                    }
+                    else {
+                        self medianOf: first mid: mid last: last by: before;
+                    }
+                }
+
+                msg divideFrom: (first: int64) to: (last: int64) by: (before: block { T, T -> bool }) -> int64 {
+                    pivot := self at: first;
+                    border := first + 1;
+                    end := last;
+                    while border < end and (before run: [self at: border, pivot]) {
+                        border := border + 1;
+                    }
+                    while border < end and (before run: [self at: end - 1, pivot]) isFalse {
+                        end := end - 1;
+                    }
+                    for i in border to: end - 1 {
+                        step: int64 := if (before run: [self at: i, pivot]) { 1 } else { 0 };
+                        self swap: i with: border;
+                        border := border + step;
+                    }
+                    self swap: first with: border - 1;
+                    return border - 1;
+                }
+
+                msg equalFrom: (first: int64) to: (last: int64) by: (before: block { T, T -> bool }) -> int64 {
+                    pivot := self at: first;
+                    low := first + 1;
+                    high := last;
+                    loop {
+                        while low < high and (before run: [pivot, self at: low]) isFalse {
+                            low := low + 1;
+                        }
+                        while low < high and (before run: [pivot, self at: high - 1]) {
+                            high := high - 1;
+                        }
+                        if low >= high {
+                            return low;
+                        }
+                        high := high - 1;
+                        self swap: low with: high;
+                        low := low + 1;
+                    }
+                }
+
+                msg partitionFrom: (first: int64) to: (last: int64) by: (before: block { T, T -> bool }) -> tuple [int64, int64] {
+                    middle := first + ((last - first) shr 1);
+                    self guessMedianFrom: first at: middle to: last - 1 by: before;
+                    self swap: first with: middle;
+                    if first > 0 and (before run: [self at: first - 1, self at: first]) isFalse {
+                        return [first, self equalFrom: first to: last by: before];
+                    }
+                    place := self divideFrom: first to: last by: before;
+                    return [place, place + 1];
+                }
+
+                msg pushHeap: (first: int64) hole: (start: int64) top: (top: int64) value: (value: T) by: (before: block { T, T -> bool }) {
+                    hole := start;
+                    index := (hole - 1) shr 1;
+                    while top < hole and (before run: [self at: first + index, value]) {
+                        self at: first + hole put: (self at: first + index);
+                        hole := index;
+                        index := (hole - 1) shr 1;
+                    }
+                    self at: first + hole put: value;
+                }
+
+                msg popHeap: (first: int64) hole: (top: int64) bottom: (bottom: int64) value: (value: T) by: (before: block { T, T -> bool }) {
+                    hole := top;
+                    index := top;
+                    lastWithTwo := (bottom - 1) shr 1;
+                    while index < lastWithTwo {
+                        index := 2 * index + 2;
+                        if before run: [self at: first + index, self at: first + index - 1] {
+                            index := index - 1;
+                        }
+                        self at: first + hole put: (self at: first + index);
+                        hole := index;
+                    }
+                    if index = lastWithTwo and bottom % 2 = 0 {
+                        self at: first + hole put: (self at: first + bottom - 1);
+                        hole := bottom - 1;
+                    }
+                    self pushHeap: first hole: hole top: top value: value by: before;
+                }
+
+                msg heapSortFrom: (first: int64) to: (last: int64) by: (before: block { T, T -> bool }) {
+                    bottom := last - first;
+                    hole := bottom shr 1;
+                    while hole > 0 {
+                        hole := hole - 1;
+                        self popHeap: first hole: hole bottom: bottom value: (self at: first + hole) by: before;
+                    }
+                    while bottom >= 2 {
+                        bottom := bottom - 1;
+                        value := self at: first + bottom;
+                        self at: first + bottom put: (self at: first);
+                        self popHeap: first hole: 0 bottom: bottom value: value by: before;
+                    }
+                }
+
+                msg sortFrom: (from: int64) to: (to: int64) ideal: (divisions: int64) by: (before: block { T, T -> bool }) {
+                    first := from;
+                    last := to;
+                    ideal := divisions;
+                    loop {
+                        if last - first <= 32 {
+                            self insertionSortFrom: first to: last by: before;
+                            return;
+                        }
+                        if ideal <= 0 {
+                            self heapSortFrom: first to: last by: before;
+                            return;
+                        }
+                        [middle, after] := self partitionFrom: first to: last by: before;
+                        ideal := (ideal shr 1) + (ideal shr 2);
+                        if middle - first < last - after {
+                            self sortFrom: first to: middle ideal: ideal by: before;
+                            first := after;
+                        }
+                        else {
+                            self sortFrom: after to: last ideal: ideal by: before;
+                            last := middle;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

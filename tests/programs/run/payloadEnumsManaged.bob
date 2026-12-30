@@ -12,7 +12,7 @@ program payloadEnumsManaged, 0.1.0
         named: string;
         queued: array of: int32;
         maybe: Socket?;
-        action: { int32 -> int32 };
+        action: block { int32 -> int32 };
     }
 
     enum Outer { none; inner: Conn; text: string; }
@@ -34,7 +34,7 @@ program payloadEnumsManaged, 0.1.0
             Conn named: { [n] return n bytes count asInt32; }
             Conn queued: { [q] return q count asInt32; }
             Conn maybe: { [s] if s = nil { return -1; } return 1; }
-            Conn action: { [b] return b value: 10; }
+            Conn action: { [b] return b run: 10; }
         }
     }
 
@@ -78,7 +78,7 @@ program payloadEnumsManaged, 0.1.0
         q := Conn queued: [1, 2, 3];
         check that: (self describe: q) = 3;
         k := 5;
-        f := Conn action: { [x] x + k };
+        f := Conn action: { [x] return x + k; };
         check that: (self describe: f) = 15;
         check that: (self describe: (self make: 0)) = 11;
         check that: (self describe: (self make: 7)) = 7;

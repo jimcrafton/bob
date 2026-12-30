@@ -1,0 +1,10 @@
+program seed
+{
+    enum Color { red; green; }
+    class Canvas { msg areaOf: (n: int64) -> int64 { return n; } }
+    msg main: (args: array) -> int32 {
+        canvas: Canvas;
+        Console printLine: (canvas 
+        return 0;
+    }
+}

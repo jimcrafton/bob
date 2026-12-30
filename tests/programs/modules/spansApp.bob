@@ -1,0 +1,28 @@
+# The module's records and enums, filled in here with types the module filled them in with and with others.
+program spansApp, 1.0.0
+import spans;
+{
+    record Dot { x: int32; y: int32; }
+    @[alias] type Mine := spans.Span of: int32;
+    @[alias] type Dots := Found of: Dot;
+    @[alias] type Text := Found of: string;
+    generic [T: type] { extends Span of: T { msg turned -> Span of: T { s := self; s.from := to; s.to := from; return s; } } }
+    msg main: (args: array) -> int32 {
+        wide := spans widen: (Mine from: 2 to: 4) by: 1;
+        if wide.from <> 1 or wide.to <> 5 { return 1; }
+        if (wide turned).from <> 5 { return 2; }
+        found: Found of: string := spans find: "a";
+        if (found orElse: "") <> "a!" or ((spans find: "") orElse: "none") <> "none" { return 3; }
+        if found <> (Text at: "a!") { return 4; }
+        d := Dots at: (Dot x: 1 y: 2);
+        if (d orElse: (Dot x: 0 y: 0)).y <> 2 { return 5; }
+        f: Finder of: int32; f add: wide; if (f last orElse: 0) <> 5 { return 9; }
+        s: Span of: int32 := spans unit;
+        line := Line span: s width: 3;
+        shape := Shape line: line;
+        case shape of { Shape line: { [l] if l.span.to + l.width <> 4 { return 6; } } Shape named: { return 7; } }
+        shape := Shape named: found;
+        if shape is: Shape line { return 8; }
+        return 0;
+    }
+}

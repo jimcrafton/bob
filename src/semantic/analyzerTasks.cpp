@@ -4,43 +4,13 @@
 // make a `Duration`. A started block copies what it captures and may not change
 // it, and everything it captures or answers must be shareable.
 
+#include "abi.h"
 #include "analyzerInternal.h"
 
 #include <algorithm>
 #include <functional>
 
 namespace bob::sema::detail {
-
-namespace {
-
-struct DurationUnit {
-    const char* selector;
-    int64_t nanoseconds;
-};
-
-const DurationUnit durationUnits[] = {
-    {"nanoseconds", 1},
-    {"microseconds", 1000},
-    {"milliseconds", 1000000},
-    {"seconds", 1000000000},
-};
-
-const char* const taskMessages = "wait, wait:, wait:ifTimedOut: and isDone";
-
-bool mutatesReceiver(SendKind kind)
-{
-    switch (kind) {
-    case SendKind::containerAdd:
-    case SendKind::containerAtPut:
-    case SendKind::containerRemove:
-    case SendKind::arrayRemoveLast:
-        return true;
-    default:
-        return false;
-    }
-}
-
-}
 
 std::string Analyzer::notShareable(const Type* type)
 {
@@ -51,7 +21,7 @@ std::string Analyzer::notShareable(const Type* type)
     switch (type->kind) {
     case TypeKind::classType: {
         const ClassInfo* info = type->classInfo;
-        if (info != nullptr && (info->isShareable || info->isSynchronized)) {
+        if (info != nullptr && (info->isShareable || info->isSynchronized || info->executor != nullptr || info == model_.nativeThreadClass)) {
             return "";
         }
         const FieldInfo* plain = nullptr;
@@ -76,6 +46,8 @@ std::string Analyzer::notShareable(const Type* type)
         return "it's an object, and another task could change it at the same time (unless its class is @[shareable], or every field of it is "
                "@[atomic] or @[mutex])";
     }
+    case TypeKind::blank:
+        return "'" + type->name + "' can be any type, an object too, and another task could change that at the same time";
     case TypeKind::block:
     case TypeKind::blockToInfer:
         return "a block can reach variables another task could change";
@@ -135,12 +107,6 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                       "; pass the values it needs instead");
         }
     }
-    auto rootLocal = [&](const Node* node) -> const LocalInfo* {
-        while (auto access = nodeCast<FieldAccess>(node)) {
-            node = access->receiver;
-        }
-        return model_.localOf(node);
-    };
     auto isCaptured = [&](const LocalInfo* local) {
         return local != nullptr && std::find(info->captures.begin(), info->captures.end(), local) != info->captures.end();
     };
@@ -177,15 +143,17 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                   "a started block runs outside the turn of @[shareable] '" + send->second.field->owner->name +
                       "', so it can't change '" + send->second.field->name + "'; send 'self' a message that does");
         }
-        if (send != model_.sends.end() && mutatesReceiver(send->second.kind)) {
-            const Node* receiver = nullptr;
-            if (auto keyword = nodeCast<KeywordSend>(node)) {
-                receiver = keyword->receiver;
+        if (auto unary = nodeCast<UnarySend>(node); unary != nullptr && model_.writeBacks.count(node->id) != 0) {
+            const Type* holder = canonical(model_.typeOf(unary->receiver));
+            if (isClass(holder) && holder->classInfo->isShareable) {
+                error(node, "sema.readOnlyField",
+                      "a started block runs outside the turn of @[shareable] '" + holder->classInfo->name + "', so it can't change '" +
+                          unary->selector + "'; send 'self' a message that does");
             }
-            else if (auto unary = nodeCast<UnarySend>(node)) {
-                receiver = unary->receiver;
-            }
-            const LocalInfo* target = receiver != nullptr ? rootLocal(receiver) : nullptr;
+        }
+        if (send != model_.sends.end() && changesReceiver(send->second)) {
+            const Node* receiver = sendReceiver(node);
+            const LocalInfo* target = rootLocal(model_.changedPlace(receiver));
             if (isCaptured(target)) {
                 error(receiver, "sema.startedBlockAssigns",
                       "a started block works on its own copy of '" + target->name +
@@ -201,18 +169,123 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
     }
 }
 
+void Analyzer::ensureThreadType(const std::string& name, const Node* where)
+{
+    if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment" && name != "NativeThread") {
+        return;
+    }
+    if (Declaration declared = lookupName(name); declared.isType()) {
+        return;
+    }
+    if (options_.freestanding) {
+        error(where, "sema.platformHosted", "'" + name + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (name == "NativeThread") {
+        makeNativeThread();
+        return;
+    }
+    makeThreadOptions();
+}
+
+void Analyzer::makeNativeThread()
+{
+    if (model_.nativeThreadClass != nullptr) {
+        return;
+    }
+    model_.nativeThreadClass = synthesizeMetaClass("NativeThread", {{"handle", types_.integer(64, false)}});
+    model_.nativeThreadClass->fields[0].isPublic = false;
+    model_.nativeThreadClass->reflectLevel = ReflectLevel::none;
+}
+
+const Type* Analyzer::checkNativeHandle(const UnarySend* send, const Type* receiver)
+{
+    const std::string& selector = send->selector;
+    const Type* type = canonical(receiver);
+    const bool owned = model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type;
+    const bool current = receiver == types_.threadId();
+    const bool duplicates = selector == "duplicateNativeHandle";
+    if ((selector != "nativeHandle" && !duplicates) || (!owned && !current && !isTask(type)) || (owned && duplicates)) {
+        return nullptr;
+    }
+    if (current) {
+        auto asked = nodeCast<UnarySend>(send->receiver);
+        const SendInfo* info = asked != nullptr ? model_.sendOf(asked) : nullptr;
+        if (info == nullptr || info->operandType == nullptr || info->operandType->instance != types_.thread()) {
+            error(send->selectorRange, "sema.invalidThread",
+                  "a ThreadId only identifies a thread; '" + selector + "' is for the running one, written 'Thread current " + selector + "'");
+            return types_.error();
+        }
+    }
+    if (options_.freestanding) {
+        error(send->selectorRange, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime && !current) {
+        error(send->selectorRange, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+    }
+    if (duplicates) {
+        makeNativeThread();
+        addSend(send, SendKind::taskOperation, selector, receiver, model_.nativeThreadClass->type);
+        return model_.nativeThreadClass->type;
+    }
+    requireUnsafe(send, "'nativeHandle'", owned    ? "answers a handle that's closed with the 'NativeThread'"
+                                          : current ? "answers a handle that's closed when the thread ends"
+                                                    : "answers a handle that's closed with the task");
+    addSend(send, SendKind::taskOperation, selector, receiver, types_.integer(64, false));
+    return types_.integer(64, false);
+}
+
+void Analyzer::makeThreadOptions()
+{
+    if (model_.threadOptionsClass != nullptr) {
+        return;
+    }
+    model_.threadPriorityEnum = builtinEnum("ThreadPriority", abi::threadPriorityNames, std::size(abi::threadPriorityNames));
+    model_.comApartmentEnum = builtinEnum("ComApartment", abi::comApartmentNames, std::size(abi::comApartmentNames));
+    model_.threadOptionsClass = synthesizeMetaClass("ThreadOptions", {{"name", types_.string()},
+                                                                     {"stackSize", types_.int64()},
+                                                                     {"priority", types_.optionalOf(model_.threadPriorityEnum->type)},
+                                                                     {"processors", types_.arrayOf(types_.int64())},
+                                                                     {"apartment", types_.optionalOf(model_.comApartmentEnum->type)}});
+    model_.threadOptionsClass->reflectLevel = ReflectLevel::none;
+}
+
+// The argument of `startOnNewThread:` and `start:onNewThread:`.
+void Analyzer::checkThreadOptions(const Node* argument, const std::string& selector)
+{
+    makeThreadOptions();
+    checkArgument(argument, model_.threadOptionsClass->type);
+    if (options_.freestanding) {
+        error(argument, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime) {
+        error(argument, "sema.invalidThread", "compile-time code runs inside the compiler, so it can't choose how a thread runs");
+    }
+}
+
 const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
     const Type* type = canonical(receiver);
-    if (isInteger(type) && type->distinctOf == nullptr && receiver != types_.duration()) {
-        for (const DurationUnit& unit : durationUnits) {
-            if (selector == unit.selector) {
-                addSend(send, SendKind::taskOperation, selector, receiver, types_.duration());
-                return types_.duration();
-            }
+    if (const Type* handle = checkNativeHandle(send, receiver)) {
+        return handle;
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, {}, nullptr);
+    }
+    if (model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type) {
+        error(send->selectorRange, "sema.unknownMessage", "'NativeThread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+        return types_.error();
+    }
+    if (receiver->kind == TypeKind::meta && receiver->instance == types_.thread()) {
+        if (selector != "current") {
+            error(send->selectorRange, "sema.unknownMessage", "'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
+            return types_.error();
         }
-        return nullptr;
+        if (context_.compileTime) {
+            error(send, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+        }
+        addSend(send, SendKind::ioOperation, selector, receiver, types_.threadId());
+        return types_.threadId();
     }
     if (receiver == types_.duration()) {
         if (selector == "asNanoseconds") {
@@ -230,15 +303,15 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     }
     if (type->kind == TypeKind::taskGroup || (type->kind == TypeKind::meta && type->instance == types_.taskGroup())) {
         error(send->selectorRange, "sema.unknownMessage",
-              type->kind == TypeKind::meta ? "'Tasks' understands 'run: { [group] … }'" : "a task group understands 'start: { … }'");
+              (type->kind == TypeKind::meta ? "'Tasks' understands " : "a task group understands ") + understoodMessages(type));
         return types_.error();
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
-        error(send->selectorRange, "sema.unknownMessage", "'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+        error(send->selectorRange, "sema.unknownMessage", "'TaskPool' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (isTaskPool(type)) {
-        error(send->selectorRange, "sema.unknownMessage", "a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+        error(send->selectorRange, "sema.unknownMessage", "a TaskPool doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (!isTask(type)) {
@@ -256,7 +329,7 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
         addSend(send, SendKind::taskOperation, selector, type, types_.boolType());
         return types_.boolType();
     }
-    error(send->selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
+    error(send->selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     return types_.error();
 }
 
@@ -307,10 +380,11 @@ void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
         error(decl->selectorRange, "sema.invalidAsync", std::string("'") + message->selector + "' can't be @[async]: " + problem);
         return;
     }
-    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable && !message->owner->isSynchronized) {
+    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable && !message->owner->isSynchronized &&
+        message->owner->executor == nullptr) {
         error(decl->selectorRange, "sema.invalidAsync",
               "an @[async] instance message would let another task use 'self' (a '" + message->owner->name +
-                  "') while this one does; make the class @[shareable], or make the message @[static] and pass the values it needs");
+                  "') while this one does; make the class @[shareable] or @[runsOn: …] an executor, or make the message @[static] and pass the values it needs");
         return;
     }    bool shareable = true;
     auto require = [&](const Type* type, const std::string& what) {
@@ -453,10 +527,15 @@ void Analyzer::checkWaitOnOwnQueue(const Node* taskNode)
     }
 }
 
-const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
+const Type* Analyzer::sentType(const Node* site, const MessageInfo* target, const Type* receiver)
 {
+    const Type* answer = target->returnType;
+    if (isSelfType(answer)) {
+        const Type* self = receiver != nullptr ? receiver : target->owner->type;
+        answer = answer->kind == TypeKind::optional ? types_.optionalOf(self) : self;
+    }
     if (!target->isAsync) {
-        return target->returnType;
+        return answer;
     }
     if (asyncMarks_.count(site) != 0) {
         asyncMarksUsed_.insert(site);
@@ -474,7 +553,7 @@ const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
     if (context_.compileTime) {
         error(site, "sema.invalidAsync", "compile-time code can't start tasks; '" + target->selector + "' is @[async]");
     }
-    return types_.taskOf(canonical(target->returnType));
+    return types_.taskOf(canonical(answer));
 }
 
 // `async send` (design §10.4 decision 2): the mark belongs on a send of an @[async]
@@ -502,9 +581,10 @@ const Type* Analyzer::checkAsyncMark(const AttributedExpr* mark, const Type* exp
 
 // The block runs in place with a fresh group; `group start: { … }` starts a task
 // in it, and the group waits for all of them when the block is left, however
-// it's left (the end, `return`, `break`, `continue`).
+// it's left (the end or `return`).
 const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expected)
 {
+    bool used = statementExpression_ != send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
     if (literal == nullptr || literal->params.size() != 1) {
         check(send->arguments[0], nullptr);
@@ -524,7 +604,7 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
     model_.localRefs[param->id] = group;
     taskGroupHomes_[group] = context_.block;
     keyScope(&literal->statements);
-    const Type* value = checkBlockValue(literal->statements, expected, false);
+    const Type* value = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
     popScope();
     remember(literal, value);
     if (send->arguments.size() == 2) {
@@ -538,7 +618,10 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
 const Type* Analyzer::checkStartIn(const KeywordSend* send, const std::string& op, const char* example)
 {
     const Type* block = check(send->arguments[0], nullptr);
-    if (send->arguments.size() == 2) {
+    if (op == "start:onNewThread:") {
+        checkThreadOptions(send->arguments[1], op);
+    }
+    else if (send->arguments.size() == 2) {
         checkArgument(send->arguments[1], types_.taskPool());
     }
     if (block == types_.error()) {
@@ -568,15 +651,29 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         error(selectorRange, "sema.unknownMessage", message);
         return types_.error();
     };
+    if (isBlock(type) && selector == "startOnNewThread:") {
+        const Type* task = checkStartedLiteral(send->receiver, type, selector.c_str(), "{ self renderLoop; } startOnNewThread: options");
+        checkThreadOptions(send->arguments[0], selector);
+        if (task != types_.error()) {
+            addSend(send, SendKind::taskOperation, selector, receiver, task);
+        }
+        return task;
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, send->arguments, expected);
+    }
     if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
         if (selector == "run:" || selector == "run:on:") {
             return checkTasksRun(send, expected);
         }
-        return unknown("'Tasks' doesn't understand '" + selector + "'; it understands 'run: { [group] … }' and 'run: { [group] … } on: pool'");
+        return unknown("'Tasks' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.thread()) {
+        return unknown("'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
         if (selector != "threads:") {
-            return unknown("'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+            return unknown("'TaskPool' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         checkArgument(send->arguments[0], types_.int64());
         addSend(send, SendKind::taskOperation, selector, types_.int64(), types_.taskPool());
@@ -584,13 +681,13 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     }
     if (isTaskPool(type)) {
         if (selector != "start:") {
-            return unknown("a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+            return unknown("a TaskPool doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         return checkStartIn(send, "pool start:", "pool start: { self crunch: chunk }");
     }
     if (type->kind == TypeKind::taskGroup) {
-        if (selector != "start:" && selector != "start:on:") {
-            return unknown("a task group doesn't understand '" + selector + "'; it understands 'start: { … }' and 'start: { … } on: pool'");
+        if (selector != "start:" && selector != "start:on:" && selector != "start:onNewThread:") {
+            return unknown("a task group doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         const LocalInfo* group = model_.localOf(send->receiver);
         auto home = group != nullptr ? taskGroupHomes_.find(group) : taskGroupHomes_.end();
@@ -614,7 +711,7 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     for (const Node* argument : send->arguments) {
         check(argument, nullptr);
     }
-    error(selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
+    error(selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     return types_.error();
 }
 
@@ -653,22 +750,14 @@ const Type* Analyzer::checkTaskWait(const KeywordSend* send, const Type* type, c
         auto literal = nodeCast<BlockLiteral>(arguments[1]);
         if (literal == nullptr || !literal->params.empty()) {
             check(arguments[1], nullptr);
-            error(arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ 0 }'");
+            error(arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ return 0; }'");
             return types_.error();
         }
-        if (none) {
-            newBlockInfo(literal, true);
-            pushScope(&literal->statements);
-            checkStatements(literal->statements);
-            popScope();
-            remember(literal, types_.voidType());
-        }
-        else {
-            const Type* value = checkInlinedBranch(literal, "wait:ifTimedOut:", result);
-            if (!alwaysReturns(literal->statements)) {
-                requireAssignable(literal, value, result, "produce");
-            }
-        }
+        newBlockInfo(literal, true);
+        pushScope(&literal->statements);
+        const Type* gives = none ? types_.voidType() : result;
+        remember(literal, checkInlinedBlock(literal, gives, !none, nullptr, {literal, send, InlinedKind::other, false, false, nullptr}));
+        popScope();
         addSend(send, SendKind::taskOperation, selector, type, result);
         return failing(result);
     }

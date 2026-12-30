@@ -1,0 +1,9 @@
+program seed
+{
+    type A := B;
+    type B := C;
+    type C := A;
+    type D := array of: D;
+    record R { a: A; b: D; }
+    msg main: (args: array) -> int32 { return 0; }
+}

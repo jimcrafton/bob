@@ -1,0 +1,75 @@
+# expect-exit: 0
+# Generic classes and executors: a generic `@[runsOn: ui]` class, `ui` objects as what fills in a blank.
+program executorGenerics
+{
+    @[executor] ui;
+    @[threadLocal] log: array of: string;
+
+    @[runsOn: ui] class Label {
+        public { title: string; }
+        msg size -> int64 { return title bytes count; }
+        msg destroy { log add: "label " + title; }
+    }
+    @[runsOn: ui] class Item {
+        public { n: int64; }
+        msg destroy { log add: "item"; }
+    }
+    class Panel { public { width: int64 := 1; } msg grow { width := width + 1; } }
+
+    generic [T: type] {
+        @[runsOn: ui] class Pane inherits Panel {
+            public { items: array of: T; }
+            msg push: (v: T) { items add: v; }
+            msg count -> int64 { return items count; }
+            @[override] msg grow { width := width + 10; }
+            @[async] msg later: (n: int64) -> int64 { return self count + n; }
+        }
+        # Holds its objects without sending them anything, so it runs anywhere.
+        class Holder { private { held: array of: T; } msg keep: (v: T) { held add: v; } msg count -> int64 { return held count; } }
+    }
+    generic [T: type] {
+        requires T { msg size -> int64; }
+        @[runsOn: ui] class Row {
+            public { cells: array of: T; }
+            msg total -> int64 { sum: int64 := 0; for cell in cells { sum := sum + cell size; } return sum; }
+        }
+    }
+    generic [T: type] {
+        @[runsOn: ui] class Cell { public { v: T; } msg destroy { log add: "cell"; } }
+    }
+    @[alias] type Cells := Cell of: Item;
+
+    msg main -> int32
+    {
+        ui run: {
+            pane: Pane of: Label;
+            pane push: (Label title: "a");
+            pane grow;
+            check that: pane count = 1 and pane width = 11;
+            # The worker shares the pane, and only `async` reaches it there.
+            worker := { defer { ui stop; } return (async pane later: 5) wait; } start;
+            ui runUntilStopped;
+            check that: worker wait = 6;
+
+            holder: Holder of: Label;
+            holder keep: (Label title: "b");
+            check that: holder count = 1;
+
+            row: Row of: Label;
+            row cells add: (Label title: "four");
+            row cells add: (Label title: "six");
+            check that: row total = 7;
+        };
+        ui run: {
+            log := [];
+            cell: Cells? := Cells v: (Item n: 3);
+            other := cell;
+            cell := nil;
+            { mine := other; check that: (mine = nil) isFalse; } start wait;
+            other := nil;
+            ui runPending;
+            check that: (log count) = 2 and (log at: 0) = "cell" and (log at: 1) = "item";
+        };
+        return 0;
+    }
+}

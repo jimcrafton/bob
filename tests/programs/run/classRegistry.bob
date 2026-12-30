@@ -1,0 +1,24 @@
+# expect-exit: 0
+# `Class named:` finds every class at `invoke`, also those nothing else refers to: the linker keeps their
+# entries in the registry, at every level of optimisation.
+program classRegistry, 0.1.0
+{
+    @[reflect: invoke] class Unused { public { n: int32 := 1; } }
+    @[reflect: invoke] class Maker { public { n: int32 := 7; } msg answer -> int32 { return n * 6; } }
+    class Below { public { n: int32 := 1; } }
+
+    generic [T: type] { @[reflect: invoke] class Box { public { value: T?; } msg size -> int64 { return 8; } } }
+
+    # Nothing calls it, so nothing makes a `Box of: int32`.
+    msg never -> int64 { b: Box of: int32; return b size; }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        for name in ["Unused", "classRegistry.Unused", "Box of: int32", "classRegistry.Box of: int32"] {
+            if (Class named: name) = nil { return 1; }
+        }
+        if (Class named: "Below") <> nil or (Class named: "classRegistry.Nope") <> nil { return 2; }
+        result: int32 := 0;
+        (Class named: "Maker") ifNotNil: { [c] m: Maker := c new; result := c perform: "answer" on: m; };
+        return if result = 42 { 0 } else { 3 };
+    }
+}

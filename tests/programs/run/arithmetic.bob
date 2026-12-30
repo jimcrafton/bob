@@ -12,7 +12,7 @@ program arithmetic, 0.1.0
         check that: -16 shr 2 = -4;
         check that: 200u8 shr 3 = 25u8;
         check that: 1 + 1 shl 3 = 9;
-        check that: 3 <> 4 and (3 <> 3) not and true <> false;
+        check that: 3 <> 4 and (3 <> 3) isFalse and true <> false;
         check that: (3 max: 9) = 9 and (3 min: 9) = 3;
         check that: -5 abs = 5 and 5 negated = -5;
         root := 2.0;
@@ -37,7 +37,7 @@ program arithmetic, 0.1.0
         check that: (-2.75) asInt32 = -2;
         check that: 3 asReal64 / 2.0 = 1.5;
         check that: 255 asUInt8 = 255u8;
-        check that: (1 < 2) = true and (true = false) not;
+        check that: (1 < 2) = true and (true = false) isFalse;
         check that: 1.5 <> 2.5;
 
         check that: (100i8 wrapAdd: 100i8) = -56i8;

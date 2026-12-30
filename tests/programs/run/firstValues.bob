@@ -1,0 +1,49 @@
+# expect-exit: 0
+# Fixed arrays and tuples of objects are given their first value, or hold optional ones.
+program firstValues, 0.1.0
+{
+    @[protocol] class Named { msg label -> string; }
+    class Car implements Named {
+        public { size: int32 := 4; }
+        msg label -> string { return "car"; }
+    }
+    record Spot { x: int32; }
+
+    class Garage {
+        public { slots: array of: Car by: [0 to: 1]; best: tuple [Named, int32]; }
+        private { spare: array of: Car? by: [0 to: 1]; first: tuple [Car, int32] := [Car size: 9, 1]; }
+        msg total -> int32 {
+            [car, n] := first;
+            return (slots at: 0) size + (slots at: 1) size + car size + n;
+        }
+        msg spares -> int32 { return if (spare at: 0) = nil and (spare at: 1) = nil { 0 } else { 1 }; }
+    }
+
+    msg main: (args: array) -> int32 {
+        a: Car;
+        b := Car size: 5;
+        cars: array of: Car by: [0 to: 1] := [a, b];
+        pair: tuple [Named, int32] := [a, 2];
+        g := Garage slots: cars best: pair;
+        check that: g total = 19 and g spares = 0;
+        [named, two] := g best;
+        check that: named label = "car" and two = 2;
+
+        # Optional parts start as nil.
+        maybe: array of: Car? by: [0 to: 3];
+        nested: array of: tuple [Car?, int32] by: [0 to: 1];
+        [none, zero] := nested at: 1;
+        check that: (maybe at: 3) = nil and none = nil and zero = 0;
+        maybe at: 3 put: b;
+        check that: (maybe at: 3) <> nil;
+
+        # Everything else keeps its default.
+        texts: array of: string by: [0 to: 1];
+        lists: array of: [array of: Car] by: [0 to: 1];
+        mixed: tuple [string, array of: Car, Spot, real64];
+        [text, list, spot, r] := mixed;
+        check that: (texts at: 1) = "" and (lists at: 1) isEmpty;
+        check that: text = "" and list isEmpty and spot.x = 0 and r = 0.0;
+        return 0;
+    }
+}

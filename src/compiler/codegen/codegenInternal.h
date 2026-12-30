@@ -4,11 +4,14 @@
 // (codeGenerator.cpp, codegenValues.cpp, codegenContainers.cpp).
 
 #include "codegen/codeGenerator.h"
+#include "codegen/debugInfo.h"
+#include "codegen/natvis.h"
 
 #include "abi.h"
 #include "objectModel.h"
 #include "ranges.h"
 
+#include <llvm/ADT/MapVector.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
@@ -58,7 +61,8 @@ void lowerLargeAggregates(llvm::Module& module);
 class Generator {
 public:
     Generator(const sema::SemanticModel& model, llvm::LLVMContext& context, std::string dataLayout)
-        : model_(model), context_(context), builder_(context), dataLayout_(std::move(dataLayout))
+        : model_(model), context_(context), builder_(context, llvm::ConstantFolder(), llvm::IRBuilderCallbackInserter([this](llvm::Instruction* added) { noteInstruction(added); })),
+          dataLayout_(std::move(dataLayout))
     {
     }
 
@@ -78,18 +82,107 @@ public:
     uint64_t measure(const Type* type);
 
 private:
+    // ---- debug info (`-g`; codegenDebug.cpp) ----
+    // Null without -g; then all of these do nothing. What the builder emits gets its current
+    // location: the statement being compiled, or the closing brace while a scope is left.
+    std::unique_ptr<DebugInfo> debug_;
+    // Describes `function`, declared at `at`, under `name`. Its code has no line until something is located.
+    void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false,
+                          llvm::DISubroutineType* signature = nullptr);
+    std::string debugName(const sema::MessageInfo* message) const;
+    void locate(const Node* node);
+    void locateEnd(const Node* node);
+    // The closing brace of the statement list, when it has statements to find it by.
+    void locateEnd(const std::vector<Node*>& statements);
+    void locateAt(SourceRange at);
+    // Code with no line of its own: it goes with the code before it.
+    void locateNowhere();
+    // A debugger stops at every address a line has, so a loop's header is one run of code: the
+    // blocks that go round again are laid out here, before the body.
+    void placeHere(std::initializer_list<const llvm::BasicBlock*> blocks);
+    // The jump from the end of a loop's body: part of the last statement, or of the closing brace
+    // when several ways through the body meet there.
+    void leaveBody(llvm::BasicBlock* step, const std::vector<Node*>& body);
+    // Puts the location back when it goes.
+    struct KeepLocation {
+        explicit KeepLocation(llvm::IRBuilderBase& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
+        ~KeepLocation() { builder.SetCurrentDebugLocation(saved); }
+        KeepLocation(const KeepLocation&) = delete;
+        KeepLocation& operator=(const KeepLocation&) = delete;
+        llvm::IRBuilderBase& builder;
+        llvm::DebugLoc saved;
+    };
+    void noteInstruction(llvm::Instruction* added);
+    // The scope being compiled: the innermost open one with variables of its own, else the function.
+    llvm::DIScope* debugScope() const;
+    // Entering (after openScope) and leaving a scope: its variables are visible only in its code.
+    void openDebugScope();
+    void closeDebugScope(llvm::DIScope* closed);
+    // Tells the debugger where `local` lives, visible in the current scope.
+    void describeLocal(const sema::LocalInfo* local);
+    // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
+    // environment or in a contract's frame gets a stack slot with its address (unoptimized only).
+    void pointDebugSlot(const sema::LocalInfo* local);
+    llvm::DISubroutineType* debugSignature(const Type* result, const std::vector<const Type*>& params, bool firstByAddress = false);
+    // codegenDebugTypes.cpp. Offsets and sizes are those of the LLVM types bobc generates.
+    llvm::DIType* debugType(const Type* type);
+    llvm::DIType* makeDebugType(const Type* type);
+    llvm::DIType* debugPointer(llvm::DIType* pointee);
+    llvm::DIType* debugWord(const std::string& name);
+    llvm::DIType* debugHeader();
+    llvm::DIType* debugClassInfo();
+    llvm::DIType* debugStringBuffer();
+    llvm::DIType* debugByte();
+    llvm::DIType* debugInteger(uint32_t bits, bool isSigned);
+    llvm::DIType* debugCount();
+    llvm::DIType* debugObject(const Type* type);
+    llvm::DIType* debugContainer(const Type* type);
+    llvm::DIType* debugBitSet(const Type* type);
+    void describeClasses();
+    struct DebugField {
+        std::string name;
+        llvm::DIType* type;
+        uint64_t offset;   // in bytes
+        uint64_t size;
+        const ast::Node* decl = nullptr;
+        const sema::FieldInfo* bits = nullptr;   // a bit-field
+    };
+    llvm::DICompositeType* debugStruct(const std::string& name, const std::string& id, uint64_t size, bool isUnion = false);
+    void setDebugFields(llvm::DICompositeType*& type, const std::vector<DebugField>& fields, llvm::DIType* base = nullptr);
+    llvm::DIType* debugArray(const Type* element, uint64_t count);
+    llvm::DIType* debugEnum(const sema::EnumInfo* info, const std::string& name, uint32_t bits, bool isSigned);
+    std::string debugTypeId(const sema::Origin& origin, const std::string& name) const;
+    std::string debugQualified(const sema::Origin& origin, const ast::Node* decl, const std::string& name) const;
+    std::string debugClassName(const sema::ClassInfo* info) const;
+    std::string debugDeclaredName(const sema::Origin& origin, const ast::Node* decl, std::string name) const;
+    std::string debugTypeName(const Type* type) const;
+    std::string debugClassKey(const sema::ClassInfo* info) const;
+    std::string debugFieldExpression(const DebugField& field, const Type* type) const;
+    uint64_t debugSize(const Type* type);
+    std::unordered_map<const Type*, llvm::DIType*> debugTypes_;
+    // The unit is a module or a lib.
+    bool debugsModule_ = false;
+    llvm::DIType* debugObjectBase_ = nullptr;
+    llvm::DIType* debugClassInfo_ = nullptr;
+    llvm::DIType* debugStringBuffer_ = nullptr;
+    Natvis natvis_;
+    std::map<std::pair<llvm::Function*, const sema::LocalInfo*>, llvm::AllocaInst*> debugSlots_;
+
     llvm::Type* llvmType(const Type* type);
     llvm::StructType* structType(const sema::RecordInfo* record);
     // The LLVM element of record field `index` (`@[align:]` markers shift them).
     unsigned recordSlot(const sema::RecordInfo* record, size_t index);
     void declareMessage(const sema::MessageInfo* message);
     void emitMessage(const sema::MessageInfo* message);
+    llvm::Function* coreFunction(const sema::MessageInfo* message);
+    void emitCoreMessages();
     void emitEntryPoint();
     void beginFunction(llvm::Function* function, const sema::MessageInfo* message, const std::vector<sema::LocalInfo*>& locals);
 
     // classes and objects
     llvm::StructType* objectType(const sema::ClassInfo* info);
     llvm::StructType* classInfoType(size_t vtableSize);
+    void mergeCopies(llvm::GlobalObject* global);
     llvm::Constant* classIdentity(const sema::ClassInfo* info);
     llvm::GlobalVariable* selectorGlobal(const std::string& selector);
     // Protocol dispatch through itables (docs/proposals.md §2).
@@ -101,6 +194,23 @@ private:
     void emitCopy(const sema::MessageInfo* message);
     void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
+    bool inOtherDll(const sema::ClassInfo* info) const;
+    bool inheritsFromDll(const sema::ClassInfo* info) const;
+    // Has the image's entry set the superclass, and what's inherited from another DLL (BobClassLink).
+    void linkSuperclass(const sema::ClassInfo* info);
+    // Later versions of a bob DLL (semantics.md, "bob DLLs", "New versions").
+    void dependOnLayout(const sema::ClassInfo* info, bool ofMessages);
+    void emitDllDispatch();
+    llvm::Function* dispatchFunction(const sema::ClassInfo* info, const sema::MessageInfo* message);
+    llvm::FunctionType* calledType(const sema::MessageInfo* message);
+    llvm::Value* slotOf(llvm::Value* cls, const sema::ClassInfo* info, const sema::MessageInfo* message);
+    void forwardTo(llvm::Value* target, llvm::Function* function);
+    llvm::Function* inheritedThunk(const sema::MessageInfo* message, const sema::ClassInfo* info);
+    const sema::ClassInfo* dllClassWith(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
+    bool changesInDll(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
+    llvm::Constant* emitClassTable(const sema::ClassInfo* info);
+    llvm::Value* classTableEntry(llvm::Value* cls, uint32_t slot, const char* name);
+    llvm::Value* receivingClass(const Node* receiver, const sema::SendInfo& send);
     llvm::Value* emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place = nullptr);
     // Stack objects (design §4.3a): slots are made when a function starts, the
     // object is built at its declaration, and its fields are released when the
@@ -121,7 +231,35 @@ private:
     // they run can drop a reference, so they hold every reference at +0, with no retain or release.
     std::unordered_set<llvm::Function*> borrowedFunctions_;
     bool borrowing() const { return borrowedFunctions_.count(function_) != 0; }
+    // The receiver of a send that answers it (D16), evaluated once and kept for the answer:
+    // its value, or where it is when the send changes it in place.
+    struct HeldReceiver {
+        llvm::Value* value = nullptr;
+        llvm::Value* address = nullptr;
+        const Type* type = nullptr;
+        bool answered = false;
+    };
+    std::unordered_map<const Node*, HeldReceiver> heldReceivers_;
+    llvm::Value* emitAnsweringSend(const Node* node, const sema::SendInfo& send);
+    // The held receiver as the send's (owned) value, where the send has succeeded.
+    llvm::Value* answerReceiver(const Node* node);
+    llvm::Value* emitSendOrFail(const Node* node, const sema::SendInfo& send);
+    struct Temporary {
+        llvm::Value* value;
+        const Type* type;
+    };
     bool producesOwned(const Node* node) const;
+    // Variables and fields whose container is read without a reference of its own, while they're emitted.
+    std::unordered_set<const Node*> borrowedReads_;
+    bool canBorrow(const Node* read) const;
+    bool changesNothing(const Node* node) const;
+    // The container a send reads, borrowed when `arguments` can't change where it's stored.
+    llvm::Value* emitReadContainer(const Node* receiver, const Type* type, const std::vector<Node*>& arguments = {});
+    // Loop variables without a reference of their own: the loop's keeps its container, and so
+    // every element, as it was until the loop ends.
+    std::unordered_set<const sema::LocalInfo*> borrowedLocals_;
+    void releaseContainersOf(const Node* send, size_t mark);
+    std::vector<Temporary> takeContainers(size_t mark);
     llvm::Value* emitOwnedAs(const Node* expression, const Type* target);
     void storeReference(llvm::Value* address, llvm::Value* owned, const Type* type);
     // Locals that only ever hold stack objects get no retain/release at all.
@@ -140,6 +278,8 @@ private:
     struct CodeScope {
         const void* key;
         std::vector<const ast::DeferStmt*> defers;
+        // `-g`: the scope its variables are in, when it has some.
+        llvm::DIScope* debug = nullptr;
     };
     // The error a failure exit leaves with, for `defer ifFailed { [e] … }` (owned by the exit).
     struct FailingExit {
@@ -181,6 +321,7 @@ private:
     const sema::ForDoInfo* forDoBlock_ = nullptr;
     void emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& body);
     void emitCase(const CaseStmt* statement);
+    llvm::Value* errorSupports(llvm::Value* tagMatches, llvm::StructType* layout, llvm::Value* slot, const sema::ClassInfo* wanted);
     void store(const sema::LocalInfo* local, llvm::Value* value);
     llvm::Value* addressOf(const sema::LocalInfo* local);
     llvm::AllocaInst* entryAlloca(llvm::Type* type, const std::string& name);
@@ -224,9 +365,37 @@ private:
     const sema::FieldInfo* assignedField(const Node* target) const;
     llvm::Function* emitBlockFunction(const sema::BlockInfo* info);
     llvm::Value* emitInlinedBody(const BlockLiteral* literal, const Type* resultType);
+    // D4: an inlined block is a function whose code stays in place; `return` stores its
+    // (owned) value, leaves the block's scopes and groups, and goes to the block's end.
+    struct InlinedExit {
+        llvm::BasicBlock* exit = nullptr;
+        llvm::AllocaInst* slot = nullptr;
+        const Type* result = nullptr;
+        size_t scopes = 0;
+        size_t groups = 0;
+        size_t temporaries = 0;
+    };
+    std::vector<InlinedExit> inlinedExits_;
+    llvm::Value* emitInlinedBlock(const BlockLiteral* literal, const Type* resultType);
+    llvm::Value* emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType);
+    void emitInlinedLeave(llvm::Value* owned);
+    // A loop send's block: the loop helpers run it as an inlined block (`return;` ends one run).
+    std::unordered_set<const std::vector<Node*>*> inlinedLoopBodies_;
+    void emitLoopBody(const std::vector<Node*>& body);
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
-    llvm::Value* emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitIfExpression(const IfExpr* expression);
+    llvm::Value* emitCaseExpression(const CaseExpr* expression);
+    // A case entry's body and its else: statements, or for a case expression one arm's value.
+    void emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements);
+    void emitCaseValue(const Node* arm);
+    struct CaseValueSlot {
+        const CaseStmt* statement = nullptr;
+        const Type* type = nullptr;
+        llvm::Value* slot = nullptr;
+    };
+    CaseValueSlot* caseValue_ = nullptr;
     llvm::Value* emitInlinedIfNil(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitOptionalOr(const KeywordSend* send, const sema::SendInfo& info);
     void emitTimesRepeat(const KeywordSend* send, const Type* countType);
 
     llvm::Value* emit(const Node* expression);
@@ -242,6 +411,8 @@ private:
     llvm::Value* emitLiteral(const Node* node);
 
     llvm::Value* arithmetic(char op, llvm::Value* a, llvm::Value* b, const Type* type, OverflowMode mode);
+    llvm::Value* emitStep(const Node* node, const sema::SendInfo& send);
+    llvm::Value* neighbour(llvm::Value* value, const Type* type, const sema::EnumInfo* info, bool next);
     llvm::Value* divide(char op, llvm::Value* a, llvm::Value* b, const Type* type, OverflowMode mode);
     llvm::Value* negate(llvm::Value* value, const Type* type, OverflowMode mode);
     llvm::Value* compare(const std::string& op, llvm::Value* a, llvm::Value* b, const Type* type);
@@ -249,7 +420,8 @@ private:
     llvm::Value* shift(bool left, llvm::Value* value, llvm::Value* amount, const Type* type, const Type* amountType, OverflowMode mode);
     llvm::Value* minValue(const Type* type);
     llvm::Value* maxValue(const Type* type);
-    void trapIf(llvm::Value* condition, abi::TrapReason reason);
+    // `at`: what the trap is on, when that isn't the code being compiled.
+    void trapIf(llvm::Value* condition, abi::TrapReason reason, const Node* at = nullptr);
 
     // ---- phase 5: values (codegenValues.cpp) ----
     llvm::Function* runtimeFunction(const char* name, llvm::Type* result, std::vector<llvm::Type*> params);
@@ -266,6 +438,17 @@ private:
     // A function `void (ptr element)` that retains or releases a value of `type` in memory.
     llvm::Function* elementCallback(const Type* type, bool retain);
     llvm::Constant* elementDescriptor(const Type* type);
+    // Where the running thread's value of a @[threadLocal] variable is (codegenTasks.cpp).
+    llvm::Value* threadLocalAddress(const sema::ThreadLocalInfo* variable);
+    // The BobExecutor of an `@[executor]`, and what is sent to it (codegenTasks.cpp).
+    llvm::Value* executorAddress(const sema::ExecutorInfo* executor);
+    llvm::Value* executorMessageName(const sema::MessageInfo& message);
+    void requireExecutor(const sema::ExecutorInfo* executor, const std::string& what);
+    // `target`, once it's known to run on the executor's thread.
+    llvm::Function* executorThunk(llvm::Function* target, const sema::ExecutorInfo* executor, const std::string& what);
+    // What BobClass::destroy is for a `@[runsOn:]` class.
+    llvm::Function* destroyOnExecutor(const sema::ClassInfo* info);
+    llvm::Value* emitExecutorSend(const Node* node, const sema::SendInfo& send);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
     // Tuples (design §3.6): the same three, element by element.
@@ -340,13 +523,16 @@ private:
     llvm::Value* emitStringParts(const std::vector<const Node*>& parts, size_t first);
     // `"a \(x) b"`: each part converted as `printString` would, then one concatenation.
     llvm::Value* emitInterpolatedString(const InterpolatedString* string);
-    // `s := s + …` on a string local: append in place (bobStringAppend). False when the assignment isn't that shape.
-    bool emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local);
+    // `s := s + …` on a string variable or field: append in place (bobStringAppend). False when the assignment isn't that shape.
+    bool emitStringAppend(const Assignment* assignment);
+    bool isSamePlace(const Node* a, const Node* b) const;
     // A string's byte count, from its value; byte `index` of the bytes at `bytes`.
     llvm::Value* stringCount(llvm::Value* string);
     llvm::Value* stringByte(llvm::Value* bytes, llvm::Value* index);
     // `obj class` and the `Class` messages (codegenReflection.cpp); null if not one.
     llvm::Value* emitReflectionSend(const Node* node, const sema::SendInfo& send);
+    // Whether a class is, or conforms to, another: `supports:` and a `case` over classes.
+    llvm::Value* classSupports(llvm::Value* cls, const sema::ClassInfo* wanted);
     // The class's BobClassMeta, or null below the `introspect` level.
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----
@@ -386,6 +572,9 @@ private:
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
     llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool = nullptr);
+    // The same on a new thread, with a `ThreadOptions` object.
+    llvm::Value* emitStartThreadWith(llvm::Value* block, const Type* blockType, llvm::Value* options);
+    std::vector<llvm::Value*> startTaskArguments(llvm::Value* block, const Type* blockType);
     // `@[async]` messages: `<symbol>.start` takes the message's arguments, copies them
     // into an environment object and starts a task that calls the body with them.
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;
@@ -410,7 +599,7 @@ private:
     // The `use:` blocks of @[mutex] fields and Semaphores (codegenLocks.cpp) are kept in
     // the same list, so every exit leaves groups and locks innermost first.
     struct OpenGroup {
-        enum class Kind { group, mutex, spinLock, semaphore };
+        enum class Kind { group, mutex, spinLock, semaphore, executor };
         const sema::LocalInfo* local;
         llvm::Value* group;
         // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).
@@ -463,7 +652,9 @@ private:
     // Its own post or an inherited one (a protocol's, an overridden message's) is compiled.
     bool runsPost(const sema::MessageInfo* message);
     // Leaves the body for the error section with `owned` (the error): what `return` releases, then a branch.
-    void enterErrorSection(llvm::Value* owned);
+    void enterErrorSection(llvm::Value* owned, const Type* type);
+    // What an error of `type` is held as when it reaches the section (one of its types).
+    const Type* sectionTypeFor(const Type* type) const;
     void emitErrorSection(const sema::MessageInfo* message);
     // ---- contracts (codegenFailures.cpp, design §5.6 item 3) ----
     // pre runs at entry; returns store the result and branch to the post block, which
@@ -507,20 +698,43 @@ private:
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                const std::function<llvm::Value*()>& success);
-    // The bytes and count of a string, byte array, fixed byte array or byte slice argument.
+    // The address and count of a string, byte array, fixed array or slice argument.
     std::pair<llvm::Value*, llvm::Value*> ioBytes(const Node* argument, bool writable);
     // Pointer and slice sends (codegenPointers.cpp); null if not one.
     llvm::Value* emitPointerSend(const Node* node, const sema::SendInfo& send);
     // Whether a field place (`p.x`, `r.a.b`) is reached through a volatilePointer; `align` is its alignment.
     bool placeAccess(const Node* place, llvm::Align& align) const;
     bool throughPointer(const Node* place) const;
+    // What a @[mutating] send changes. A bit-field, or a volatile or unaligned field, is changed
+    // in a copy (`address`) that closePlace stores back at `home`.
+    struct ChangedPlace {
+        llvm::Value* address = nullptr;
+        llvm::Value* home = nullptr;
+        const Node* node = nullptr;
+        // `p position moveBy: 3`: what `position` was sent to, already evaluated. The value is in
+        // `address` between beginChange and endChange, which sends the setter.
+        const ast::UnarySend* accessor = nullptr;
+        std::shared_ptr<ChangedPlace> holder;
+    };
+    // Works out where the receiver is (before the send's arguments), makes `address` ready
+    // (after them), and stores what has no address of its own back.
+    ChangedPlace openPlace(const Node* receiver);
+    void beginChange(ChangedPlace& place);
+    void endChange(ChangedPlace& place, const Node* receiver);
+    // The same for a container, which is changed where it is even in packed or volatile memory.
+    ChangedPlace openContainer(const Node* receiver);
     llvm::Function* fieldOffsetFunction();
     llvm::Value* emitContainerSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitArrayLiteral(const ArrayLiteral* literal, const sema::SendInfo& send);
     // The address of a container variable/field for a mutating send; null if none.
-    llvm::Value* mutableSlot(const Node* receiver);
     llvm::Value* arrayCount(llvm::Value* array);
     llvm::Value* arrayElementAddress(llvm::Value* array, llvm::Value* index, const Type* element);
+    void noteStringCount(llvm::CallInst* call);
+    llvm::MDNode* memoryTag(const char* kind);
+    void noteArrayRead(llvm::Value* array);
+    void noteElementAccess(llvm::Value* access, const Type* element);
+    llvm::Value* uniqueArrayData(llvm::Value* address, llvm::Value* array, const Type* element);
+    llvm::Value* emitCompared(const Node* node, const Node* next, const Type* type);
     llvm::Value* checkedIndex(llvm::Value* index, const Type* indexType, llvm::Value* count);
     llvm::Value* fixedIndex(llvm::Value* index, const Type* fixedType);
     llvm::Value* spill(llvm::Value* value, const std::string& name);
@@ -530,7 +744,7 @@ private:
 
     const sema::SemanticModel& model_;
     llvm::LLVMContext& context_;
-    llvm::IRBuilder<> builder_;
+    llvm::IRBuilder<llvm::ConstantFolder, llvm::IRBuilderCallbackInserter> builder_;
     std::string dataLayout_;
     std::unique_ptr<llvm::Module> module_;
     llvm::Function* trapFunction_ = nullptr;
@@ -539,10 +753,6 @@ private:
     llvm::Function* allocFunction_ = nullptr;
     llvm::Function* msgSendFunction_ = nullptr;
 
-    struct Temporary {
-        llvm::Value* value;
-        const Type* type;
-    };
     std::vector<Temporary> temporaries_;
     std::unordered_map<const sema::ClassInfo*, llvm::StructType*> objectTypes_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> classGlobals_;
@@ -553,6 +763,7 @@ private:
     std::unordered_map<std::string, llvm::GlobalVariable*> selectors_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> protocolGlobals_;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> reflectionThunks_;
+    std::set<std::pair<const sema::ClassInfo*, bool>> layoutsUsed_;
     std::unordered_map<std::string, llvm::GlobalVariable*> turnNames_;
     std::map<std::pair<const sema::MessageInfo*, const sema::ClassInfo*>, llvm::Function*> turnThunks_;
     llvm::Function* function_ = nullptr;
@@ -560,10 +771,13 @@ private:
     const sema::BlockInfo* block_ = nullptr;
     llvm::Value* environment_ = nullptr;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> functions_;
+    std::vector<const sema::MessageInfo*> coreMessages_;
+    std::unordered_map<const sema::ThreadLocalInfo*, llvm::GlobalVariable*> threadLocals_;
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;
     // An alloca, or in an exported contract function a place in pre's frame.
-    std::unordered_map<const sema::LocalInfo*, llvm::Value*> slots_;
+    // In order of declaration, so releaseLocals can go in reverse.
+    llvm::MapVector<const sema::LocalInfo*, llvm::Value*> slots_;
     struct StackSlot {
         llvm::AllocaInst* object;
         llvm::AllocaInst* built;
@@ -571,6 +785,8 @@ private:
         const sema::ClassInfo* classInfo;
     };
     std::unordered_map<ast::NodeId, StackSlot> stackSlots_;
+    // The model's stack objects by the block or message they live in.
+    std::unordered_map<const void*, std::vector<std::pair<ast::NodeId, const sema::StackObject*>>> stackObjectsOf_;
     std::unordered_map<const sema::BlockInfo*, llvm::StructType*> environmentTypes_;
     std::unordered_map<const sema::BlockInfo*, llvm::GlobalVariable*> environmentClasses_;
     std::unordered_map<const sema::LocalInfo*, llvm::GlobalVariable*> boxClasses_;
@@ -600,6 +816,9 @@ private:
         size_t scopes;
     };
     std::vector<LoopTargets> loops_;
+    // From trapIf; they move to the end of their functions, so that without optimization a check that passes
+    // goes straight on instead of jumping over its trap.
+    std::vector<llvm::BasicBlock*> trapBlocks_;
 };
 
 }

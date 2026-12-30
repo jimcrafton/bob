@@ -1,0 +1,11 @@
+# Built with -g by tests/debuggerTests.cpp: a trap that is the runtime's own.
+program debugOverflow, 0.1.0
+{
+    msg double: (n: int32) -> int32 {
+        return n + n;   # at: overflow
+    }
+
+    msg main -> int32 {
+        return self double: 2000000000;
+    }
+}

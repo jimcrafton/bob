@@ -5,15 +5,25 @@ program errorHandling, 0.1.0
 
     record Where { line: int32; column: int32; }
 
+    # The reason for each way reading a setting goes wrong, with what caused it.
+    enum SettingError { file: IoError; syntax: ParseError; unknown: string; }
+
+    # An error that's an object: more to say, and room for subclasses.
     class Problem {
         public { text: string; code: int32; }
     }
 
+    # A family of errors: what they share is in the base class, and a subclass adds its own.
     class NetworkError {
-        public { code: int32; }
+        public { host: string; }
+        msg describe -> string { return "can't reach " + host; }
     }
-    class TimeoutError inherits NetworkError { }
-    class RefusedError inherits NetworkError { }
+    class TimeoutError inherits NetworkError {
+        public { retryAfter: int32; }
+    }
+    class RefusedError inherits NetworkError {
+        @[override] msg describe -> string { return host + " refused"; }
+    }
 
     class Parser {
         private { limit: int32 := 100; }
@@ -52,12 +62,12 @@ program errorHandling, 0.1.0
         msg strict: (n: int32) -> int32 {
             return self digit: n;
 
-            error { [e] fail Problem text: "bad digit" code: ((e = ParseError tooBig) ifTrue: { 1 } ifFalse: { 2 }); }
+            error { [e] fail Problem text: "bad digit" code: (if e = ParseError tooBig { 1 } else { 2 }); }
         }
 
         # A record error, failing from inside an inlined block.
         msg at: (line: int32) -> int32 {
-            (line = 0) ifTrue: { fail Where line: 1 column: 7; };
+            if line = 0 { fail Where line: 1 column: 7; };
             return line * 2;
         }
 
@@ -87,13 +97,55 @@ program errorHandling, 0.1.0
         }
     }
 
+    # A message that calls into several parts fails with its own type. The section receives
+    # each part's error and wraps it, so callers see one type and lose nothing.
+    class Settings {
+        public { parser: Parser; }
+
+        @[fails: SettingError] msg value: (name: string) -> int32 {
+            if name = "file" {
+                return (File readText: "no/such/settings.txt") graphemes count asInt32;
+            }
+            if name = "bad" {
+                return parser digit: 500;
+            }
+            if name <> "good" {
+                fail SettingError unknown: name;
+            }
+            return 7;
+
+            error { [e]
+                case e of {
+                    IoError: { fail SettingError file: e; }
+                    ParseError: { fail SettingError syntax: e; }
+                    SettingError: { fail; }
+                }
+            }
+        }
+
+        msg describe: (name: string) -> string {
+            return "\(self value: name)";
+
+            error { [e]
+                case e of {
+                    SettingError file: { [cause] return if cause = IoError notFound { "no file" } else { "can't read" }; }
+                    SettingError syntax: { [cause] return "syntax: \(cause)"; }
+                    SettingError unknown: { [what] return "unknown: " + what; }
+                }
+            }
+        }
+    }
+
     class Connection {
         @[static] msg open: (port: int32) -> Connection {
             if port = 1 {
-                fail TimeoutError code: 1;
+                fail TimeoutError host: "slow" retryAfter: 30;
             }
             if port = 2 {
-                fail RefusedError code: 2;
+                fail RefusedError host: "shut";
+            }
+            if port = 3 {
+                fail NetworkError host: "lost";
             }
             c: Connection;
             return c;
@@ -110,7 +162,7 @@ program errorHandling, 0.1.0
         }
     }
     class Square inherits Shape {
-        msg area: (scale: int32) -> int32 {
+        @[override] msg area: (scale: int32) -> int32 {
             if scale < 0 {
                 fail ParseError tooBig;
             }
@@ -123,7 +175,7 @@ program errorHandling, 0.1.0
         msg read: (n: int32) -> int32 { return n; }
     }
     class StrictReader inherits Reader {
-        msg read: (n: int32) -> int32 {
+        @[override] msg read: (n: int32) -> int32 {
             if n < 0 {
                 fail ParseError empty;
             }
@@ -131,7 +183,7 @@ program errorHandling, 0.1.0
         }
     }
     class LooseReader inherits Reader {
-        msg read: (n: int32) -> int32 { return n * 2; }
+        @[override] msg read: (n: int32) -> int32 { return n * 2; }
     }
 
     # A protocol declares its failure; implementations fail with it or not at all.
@@ -142,7 +194,7 @@ program errorHandling, 0.1.0
             b := self take;
             return a + b;
 
-            error { [e] fail e; }
+            error { fail; }
         }
     }
     class Countdown implements Source {
@@ -177,11 +229,26 @@ program errorHandling, 0.1.0
         error { [e] return "none"; }
     }
 
+    # Both arrive as a NetworkError; `case` tells them apart, and the subclass's own fields are there.
     msg tryOpen: (port: int32) -> int32 {
         c := Connection open: port;
         return 0;
 
-        error { [e] return e code; }
+        error { [e]
+            case e of {
+                TimeoutError: { return e retryAfter; }
+                RefusedError: { return -1; }
+                NetworkError: { return -2; }
+            }
+        }
+    }
+
+    # A caller that treats the family alike doesn't ask.
+    msg openText: (port: int32) -> string {
+        c := Connection open: port;
+        return "open";
+
+        error { [e] return e describe; }
     }
 
     # A unary send of the program, handled with `ifFailed { }` after it.
@@ -201,7 +268,7 @@ program errorHandling, 0.1.0
         code := p strict: 500 ifFailed { [e] e code + 1000 };
         check that: code = 1001;
         text := "";
-        p strict: -5 ifFailed { [e] text := e text; 0 };
+        p strict: -5 ifFailed { [e] text := e text; };
         check that: text = "bad digit";
 
         check that: (p fixedAt: 0) = 7;
@@ -210,9 +277,15 @@ program errorHandling, 0.1.0
         check that: (p early: 4) = 5;
         check that: p countChecks = 3;
 
-        check that: (self tryOpen: 1) = 1;
-        check that: (self tryOpen: 2) = 2;
-        check that: (self tryOpen: 3) = 0;
+        settings: Settings;
+        check that: (settings describe: "good") = "7" and (settings describe: "file") = "no file";
+        check that: (settings describe: "bad") = "syntax: tooBig" and (settings describe: "x") = "unknown: x";
+
+        check that: (self tryOpen: 1) = 30;
+        check that: (self tryOpen: 2) = -1;
+        check that: (self tryOpen: 3) = -2;
+        check that: (self tryOpen: 4) = 0;
+        check that: (self openText: 1) = "can't reach slow" and (self openText: 2) = "shut refused" and (self openText: 4) = "open";
 
         r := self risky ifFailed { [e] e * 2 };
         check that: r = 14;
@@ -220,19 +293,19 @@ program errorHandling, 0.1.0
         base: Shape;
         square: Square;
         shape: Shape := square;
-        a := base area: 0 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
-        b := shape area: -1 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+        a := base area: 0 ifFailed { [e] (if e = ParseError empty { 50 } else { 60 }) };
+        b := shape area: -1 ifFailed { [e] (if e = ParseError empty { 50 } else { 60 }) };
         c := shape area: 3 ifFailed { 0 };
         check that: a = 50 and b = 60 and c = 9;
 
         m := Meters value: 7;
-        h := m halved ifFailed { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
+        h := m halved ifFailed { [e] (if e = "odd" { -1 } else { -2 }) };
         even := (Meters value: 8) halved ifFailed { 0 };
         check that: h = -1 and even = 4;
 
         # Handled inside a block that runs as its own function.
-        digitOf := { [n: int32] p digit: n ifFailed { [e] -5 } };
-        check that: (digitOf value: -1) = -5 and (digitOf value: 3) = 3;
+        digitOf := { [n: int32] return p digit: n ifFailed { [e] -5 }; };
+        check that: (digitOf run: -1) = -5 and (digitOf run: 3) = 3;
 
         # An object error nobody looks at is released.
         ignored := p strict: 500 ifFailed { 0 };
@@ -254,7 +327,7 @@ program errorHandling, 0.1.0
         source: Source := countdown;
         t1 := source take ifFailed { -1 };
         t2 := source take ifFailed { -1 };
-        t3 := source take ifFailed { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
+        t3 := source take ifFailed { [e] (if e = ParseError empty { -2 } else { -3 }) };
         check that: t1 = 1 and t2 = 0 and t3 = -2;
         forever: Forever;
         source := forever;

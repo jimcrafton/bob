@@ -1,0 +1,11 @@
+# expect-exit: 0
+# A program without a class at `invoke` has an empty registry.
+program classRegistryEmpty, 0.1.0
+{
+    class Plain { public { n: int32 := 1; } }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        p: Plain;
+        return if (Class named: "Plain") = nil and p n = 1 { 0 } else { 1 };
+    }
+}

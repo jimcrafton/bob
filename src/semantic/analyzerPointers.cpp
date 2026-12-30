@@ -58,6 +58,9 @@ const Type* Analyzer::checkAddress(const UnarySend* send, const Type* receiver)
         }
     }
     for (const Node* node = place; auto access = nodeCast<FieldAccess>(node); node = access->receiver) {
+        if (namesThreadLocal(node)) {
+            break;
+        }
         const Type* base = canonical(model_.typeOf(access->receiver));
         if (isPointer(base)) {
             isVolatile = base->isVolatile;
@@ -77,6 +80,11 @@ const Type* Analyzer::checkAddress(const UnarySend* send, const Type* receiver)
             error(send, "sema.packedAddress", "a field of the @[packed] record '" + typeName(base) + "' may be unaligned, so it has no address");
             return types_.error();
         }
+    }
+    if (frameBound && namesThreadLocal(rootNode(place))) {
+        error(send, "sema.invalidAddress", "a @[threadLocal] variable has no address: it's released when its thread ends, while the pointer may live on; "
+                                           "copy it into a variable first");
+        return types_.error();
     }
     if (frameBound) {
         const Node* root = place;
@@ -154,7 +162,7 @@ const Type* Analyzer::checkPointerUnary(const UnarySend* send, const Type* recei
         }
         error(send->selectorRange, "sema.unknownMessage",
               "'" + typeName(type) + "' doesn't understand '" + selector +
-                  "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+                  "'; a pointer understands " + understoodMessages(type));
         return types_.error();
     }
     if (isSlice(type)) {
@@ -165,7 +173,7 @@ const Type* Analyzer::checkPointerUnary(const UnarySend* send, const Type* recei
             return result;
         }
         error(send->selectorRange, "sema.unknownMessage",
-              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands count, isEmpty, at:, at:put: and for … in");
+              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands " + understoodMessages(type) + ", and 'for … in' goes over it");
         return types_.error();
     }
     return nullptr;
@@ -181,17 +189,25 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
             checkArgument(send->arguments[0], types_.int64());
             bool put = selector == "at:put:";
             if (put) {
+                refuseContractChange(send, nullptr, selector);
                 checkArgument(send->arguments[1], type->inner);
             }
             const Type* result = put ? types_.voidType() : type->inner;
             addSend(send, put ? SendKind::sliceAtPut : SendKind::sliceAt, selector, type, result);
             return result;
         }
+        if (selector == "swap:with:") {
+            refuseContractChange(send, nullptr, selector);
+            checkArgument(send->arguments[0], types_.int64());
+            checkArgument(send->arguments[1], types_.int64());
+            addSend(send, SendKind::arraySwap, selector, type, types_.voidType());
+            return types_.voidType();
+        }
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
         }
         error(selectorRange, "sema.unknownMessage",
-              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands count, isEmpty, at:, at:put: and for … in");
+              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands " + understoodMessages(type) + ", and 'for … in' goes over it");
         return types_.error();
     }
     if (!isPointer(type)) {
@@ -248,7 +264,7 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
     }
     error(selectorRange, "sema.unknownMessage",
           "'" + typeName(type) + "' doesn't understand '" + selector +
-              "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+              "'; a pointer understands " + understoodMessages(type));
     return types_.error();
 }
 

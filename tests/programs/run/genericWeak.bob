@@ -1,0 +1,114 @@
+# expect-exit: 0
+# GN12: @[weak] and @[unowned] on a blank. The harness checks that nothing leaks.
+program genericWeak, 0.1.0
+{
+    generic [M: type] {
+        requires M { msg heard: (n: int32); }
+
+        class Listener {
+            public { @[weak] target: M?; }
+            msg isAlive -> bool { return target <> nil; }
+            msg send: (n: int32) -> bool {
+                to := target;
+                if to = nil { return false; }
+                to heard: n;
+                return true;
+            }
+        }
+        class Event {
+            private { listeners: array of: Listener; }
+            msg add: (target: M) { listeners add: (Listener target: target); }
+            msg send: (n: int32) -> int32 {
+                heard: int32 := 0;
+                for each in listeners { if (each send: n) { heard := heard + 1; } }
+                return heard;
+            }
+        }
+        # A variable: declared, and inferred.
+        class Watch {
+            msg diesWith: (make: block { -> M }) -> bool {
+                kept: M? := make run;
+                @[weak] seen: M? := kept;
+                @[weak] same := kept;
+                if seen = nil or same = nil { return false; }
+                kept := nil;
+                return seen = nil and same = nil;
+            }
+        }
+    }
+    generic [M: type] {
+        requires M { msg heard: (n: int32); }
+        class Part {
+            private { @[unowned] unused: M?; }
+            public { @[unowned] owner: M; }
+            msg tell: (n: int32) { owner heard: n; }
+        }
+    }
+    generic [T: type] {
+        extends array of: T { msg outlives: (gone: block { -> bool }) -> bool { @[weak] first := self at: 0; gone run; return first <> nil; } }
+    }
+
+    class Log { public { heard: int32 := 0; alive: int32 := 0; } }
+    class Room { public { first: View?; second: View?; } }
+    class View {
+        public { log: Log; room: Room; closes: bool; }
+        msg register { log alive := log alive + 1; }
+        msg destroy { log alive := log alive - 1; }
+        # The one that closes lets go of both, itself included, in the middle of the event.
+        msg heard: (n: int32) {
+            if closes { room first := nil; room second := nil; }
+            log heard := log heard + n;
+        }
+    }
+    class Button inherits View { }
+    @[protocol] class Hears { msg heard: (n: int32); }
+    class Ear implements Hears { public { log: Log; } msg heard: (n: int32) { log heard := log heard + n; } }
+    @[alias] type Seen := Listener of: Hears;
+    @[alias] type PartOfView := Part of: View;
+
+    msg show: (room: Room) log: (log: Log) closes: (closes: bool) to: (event: Event of: View) {
+        first := View log: log room: room closes: closes; first register;
+        second := Button log: log room: room closes: false; second register;
+        room first := first;
+        room second := second;
+        event add: first;
+        event add: second;
+    }
+
+    msg main: (args: array) -> int32 {
+        log: Log;
+        room: Room;
+        event: Event of: View;
+        self show: room log: log closes: false to: event;
+        if (event send: 1) <> 2 or log heard <> 2 or log alive <> 2 { return 2; }
+        # Gone before the next event.
+        room first := nil;
+        if log alive <> 1 or (event send: 10) <> 1 or log heard <> 12 { return 3; }
+        room second := nil;
+        if log alive <> 0 or (event send: 100) <> 0 or log heard <> 12 { return 4; }
+
+        # The first target drops itself and the second while the event is on its way.
+        closing: Event of: View;
+        self show: room log: log closes: true to: closing;
+        if (closing send: 1000) <> 1 or log heard <> 1012 or log alive <> 0 { return 5; }
+        if (closing send: 1) <> 0 { return 6; }
+
+        ear: Ear? := Ear log: log;
+        seen := Seen target: ear;
+        if (seen send: 1) isFalse or log heard <> 1013 { return 7; }
+        ear := nil;
+        if seen isAlive or (seen send: 1) { return 8; }
+
+        watch: Watch of: View;
+        if (watch diesWith: { return View log: log room: room closes: false; }) isFalse { return 9; }
+
+        owner := View log: log room: room closes: false;
+        part := PartOfView owner: owner;
+        part tell: 7;
+        if log heard <> 1020 { return 10; }
+
+        views := [owner];
+        if (views outlives: { return true; }) isFalse { return 11; }
+        return 0;
+    }
+}

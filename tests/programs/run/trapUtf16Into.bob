@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: a string doesn't fit the buffer it's written into
+program trapUtf16Into, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        # Four units fit, but not the NUL after them.
+        buffer: array of: uint16 by: [0 to: 3];
+        "ab\u{1F642}" utf16Into: buffer;
+        return 0;
+    }
+}

@@ -30,7 +30,7 @@ program overflowModes, 0.1.0
         @[overflow: saturate] {
             g := g + 1000;
         }
-        if (g = 32767) not {
+        if (g = 32767) isFalse {
             failures := failures + 8;
         }
 
@@ -38,7 +38,7 @@ program overflowModes, 0.1.0
         @[overflow: wrap] {
             m := m / -1;
         }
-        if (m = -2147483648) not {
+        if (m = -2147483648) isFalse {
             failures := failures + 16;
         }
         return failures;

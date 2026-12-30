@@ -1,0 +1,112 @@
+# expect-exit: 0
+# Native thread handles (docs/semantics.md "Native handles"): Windows says which thread each one
+# is, and the process ends up with as many handles as it began with.
+program nativeHandles, 0.1.0
+{
+    record Seen { thread: uint32; same: bool; }
+
+    @[extern: "C", symbol: "GetCurrentThreadId"] msg currentThreadId -> uint32;
+    @[extern: "C", symbol: "WaitForSingleObject"] msg waitFor: (handle: uint64) milliseconds: (uint32) -> uint32;
+    @[extern: "C", symbol: "CloseHandle"] msg closeHandle: (handle: uint64) -> int32;
+    @[extern: "C", symbol: "CreateThread"]
+    msg startThread: (security: uint64) stack: (uint64) entry: (cFunction { pointer to: Seen -> uint32 }) with: (pointer to: Seen) flags: (uint32)
+        id: (uint64) -> uint64;
+    @[extern: "C", symbol: "LoadLibraryW", strings: utf16] msg loadLibrary: (name: string) -> uint64;
+    @[extern: "C", symbol: "GetProcAddress"] msg procAddress: (library: uint64) name: (name: string) -> uint64;
+
+    msg systemId -> uint32 { return unsafe (self currentThreadId); }
+
+    type OfHandle := cFunction { uint64 -> uint32 };
+    type HandleCount := cFunction { uint64, [pointer to: uint32]? -> int32 };
+
+    unsafe msg idOf: (handle: uint64) -> uint32 {
+        ask := OfHandle fromValue: (self procAddress: (self loadLibrary: "kernel32.dll") name: "GetThreadId");
+        check that: ask <> nil;
+        return ask run: handle;
+    }
+
+    msg openHandles -> uint32 {
+        unsafe {
+            count := HandleCount fromValue: (self procAddress: (self loadLibrary: "kernel32.dll") name: "GetProcessHandleCount");
+            open: uint32 := 0;
+            # The current process's pseudo handle.
+            check that: (count run: [0xFFFFFFFFFFFFFFFF, open address]) <> 0;
+            return open;
+        }
+    }
+
+    unsafe msg hasEnded: (handle: uint64) -> bool {
+        return (self waitFor: handle milliseconds: 20000) = 0;
+    }
+
+    msg ownHandleIsOwn -> bool {
+        unsafe {
+            handle := Thread current nativeHandle;
+            return handle = Thread current nativeHandle and (self idOf: handle) = self systemId;
+        }
+    }
+
+    # Kept past the task and its thread.
+    msg keptFromTask -> NativeThread {
+        t := { return self systemId; } startOnNewThread;
+        kept := t duplicateNativeHandle;
+        id := t wait;
+        check that: unsafe ((self idOf: kept nativeHandle) = id and kept nativeHandle <> t nativeHandle);
+        return kept;
+    }
+
+    msg useEach {
+        unsafe {
+            check that: self ownHandleIsOwn;
+
+            t := { return self systemId; } startOnNewThread;
+            id := t wait;
+            check that: (self hasEnded: t nativeHandle);
+            # The thread is over, and the task still holds its handle open.
+            check that: (self idOf: t nativeHandle) = id;
+
+            named := { return self ownHandleIsOwn; } startOnNewThread: (ThreadOptions name: "named");
+            check that: named nativeHandle <> 0 and named wait;
+            grouped := Tasks run: { [group]
+                g := group start: { return self systemId; } onNewThread: (ThreadOptions name: "g");
+                return (self idOf: g nativeHandle) = g wait;
+            };
+            check that: grouped;
+
+            # A pool's worker has a handle too, from inside.
+            pooled := { return self ownHandleIsOwn; } start;
+            check that: pooled wait;
+
+            # This thread's own handle, for another one: not a pseudo handle, which would mean that one.
+            me := Thread current duplicateNativeHandle;
+            mine := self systemId;
+            elsewhere := { return unsafe (self idOf: me nativeHandle); } startOnNewThread;
+            check that: elsewhere wait = mine;
+
+            kept := self keptFromTask;
+            check that: (self hasEnded: kept nativeHandle);
+
+            seen := Seen thread: 0 same: false;
+            foreign := self startThread: 0 stack: 0 entry: { [where]
+                where.same := nativeHandles ownHandleIsOwn;
+                where.thread := nativeHandles systemId;
+                return 0;
+            } with: seen address flags: 0 id: 0;
+            check that: (self hasEnded: foreign);
+            self closeHandle: foreign;
+            check that: seen.same and seen.thread <> 0;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        # What the pool and the libraries keep is there after the first round.
+        self useEach;
+        before := self openHandles;
+        for i in 1 to: 50 {
+            self useEach;
+        }
+        after := self openHandles;
+        check that: after < before + 25;
+        return 0;
+    }
+}

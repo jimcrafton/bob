@@ -1,0 +1,17 @@
+# expect-exit: 101
+# expect-stderr: is made again each time its thread releases it
+# A `destroy` that uses the variable it was in makes a new value, whose `destroy` does the same.
+program trapThreadLocalRemade, 0.1.0
+{
+    @[shareable] class Restless {
+        msg use { }
+        msg destroy { restless use; }
+    }
+
+    @[threadLocal] restless: Restless;
+
+    msg main: (args: array) -> int32 {
+        restless use;
+        return 0;
+    }
+}

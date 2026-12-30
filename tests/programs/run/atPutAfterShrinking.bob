@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: index
+# The index is checked when the element is stored: the value's code made the array shorter.
+program atPutAfterShrinking, 0.1.0
+{
+    msg main: (args: array) -> int32 {
+        xs := [1, 2, 3];
+        xs at: 2 put: xs removeLast;
+        return xs count asInt32;
+    }
+}

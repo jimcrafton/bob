@@ -79,7 +79,7 @@ program asyncFailures, 0.1.0
         y := {
             gate acquire;
             finished release;
-            "made after the caller left"
+            return "made after the caller left";
         } start;
         return x wait + (y wait bytes count) asInt32;
 
@@ -90,7 +90,7 @@ program asyncFailures, 0.1.0
     msg strict: (n: int32) -> int32 {
         return (async self digit: n) wait;
 
-        error { [e] fail e; }
+        error { fail; }
     }
 
     msg main: (args: array) -> int32 {
@@ -99,7 +99,7 @@ program asyncFailures, 0.1.0
 
         # Failure: the handler stands in.
         t := async self digit: 12;
-        check that: (t wait ifFailed { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
+        check that: (t wait ifFailed { [e] (if e = ParseError tooBig { 100 } else { 200 }) }) = 100;
         # Each wait gets the error again.
         check that: (t wait ifFailed { -5 }) = -5;
         check that: t isDone;
@@ -111,7 +111,7 @@ program asyncFailures, 0.1.0
         check that: ok <> nil;
 
         # wait:ifTimedOut: with a handler.
-        r := (async self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed { [e] 9 };
+        r := (async self digit: 50) wait: 10 seconds ifTimedOut: { return 0; } ifFailed { [e] 9 };
         check that: r = 9;
 
         # String errors.
@@ -133,7 +133,7 @@ program asyncFailures, 0.1.0
         check that: (self sumOf: 1 with: 2) = 3;
         check that: (self sumOf: -1 with: 2) = -1;
         check that: (self sumOf: 1 with: 20) = -2;
-        check that: ((self strict: 30) ifFailed { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
+        check that: ((self strict: 30) ifFailed { [e] (if e = ParseError tooBig { 7 } else { 8 }) }) = 7;
 
         # A record error from an extension message on a value.
         p := Where line: 0 column: 4;
@@ -147,10 +147,9 @@ program asyncFailures, 0.1.0
         second := async account withdraw: 100;
         check that: (first wait ifFailed { -1 }) = 30;
         reason := "";
-        check that: (second wait ifFailed { [e]
+        second wait ifFailed { [e]
             reason := e;
-            -1
-        }) = -1;
+        };
         check that: reason = "insufficient funds for this withdrawal";
 
         gate := Semaphore count: 0;

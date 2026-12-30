@@ -7,17 +7,6 @@
 
 namespace bob::sema::detail {
 
-namespace {
-
-const char* const consoleMessages = "print:, printLine:, error:, readLine, writeTrace and trace";
-const char* const clockMessages = "nanoseconds, wallNanoseconds and nanosecondsToRun:";
-const char* const fileClassMessages = "readText:, readBytes:, write:to: and open:mode:";
-const char* const fileMessages = "readInto:, write:, seek:, size, isOpen and close";
-const char* const libraryClassMessages = "load: and loadImage:";
-const char* const libraryMessages = "classesImplementing:";
-
-}
-
 EnumInfo* Analyzer::builtinEnum(const char* name, const char* const* members, size_t count)
 {
     auto info = std::make_unique<EnumInfo>();
@@ -51,7 +40,8 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
     if ((isFile && model_.fileClass != nullptr) || (isError && model_.ioErrorEnum != nullptr) || (isMode && model_.fileModeEnum != nullptr)) {
         return;
     }
-    if (Declaration declared = lookupName(name); declared && declared.constant == nullptr) {
+    // Without `where` it's a built-in message that needs the type, whatever the unit declares.
+    if (Declaration declared = where != nullptr ? lookupName(name) : Declaration{}; declared.isType()) {
         return;
     }
     if (isError) {
@@ -217,7 +207,7 @@ const Type* Analyzer::checkLibraryKeyword(const KeywordSend* send, const Type* r
         check(argument, nullptr);
     }
     error(selectorRange, "sema.unknownMessage",
-          "'Library' doesn't understand '" + send->selector + "'; it understands " + (classSide ? libraryClassMessages : libraryMessages));
+          "'Library' doesn't understand '" + send->selector + "'; it understands " + understoodMessages(receiver));
     return types_.error();
 }
 
@@ -240,7 +230,7 @@ const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
             addSend(send, SendKind::ioOperation, selector, receiver, result);
             return result;
         }
-        error(send->selectorRange, "sema.unknownMessage", "'Console' doesn't understand '" + selector + "'; it understands " + consoleMessages);
+        error(send->selectorRange, "sema.unknownMessage", "'Console' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
         return types_.error();
     }
     if (receiver->kind == TypeKind::meta && receiver->instance == types_.clock()) {
@@ -248,7 +238,7 @@ const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
             addSend(send, SendKind::ioOperation, selector, receiver, types_.int64());
             return types_.int64();
         }
-        error(send->selectorRange, "sema.unknownMessage", "'Clock' doesn't understand '" + selector + "'; it understands " + clockMessages);
+        error(send->selectorRange, "sema.unknownMessage", "'Clock' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
         return types_.error();
     }
     if (model_.fileClass == nullptr || canonical(receiver) != model_.fileClass->type) {
@@ -267,7 +257,7 @@ const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
         result = types_.voidType();
     }
     else {
-        error(send->selectorRange, "sema.unknownMessage", "'File' doesn't understand '" + selector + "'; it understands " + fileMessages);
+        error(send->selectorRange, "sema.unknownMessage", "'File' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
         return types_.error();
     }
     addSend(send, SendKind::ioOperation, selector, model_.fileClass->type, result);
@@ -289,11 +279,12 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
     if (!isConsole && !isClock && !isFileClass && !isFile) {
         return nullptr;
     }
-    auto unknown = [&](const char* who, const char* known) {
+    auto unknown = [&](const char* who) {
         for (const Node* argument : args) {
             check(argument, nullptr);
         }
-        error(selectorRange, "sema.unknownMessage", std::string("'") + who + "' doesn't understand '" + selector + "'; it understands " + known);
+        error(selectorRange, "sema.unknownMessage", std::string("'") + who + "' doesn't understand '" + selector + "'; it understands " +
+                                                      understoodMessages(receiver));
         return types_.error();
     };
     auto done = [&](const Type* result) {
@@ -303,14 +294,14 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
 
     if (isConsole) {
         if (selector != "print:" && selector != "printLine:" && selector != "error:") {
-            return unknown("Console", consoleMessages);
+            return unknown("Console");
         }
         checkArgument(args[0], types_.string());
         return done(types_.voidType());
     }
     if (isClock) {
         if (selector != "nanosecondsToRun:") {
-            return unknown("Clock", clockMessages);
+            return unknown("Clock");
         }
         const Type* value = checkInlinedBranch(args[0], "nanosecondsToRun:", nullptr);
         if (value == types_.error()) {
@@ -323,7 +314,7 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
     if (const Type* result = checkFileKeyword(send, operand, selector, args)) {
         return result;
     }
-    return unknown("File", isFileClass ? fileClassMessages : fileMessages);
+    return unknown("File");
 }
 
 }

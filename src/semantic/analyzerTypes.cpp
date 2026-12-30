@@ -1,6 +1,7 @@
 // Enums, named types, subranges, enum sets and optionals of plain values (phase 5).
 
 #include "analyzerInternal.h"
+#include "builtinMessages.h"
 #include "layout.h"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ uint64_t literalBits(const IntegerLiteral* literal)
 
 void Analyzer::declareEnum(const EnumDecl* decl)
 {
-    if (declaredHere(decl->name)) {
+    if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
     }
@@ -55,6 +56,13 @@ void Analyzer::resolveEnum(EnumInfo* info)
     }
     const EnumDecl* decl = info->decl;
     const Type* storage = types_.int32();
+    DepthScope depth(*this, decl->nameRange);
+    if (!depth) {
+        info->storage = storage;
+        info->type = types_.addEnum(info, storage);
+        info->members.push_back({"<none>", 0, 0, nullptr});
+        return;
+    }
     if (decl->storageType != nullptr) {
         const Type* declared = resolveType(decl->storageType);
         if (isInteger(declared) && declared->distinctOf == nullptr) {
@@ -174,7 +182,7 @@ void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
         memberInfo.value = memberInfo.ordinal;
         memberInfo.decl = member;
         if (member->payloadType != nullptr) {
-            static const char* const answered[] = {"name", "printString", "count", "value", "ordinal", "succ", "pred"};
+            static const char* const answered[] = {"name", "printString", "hash", "count", "value", "ordinal", "succ", "pred"};
             for (const char* builtIn : answered) {
                 if (member->name == builtIn) {
                     error(member->nameRange, "sema.memberNameClash",
@@ -198,69 +206,337 @@ void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
     }
 }
 
-// A payload enum is stored inline, so one that holds itself by value (directly, or through
-// an optional, a record, a fixed array or another payload enum) would be infinitely large.
-void Analyzer::checkRecursiveEnums()
+namespace {
+
+// The record or payload enum whose bytes `type` holds inline, if any.
+std::pair<RecordInfo*, EnumInfo*> heldByValue(const Type* type)
 {
-    std::function<bool(const Type*, const EnumInfo*, std::vector<const void*>&, std::string&)> holds;
-    holds = [&](const Type* type, const EnumInfo* target, std::vector<const void*>& seen, std::string& path) {
-        type = canonical(type);
-        if (type == nullptr) {
-            return false;
+    type = canonical(type);
+    while (type != nullptr && (type->kind == TypeKind::optional || type->kind == TypeKind::fixedArray)) {
+        type = canonical(type->inner);
+    }
+    if (type != nullptr && type->kind == TypeKind::record) {
+        return {type->record, nullptr};
+    }
+    if (type != nullptr && type->kind == TypeKind::payloadEnum) {
+        return {nullptr, type->enumInfo};
+    }
+    return {nullptr, nullptr};
+}
+
+struct ValueType {
+    RecordInfo* record = nullptr;
+    EnumInfo* info = nullptr;
+    size_t next = 0;
+    int depth = 1;
+    uint64_t parts = 0;
+
+    const void* key() const { return record != nullptr ? static_cast<const void*>(record) : info; }
+    size_t count() const { return record != nullptr ? record->fields.size() : info->members.size(); }
+    const Type*& held() const { return record != nullptr ? record->fields[next].type : info->members[next].payload; }
+    const Origin& origin() const { return record != nullptr ? record->origin : info->origin; }
+    const Node* site() const { return record != nullptr ? record->fields[next].decl->type : info->members[next].decl->payloadType; }
+    std::string place() const
+    {
+        return record != nullptr ? typeName(record->type) + "." + record->fields[next].name : info->name + " " + info->members[next].name;
+    }
+    // A field inherited from another record is that record's to report.
+    bool reports() const
+    {
+        if (record == nullptr) {
+            return info->origin.module == nullptr;
         }
-        switch (type->kind) {
-        case TypeKind::optional:
-        case TypeKind::fixedArray:
-            return holds(type->inner, target, seen, path);
-        case TypeKind::record:
-            if (std::find(seen.begin(), seen.end(), type->record) != seen.end()) {
-                return false;
-            }
-            seen.push_back(type->record);
-            for (const FieldInfo& field : type->record->fields) {
-                if (holds(field.type, target, seen, path)) {
-                    path = " -> " + type->record->name + "." + field.name + path;
-                    return true;
-                }
-            }
-            return false;
-        case TypeKind::payloadEnum:
-            if (type->enumInfo == target) {
-                return true;
-            }
-            if (std::find(seen.begin(), seen.end(), type->enumInfo) != seen.end()) {
-                return false;
-            }
-            seen.push_back(type->enumInfo);
-            for (const EnumMemberInfo& member : type->enumInfo->members) {
-                if (member.payload != nullptr && holds(member.payload, target, seen, path)) {
-                    path = " -> " + type->enumInfo->name + " " + member.name + path;
-                    return true;
-                }
-            }
-            return false;
-        default:
-            return false;
+        const std::vector<Node*>& own = record->decl->fields;
+        return record->origin.module == nullptr && std::find(own.begin(), own.end(), record->fields[next].decl) != own.end();
+    }
+};
+
+constexpr int kMaxValueDepth = 256;
+constexpr uint64_t kMaxValueParts = 65536;
+
+}
+
+// Records and payload enums are stored inline, so one that holds itself by value (directly, or
+// through an optional, a tuple, a fixed array, a record or a payload enum) would be infinitely
+// large. The walks over what a type holds rely on these limits.
+void Analyzer::checkValueTypes(bool withRecords)
+{
+    std::unordered_map<const void*, std::pair<int, uint64_t>> done;
+    std::unordered_map<const void*, size_t> open;
+    std::vector<ValueType> stack;
+    auto enter = [&](RecordInfo* record, EnumInfo* info) {
+        ValueType entered;
+        entered.record = record;
+        entered.info = info;
+        if (done.count(entered.key()) == 0) {
+            open[entered.key()] = stack.size();
+            stack.push_back(entered);
         }
     };
+    auto breakCycle = [&](size_t first) {
+        size_t target = first;
+        while (target < stack.size() && stack[target].info == nullptr) {
+            ++target;
+        }
+        if (target == stack.size()) {
+            target = first;
+            while (stack[target].record->isTuple) {
+                ++target;
+            }
+        }
+        std::string path = stack[target].place();
+        size_t length = stack.size() - first;
+        for (size_t i = 1; i < length; ++i) {
+            path += " -> " + stack[first + (target - first + i) % length].place();
+        }
+        const ValueType& holder = stack[target];
+        LookupScope scope(*this, holder.origin());
+        if (holder.info != nullptr) {
+            const std::string& name = holder.info->name;
+            error(holder.site(), "sema.recursiveEnum",
+                  "'" + holder.info->name + "' would contain itself (" + path +
+                      "), so it would be infinitely large; hold the inner one through a class field or a container such as "
+                      "'array of: " + (copyOf(holder.info->type) != nullptr ? "[" + name + "]" : name) + "'");
+        }
+        else {
+            error(holder.site(), "sema.recursiveRecord",
+                  "record '" + holder.record->name + "' contains itself (" + path +
+                      "), so it would be infinitely large; hold the inner one through an optional pointer, '[pointer to: " + holder.record->name + "]?'");
+        }
+        holder.held() = types_.error();
+        while (stack.size() > target + 1) {
+            open.erase(stack.back().key());
+            stack.pop_back();
+        }
+    };
+    auto walk = [&] {
+        while (!stack.empty()) {
+            ValueType& holder = stack.back();
+            if (holder.next == holder.count()) {
+                done[holder.key()] = {holder.depth, holder.parts};
+                open.erase(holder.key());
+                stack.pop_back();
+                continue;
+            }
+            auto [record, info] = heldByValue(holder.held());
+            const void* key = record != nullptr ? static_cast<const void*>(record) : info;
+            if (key == nullptr) {
+                ++holder.parts;
+                ++holder.next;
+                continue;
+            }
+            if (auto cycle = open.find(key); cycle != open.end()) {
+                breakCycle(cycle->second);
+                continue;
+            }
+            auto known = done.find(key);
+            if (known == done.end()) {
+                enter(record, info);
+                continue;
+            }
+            int depth = std::max(holder.depth, known->second.first + 1);
+            uint64_t parts = holder.parts + known->second.second + 1;
+            bool isTuple = holder.record != nullptr && holder.record->isTuple;
+            if (!isTuple && (depth > kMaxValueDepth || parts > kMaxValueParts)) {
+                if (holder.reports()) {
+                    LookupScope scope(*this, holder.origin());
+                    error(holder.site(), "sema.typeTooLarge",
+                          "'" + (holder.record != nullptr ? holder.record->name : holder.info->name) + "' would hold " +
+                              (depth > kMaxValueDepth ? "values nested more than " + std::to_string(kMaxValueDepth) + " levels deep"
+                                                      : "more than " + std::to_string(kMaxValueParts) + " separate values") +
+                              "; hold part of it through a class or a container");
+                }
+                holder.held() = types_.error();
+                continue;
+            }
+            holder.depth = depth;
+            holder.parts = std::min(parts, kMaxValueParts + 1);
+            ++holder.next;
+        }
+    };
+    for (const auto& info : model_.enums) {
+        if (info->hasPayloads) {
+            enter(nullptr, info.get());
+            walk();
+        }
+    }
+    if (!withRecords) {
+        return;
+    }
+    for (const auto& record : model_.records) {
+        enter(record.get(), nullptr);
+        walk();
+    }
+    for (const auto& record : model_.records) {
+        ValueType at;
+        at.record = record.get();
+        for (; at.next < at.count(); ++at.next) {
+            const Type* type = at.held();
+            // One that starts with a blank is checked again with what fills it in.
+            if (isPayloadEnum(canonical(type)) && !hasZeroValue(type) && blankWithoutDefault(type) == nullptr) {
+                if (at.reports()) {
+                    LookupScope scope(*this, at.origin());
+                    error(at.site(), "sema.invalidElementType", "records start zero-filled, and " + noDefaultReason(type));
+                }
+                at.held() = types_.error();
+            }
+        }
+    }
     for (const auto& info : model_.enums) {
         if (!info->hasPayloads || info->origin.module != nullptr) {
             continue;
         }
         for (EnumMemberInfo& member : info->members) {
-            std::vector<const void*> seen;
-            std::string path;
-            if (member.payload != nullptr && holds(member.payload, info.get(), seen, path)) {
-                error(member.decl->payloadType, "sema.recursiveEnum",
-                      "'" + info->name + "' would contain itself (" + info->name + " " + member.name + path +
-                          "), so it would be infinitely large; hold the inner one through a class field or a container such as "
-                          "'array of: " + info->name + "'");
-                member.payload = types_.error();
-            }
-            else if (member.payload != nullptr && member.payload != types_.error() && alignmentOf(member.payload) > 16) {
+            if (member.payload != nullptr && member.payload != types_.error() && alignmentOf(member.payload) > 16) {
+                LookupScope scope(*this, info->origin);
                 unsupported(member.decl->payloadType, "a payload aligned to more than 16 bytes", "a later phase");
                 member.payload = types_.error();
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// limits
+
+void Analyzer::reportTooDeep(SourceRange range)
+{
+    if (tooDeepReported_) {
+        return;
+    }
+    tooDeepReported_ = true;
+    error(range, "sema.tooDeep",
+          "checking this takes more than " + std::to_string(kMaxDepth) +
+              " nested steps, through expressions and declarations that use each other; split the expression up, or break up the chain");
+}
+
+void Analyzer::checkLongChains()
+{
+    // In levels of the syntax tree, summed along the chain. Shorter chains keep their order.
+    constexpr int longChain = 500;
+    struct Item {
+        MessageInfo* message = nullptr;
+        ConstantInfo* constant = nullptr;
+        size_t name = 0;
+        std::vector<size_t> uses;   // names
+        size_t next = 0;
+        int own = 0;
+        int height = 0;
+        bool entered = false;
+    };
+    // Every declaration of one name. A use of the name counts as a use of them all, and is
+    // answered from here: a link for each pair is too many when each class has the message.
+    struct Name {
+        std::vector<size_t> items;
+        size_t entered = 0;   // all before it are
+        int height = 0;       // the highest of them
+    };
+    std::vector<Item> items;
+    std::vector<Name> names;
+    std::unordered_map<std::string, size_t> named;
+    auto addItem = [&](const std::string& name) -> Item& {
+        const size_t index = named.try_emplace(name, names.size()).first->second;
+        if (index == names.size()) {
+            names.emplace_back();
+        }
+        names[index].items.push_back(items.size());
+        Item& item = items.emplace_back();
+        item.name = index;
+        return item;
+    };
+    for (const auto& message : model_.messages) {
+        if (message->decl != nullptr && message->decl->body != nullptr && !message->imported) {
+            addItem(message->selector).message = message.get();
+        }
+    }
+    for (const auto& constant : model_.constants) {
+        addItem(constant->name).constant = constant.get();
+    }
+    auto checkItem = [&](Item& item) {
+        if (item.message != nullptr) {
+            ensureChecked(item.message);
+        }
+        else {
+            checkConstant(item.constant);
+        }
+        item.height = 0;
+    };
+    auto raise = [&](Item& item, int height) {
+        item.height = std::max(item.height, height);
+        names[item.name].height = std::max(names[item.name].height, item.height);
+    };
+    auto findUses = [&](Item& item) {
+        std::unordered_set<size_t> seen;
+        std::vector<std::pair<const Node*, int>> pending;
+        pending.push_back({item.message != nullptr ? static_cast<const Node*>(item.message->decl->body) : item.constant->value, 1});
+        while (!pending.empty()) {
+            auto [node, level] = pending.back();
+            pending.pop_back();
+            if (node == nullptr) {
+                continue;
+            }
+            item.own = std::max(item.own, level);
+            const std::string* name = nullptr;
+            if (auto identifier = nodeCast<Identifier>(node)) {
+                name = &identifier->name;
+            }
+            else if (auto access = nodeCast<FieldAccess>(node)) {
+                name = &access->field;
+            }
+            else if (auto unary = nodeCast<UnarySend>(node)) {
+                name = &unary->selector;
+            }
+            else if (auto binary = nodeCast<BinarySend>(node)) {
+                name = &binary->selector;
+            }
+            else if (auto keyword = nodeCast<KeywordSend>(node)) {
+                name = &keyword->selector;
+            }
+            auto found = name != nullptr ? named.find(*name) : named.end();
+            if (found != named.end() && seen.insert(found->second).second) {
+                item.uses.push_back(found->second);
+            }
+            for (const ast::ChildRef& child : ast::childrenOf(node)) {
+                pending.push_back({child.node, level + 1});
+            }
+        }
+    };
+    for (size_t root = 0; root < items.size(); ++root) {
+        std::vector<size_t> stack;
+        if (!items[root].entered) {
+            stack.push_back(root);
+        }
+        while (!stack.empty()) {
+            Item& item = items[stack.back()];
+            if (!item.entered) {
+                item.entered = true;
+                findUses(item);
+            }
+            if (item.next < item.uses.size()) {
+                Name& used = names[item.uses[item.next]];
+                while (used.entered < used.items.size() && items[used.items[used.entered]].entered) {
+                    ++used.entered;
+                }
+                if (used.entered < used.items.size()) {
+                    stack.push_back(used.items[used.entered]);
+                    continue;
+                }
+                if (used.height > 0 && used.height + item.own >= longChain) {
+                    used.height = 0;
+                    for (size_t index : used.items) {
+                        Item& each = items[index];
+                        if (each.height > 0 && each.height + item.own >= longChain) {
+                            checkItem(each);
+                        }
+                        used.height = std::max(used.height, each.height);
+                    }
+                }
+                raise(item, used.height);
+                ++item.next;
+                continue;
+            }
+            raise(item, item.height + item.own);
+            stack.pop_back();
         }
     }
 }
@@ -300,6 +576,11 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
     }
     if (info->resolving) {
         error(info->decl->nameRange, "sema.recursiveType", "type '" + info->name + "' is defined in terms of itself");
+        info->type = types_.error();
+        return info->type;
+    }
+    DepthScope depth(*this, info->decl->nameRange);
+    if (!depth) {
         info->type = types_.error();
         return info->type;
     }
@@ -374,59 +655,46 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
     return type;
 }
 
-bool Analyzer::typeConstant(const Node* node, const Type*& type, int64_t& value)
-{
-    if (auto literal = nodeCast<IntegerLiteral>(node)) {
-        if (!literal->negative && literal->value > static_cast<uint64_t>(INT64_MAX)) {
-            unsupported(literal, "subrange bounds above the int64 range", "a later phase");
-            return false;
-        }
-        value = literal->negative ? -static_cast<int64_t>(literal->value) : static_cast<int64_t>(literal->value);
-        type = types_.int64();
-        return true;
-    }
-    if (auto send = nodeCast<UnarySend>(node)) {
-        std::string receiverName = dottedName(send->receiver);
-        EnumInfo* info = !receiverName.empty() ? lookupName(receiverName).enumInfo : nullptr;
-        if (info != nullptr) {
-            resolveEnum(info);
-            if (info->hasPayloads) {
-                error(send, "sema.notOrdinal", notOrdinalReason(info, "subranges"));
-                return false;
-            }
-            const EnumMemberInfo* member = info->member(send->selector);
-            if (member == nullptr) {
-                error(send->selectorRange, "sema.unknownMember", "'" + info->name + "' has no member '" + send->selector + "'");
-                return false;
-            }
-            type = info->type;
-            value = member->ordinal;
-            return true;
-        }
-    }
-    error(node, "sema.invalidSubrange", "subrange bounds must be integer literals or enum members, such as '0 to: 100' or 'Day mon to: Day fri'");
-    return false;
-}
-
 const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode, const Node* storageNode, const std::string& name,
                                       const Node* site)
 {
-    const Type* lowType = nullptr;
-    const Type* highType = nullptr;
-    int64_t low = 0;
-    int64_t high = 0;
-    if (!typeConstant(lowNode, lowType, low) || !typeConstant(highNode, highType, high)) {
+    const std::optional<TypeConstant> first = typeConstant(lowNode);
+    const std::optional<TypeConstant> last = first ? typeConstant(highNode) : std::nullopt;
+    if (!first || !last) {
         return types_.error();
     }
-    if (lowType != highType) {
+    const Type* lowType = first->type;
+    if (lowType != last->type) {
         error(site, "sema.invalidSubrange", "both bounds of a subrange must have the same type");
         return types_.error();
+    }
+    if (lowType != types_.int64() && !isEnum(lowType)) {
+        error(site, "sema.invalidSubrange", "a subrange is of whole numbers or enum members, not '" + typeName(lowType) + "'");
+        return types_.error();
+    }
+    int64_t low = first->value;
+    int64_t high = last->value;
+    std::string label = name;
+    if (!first->isKnown || !last->isKnown) {
+        // A block checked on its own: as wide as an array's index may be. Whether the real bounds do shows at the uses.
+        constexpr int64_t widest = int64_t(1) << 20;
+        if (isEnum(lowType)) {
+            low = first->isKnown ? low : 0;
+            high = last->isKnown ? high : static_cast<int64_t>(lowType->enumInfo->members.size()) - 1;
+        }
+        else if (first->isKnown) {
+            high = low > INT64_MAX - widest ? INT64_MAX : low + widest - 1;
+        }
+        else {
+            high = last->isKnown ? high : widest / 2 - 1;
+            low = high < INT64_MIN + widest ? INT64_MIN : high - widest + 1;
+        }
+        label = name.empty() ? constantText(lowNode) + " to: " + constantText(highNode) : name;
     }
     if (low > high) {
         error(site, "sema.emptySubrange", "the subrange is empty: its first value is greater than its last");
         return types_.error();
     }
-    std::string label = name;
     bool inlineForm = name.empty();
     if (isEnum(lowType)) {
         if (storageNode != nullptr) {
@@ -471,6 +739,28 @@ const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode,
     return types_.subrange(base, low, high, label, inlineForm);
 }
 
+std::string Analyzer::whyNotKey(const Type* type)
+{
+    const Type* const base = decay(canonical(type));
+    const std::string refusal = "'" + typeName(type) + "' can't be a key";
+    if (isBlank(base)) {
+        std::string missing;
+        for (const std::string& each : lookupCopy_ != nullptr ? missingForKey(lookupCopy_->block, base->name) : std::vector<std::string>{}) {
+            missing += (missing.empty() ? "'" : " and '") + each + "'";
+        }
+        return "'" + base->name + "' can be a key only if 'requires " + base->name + " { … }' lists " + missing;
+    }
+    if (const FieldInfo* element = isTuple(base) ? uncomparableElement(base) : nullptr) {
+        return isBlank(canonical(element->type)) ? whyNotKey(element->type)
+                                                 : refusal + ": its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
+    }
+    if (const EnumMemberInfo* member = isPayloadEnum(base) ? uncomparablePayload(base) : nullptr) {
+        return isBlank(canonical(member->payload)) ? whyNotKey(member->payload)
+                                                   : refusal + ": its member '" + member->name + "' carries a '" + typeName(member->payload) + "', which has no '='";
+    }
+    return refusal + "; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
+}
+
 const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::string& name)
 {
     auto receiver = nodeCast<TypeName>(message->receiver);
@@ -496,22 +786,9 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         return type;
     };
     auto hashable = [&](const Node* node, const Type* type) {
-        const Type* base = decay(type);
-        bool ok = type == types_.error() || isInteger(base) || isEnum(base) || isString(base) || base == types_.boolType() ||
-                  base->kind == TypeKind::character || ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
+        const bool ok = type == types_.error() || canBeKey(type);
         if (!ok) {
-            std::string why = "'" + typeName(type) +
-                              "' can't be a key; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
-            if (isTuple(base)) {
-                const FieldInfo* element = uncomparableElement(base);
-                why = "'" + typeName(type) + "' can't be a key: its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
-            }
-            else if (isPayloadEnum(base)) {
-                const EnumMemberInfo* member = uncomparablePayload(base);
-                why = "'" + typeName(type) + "' can't be a key: its member '" + member->name + "' carries a '" + typeName(member->payload) +
-                      "', which has no '='";
-            }
-            error(node, "sema.invalidKeyType", why);
+            error(node, "sema.invalidKeyType", whyNotKey(type));
         }
         return ok;
     };
@@ -573,7 +850,8 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         if (pointee == types_.error()) {
             return pointee;
         }
-        if (!isPointee(pointee)) {
+        const bool isCoreView = container == "slice" && lookupCopy_ != nullptr && model_.isFromCore(Origin{nullptr, false, "", lookupCopy_});
+        if (!isPointee(pointee) && !isCoreView) {
             error(message->arguments[0], "sema.invalidPointee",
                   "a pointer or slice points at plain data (numbers, characters, enums, records, fixed arrays, pointers), not a '" +
                       typeName(pointee) + "'; reference-counted values can't be reached through a pointer");
@@ -613,6 +891,24 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.taskOf(canonical(result), failure);
     }
+    if (container == "Class" && message->selector == "of:") {
+        const Type* type = resolveType(message->arguments[0]);
+        if (type == types_.error()) {
+            return type;
+        }
+        if (!isClass(type) || isSelfType(type) || canonical(type)->classInfo->isProtocol) {
+            error(message->arguments[0], "sema.expectedType",
+                  isSelfType(type) ? "'Class of:' takes a class by name, not 'Self'"
+                  : isClass(type)  ? "'" + typeName(type) + "' is a protocol and has no class object; 'Class of:' takes a class"
+                                   : "'Class of:' takes a class, not a '" + typeName(type) + "'");
+            return types_.error();
+        }
+        if (!isClassValue(classValueOf(type))) {
+            error(message->arguments[0], "sema.expectedType", "'" + typeName(type) + "' is built in and nothing inherits from it; use the plain 'Class'");
+            return types_.error();
+        }
+        return types_.classOf(type);
+    }
     if (container == "port" && message->selector == "of:") {
         const Type* data = resolveType(message->arguments[0]);
         if (data == types_.error()) {
@@ -633,9 +929,12 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.setOf(type);
     }
+    if (message->selector == "of:" && genericNamed(container) != nullptr) {
+        return fillInGeneric(message);
+    }
     error(message, "sema.expectedType",
           "unknown type message '" + message->selector + "'; expected 'array of: T', 'array of: T by: I', 'dictionary of: V', "
-          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T' or a subrange 'lo to: hi'");
+          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T', 'Class of: C' or a subrange 'lo to: hi'");
     return types_.error();
 }
 
@@ -737,16 +1036,11 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
     if (isString(instance) || (instance != nullptr && instance->kind == TypeKind::character)) {
         return checkStringKeyword(send, meta, expected);
     }
-    // `(set of: Perm) fromValue: reg`: `set of: T` in an expression names the type.
-    if (selector == "of:" && instance != nullptr && instance->kind == TypeKind::set && instance->inner == nullptr) {
-        const Type* elementMeta = check(send->arguments[0], nullptr);
-        if (elementMeta->kind != TypeKind::meta || elementMeta->instance == nullptr || !isEnum(elementMeta->instance)) {
-            if (elementMeta != types_.error()) {
-                error(send->arguments[0], "sema.expectedType", "'set of:' in an expression takes an enum type");
-            }
-            return types_.error();
-        }
-        return types_.metaOf(types_.setOf(elementMeta->instance));
+    const std::string word = dottedName(send->receiver);
+    if (isTypeWord(word) && (selector.rfind("of:", 0) == 0 || selector.rfind("keys:", 0) == 0)) {
+        const std::string example = word == "hashtable" ? "hashtable keys: … values: …" : word + " of: …";
+        error(send->range, "sema.genericArguments", "in an expression, a type such as '" + example + "' goes in parentheses: '(" + example + ")'", parenthesize(send));
+        return types_.error();
     }
     if (isPayloadEnum(instance)) {
         const EnumInfo* info = instance->enumInfo;
@@ -795,9 +1089,9 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
             addSend(send, SendKind::subrangeFromValue, selector, decay(value), result);
             return result;
         }
-        if (isOpaque(instance)) {
-            // A handle made from a number (`HWND fromValue: 0xFFFF`): nil for 0.
-            requireUnsafe(send, "making '" + instance->name + "' from a number", "can forge a handle");
+        if (bool code = instance != nullptr && instance->kind == TypeKind::cFunction; code || isOpaque(instance)) {
+            // A handle or a C function from a number (`HWND fromValue: 0xFFFF`): nil for 0.
+            requireUnsafe(send, "making '" + typeName(instance) + "' from a number", code ? "can call any address" : "can forge a handle");
             checkArgument(argument, types_.integer(64, false));
             const Type* result = types_.optionalOf(instance);
             addSend(send, SendKind::opaqueFromValue, selector, types_.integer(64, false), result);
@@ -822,7 +1116,7 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
         return types_.error();
     }
     if (selector == "do:" && (isEnum(instance) || isSubrange(instance))) {
-        if (!checkInlinedEach(send->arguments[0], "do:", instance, 1)) {
+        if (!checkInlinedEach(send, send->arguments[0], "do:", instance, true)) {
             return types_.error();
         }
         addSend(send, SendKind::inlineEnumDo, selector, instance, types_.voidType());
@@ -843,11 +1137,55 @@ std::string Analyzer::notOrdinalReason(const EnumInfo* info, const std::string& 
     return "'" + info->name + "' isn't an ordinal enum (its member '" + carrier + "' carries a payload), so it has no " + what;
 }
 
-// A payload enum's default is its first member with a zero payload, so it has none when that
-// payload can't be zero (§3.7).
-std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
+bool Analyzer::needsFirstValue(const Type* type)
 {
-    const EnumInfo* info = canonical(payloadEnum)->enumInfo;
+    const Type* shape = canonical(type);
+    return isTask(shape) || isRuntimeHandle(shape) ||
+           ((isPayloadEnum(shape) || shape->kind == TypeKind::fixedArray || isTuple(shape)) && !hasZeroValue(shape));
+}
+
+const Type* Analyzer::withOptionalParts(const Type* type)
+{
+    const Type* shape = canonical(type);
+    if (hasZeroValue(shape)) {
+        return type;
+    }
+    if (shape->kind == TypeKind::fixedArray) {
+        return types_.fixedArrayOf(withOptionalParts(shape->inner), shape->key, shape->count);
+    }
+    if (isTuple(shape)) {
+        std::vector<TupleElement> elements = tupleElements(shape);
+        for (TupleElement& element : elements) {
+            element.type = withOptionalParts(element.type);
+        }
+        return types_.tupleOf(elements);
+    }
+    return types_.optionalOf(type);
+}
+
+std::string Analyzer::noDefaultReason(const Type* type)
+{
+    if (isTask(type) || isRuntimeHandle(type)) {
+        return "a '" + typeName(type) + "' has no default; to start with nil, declare it '" + typeName(withOptionalParts(type)) + "'";
+    }
+    if (!isPayloadEnum(canonical(type))) {
+        const Type* part = canonical(type);
+        while (part->kind == TypeKind::fixedArray || isTuple(part)) {
+            if (part->kind == TypeKind::fixedArray) {
+                part = part->inner;
+            }
+            else {
+                const auto& fields = part->record->fields;
+                part = std::find_if(fields.begin(), fields.end(), [](const FieldInfo& field) { return !hasZeroValue(field.type); })->type;
+            }
+            part = canonical(part);
+        }
+        return "'" + typeName(type) + "' has no default, since nothing makes the '" + typeName(part) + "' it holds; to start with nil there, declare it '" +
+               typeName(withOptionalParts(type)) + "'";
+    }
+    // A payload enum's default is its first member with a zero payload, so it has none when that
+    // payload can't be zero (§3.7).
+    const EnumInfo* info = canonical(type)->enumInfo;
     const EnumMemberInfo& first = info->members.front();
     return "'" + info->name + "' has no default: its first member '" + first.name + "' carries a '" + typeName(first.payload) +
            "', which has none; put a payload-less member first";
@@ -856,7 +1194,11 @@ std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
 const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
-    if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred")) {
+    if (selector == "hash" && builtinMessage(receiver, false, selector) != nullptr) {
+        addSend(send, SendKind::hashValue, selector, receiver, types_.integer(64, false));
+        return types_.integer(64, false);
+    }
+    if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred" || selector == "incr" || selector == "decr")) {
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();
     }
@@ -940,12 +1282,20 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
 
 bool Analyzer::isAssignableTarget(const Node* node) const
 {
+    if (namesThreadLocal(node)) {
+        return true;
+    }
     if (auto identifier = nodeCast<Identifier>(node)) {
         if (auto field = model_.selfFieldRefs.find(identifier->id); field != model_.selfFieldRefs.end()) {
-            return field->second->owner != nullptr;
+            const LocalInfo* self = valueSelf(identifier);
+            return self == nullptr || !self->readOnly;
         }
         const LocalInfo* local = model_.localOf(identifier);
         return local != nullptr && !local->readOnly;
+    }
+    if (node->kind == NodeKind::selfExpr) {
+        const LocalInfo* self = valueSelf(node);
+        return self != nullptr && !self->readOnly;
     }
     if (auto access = nodeCast<FieldAccess>(node)) {
         if (isClass(model_.typeOf(access->receiver))) {
@@ -974,9 +1324,7 @@ const Type* Analyzer::checkValueKeyword(const KeywordSend* send, const Type* rec
         }
         if (selector == "add:" || selector == "remove:") {
             checkArgument(send->arguments[0], element);
-            if (!isAssignableTarget(send->receiver)) {
-                error(send->receiver, "sema.notAssignable", "'" + selector + "' changes the set, so it needs a variable or field");
-            }
+            checkChangedContainer(send->receiver, selector, "set");
             addSend(send, SendKind::bitSetMutate, selector, receiver, types_.voidType());
             return types_.voidType();
         }
@@ -1061,7 +1409,7 @@ const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type
 const Type* Analyzer::checkOrdinalIterable(const Node* iterable)
 {
     if (auto identifier = nodeCast<Identifier>(iterable)) {
-        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || lookupName(identifier->name).constant != nullptr) {
+        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || (lookupName(identifier->name) && !lookupName(identifier->name).isType())) {
             return nullptr;
         }
         const Type* meta = check(iterable, nullptr);
@@ -1191,7 +1539,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
             }
             beginBranch();
             pushScope(&body->statements);
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1220,7 +1568,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (!complete) {
         std::string list;
@@ -1310,7 +1658,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
             if (!body->params.empty()) {
                 bindCasePayload(body, labelFailed ? std::vector<const EnumMemberInfo*>() : labels, info);
             }
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1329,7 +1677,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (missingCount != 0) {
         error(statement, "sema.caseNotExhaustive",

@@ -1,0 +1,260 @@
+# Lays out PE32+ images for x64 (docs/boot.md). `inspect:size:` checks a file without
+# writing anything, the caller finds `size` bytes for it, and `place:at:` fills them.
+# Every offset the file gives is checked before it's used: a damaged file fails with a
+# BadImage and never reaches memory outside the file and the image.
+lib peLoader, 0.1.0
+{
+    interface {
+        enum BadImage {
+            truncated;       # a header reaches past the end of the file
+            notPe;           # no MZ or PE signature
+            notX64;          # not PE32+ for x64
+            badHeaders;      # sizes that contradict each other
+            badSection;      # a section outside the file or the image
+            badRelocation;   # a relocation outside the image, or of an unknown kind
+            fixedAddress;    # no relocations, and not at its preferred address
+        }
+
+        record DataDirectory { address: uint32; size: uint32; }
+
+        @[packed] record DosHeader {
+            magic: uint16;
+            unused: array of: uint16 by: [0 to: 28];
+            peOffset: uint32;
+        }
+
+        @[packed] record FileHeader {
+            machine: uint16;
+            sectionCount: uint16;
+            timeStamp: uint32;
+            symbolTable: uint32;
+            symbolCount: uint32;
+            optionalSize: uint16;
+            characteristics: uint16;
+        }
+
+        # IMAGE_OPTIONAL_HEADER64 up to the last data directory used here.
+        @[packed] record OptionalHeader64 {
+            magic: uint16;
+            linkerVersion: uint16;
+            codeSize: uint32;
+            dataSize: uint32;
+            zeroedSize: uint32;
+            entry: uint32;
+            codeBase: uint32;
+            imageBase: uint64;
+            sectionAlignment: uint32;
+            fileAlignment: uint32;
+            systemVersion: uint32;
+            imageVersion: uint32;
+            subsystemVersion: uint32;
+            reserved: uint32;
+            imageSize: uint32;
+            headerSize: uint32;
+            checksum: uint32;
+            subsystem: uint16;
+            dllCharacteristics: uint16;
+            stackReserve: uint64;
+            stackCommit: uint64;
+            heapReserve: uint64;
+            heapCommit: uint64;
+            loaderFlags: uint32;
+            directoryCount: uint32;
+            exports: DataDirectory;
+            imports: DataDirectory;
+            resources: DataDirectory;
+            exceptions: DataDirectory;
+            certificates: DataDirectory;
+            relocations: DataDirectory;
+        }
+
+        @[packed] record PeHeaders { signature: uint32; file: FileHeader; optional: OptionalHeader64; }
+
+        @[packed] record SectionHeader {
+            name: uint64;
+            virtualSize: uint32;
+            address: uint32;
+            rawSize: uint32;
+            rawOffset: uint32;
+            relocationOffset: uint32;
+            lineOffset: uint32;
+            relocationCount: uint16;
+            lineCount: uint16;
+            characteristics: uint32;
+        }
+
+        # Then 16-bit entries: the kind in the top four bits, the offset in the page below.
+        @[packed] record BaseRelocationBlock { page: uint32; size: uint32; }
+
+        # A word at any address.
+        @[packed] record Unaligned16 { value: uint16; }
+        @[packed] record Unaligned64 { value: uint64; }
+
+        # A file that passed `inspect:size:`. Addresses in `entry` and `relocations` count from the image's base.
+        record PeImage {
+            file: uint64;
+            preferredBase: uint64;
+            size: uint64;
+            headerSize: uint64;
+            entry: uint64;
+            sections: uint64;
+            sectionCount: uint64;
+            relocations: DataDirectory;
+        }
+
+        class PeLoader {
+            # Checks the file of `size` bytes at `file`. It must stay there, unchanged, until it's placed.
+            @[static] unsafe msg inspect: (file: uint64) size: (uint64) -> PeImage {
+                if (PeLoader range: 0 count: DosHeader meta size asUInt64 within: size) isFalse {
+                    fail BadImage truncated;
+                }
+                dos: pointer to: DosHeader := file asPointer;
+                if dos.magic <> dosMagic {
+                    fail BadImage notPe;
+                }
+                peOffset := dos.peOffset asUInt64;
+                if (PeLoader range: peOffset count: PeHeaders meta size asUInt64 within: size) isFalse {
+                    fail BadImage truncated;
+                }
+                pe: pointer to: PeHeaders := (file + peOffset) asPointer;
+                if pe.signature <> peSignature {
+                    fail BadImage notPe;
+                }
+                if pe.file.machine <> machineX64 or pe.optional.magic <> pe32Plus {
+                    fail BadImage notX64;
+                }
+                if pe.file.optionalSize asInt64 < OptionalHeader64 meta size or pe.optional.directoryCount < directoriesNeeded {
+                    fail BadImage badHeaders;
+                }
+
+                sectionCount := pe.file.sectionCount asUInt64;
+                sections := peOffset + (PeHeaders meta size - OptionalHeader64 meta size) asUInt64 + pe.file.optionalSize asUInt64;
+                if (PeLoader range: sections count: sectionCount * SectionHeader meta size asUInt64 within: size) isFalse {
+                    fail BadImage truncated;
+                }
+                imageSize := pe.optional.imageSize asUInt64;
+                headerSize := pe.optional.headerSize asUInt64;
+                entry := pe.optional.entry asUInt64;
+                if headerSize > size or headerSize > imageSize or entry = 0 or entry >= imageSize {
+                    fail BadImage badHeaders;
+                }
+                image := PeImage file: file preferredBase: pe.optional.imageBase size: imageSize headerSize: headerSize entry: entry
+                                 sections: file + sections sectionCount: sectionCount relocations: pe.optional.relocations;
+                for i in 0 to: sectionCount asInt64 - 1 {
+                    section := PeLoader section: i of: image;
+                    if (PeLoader range: section.rawOffset asUInt64 count: (PeLoader stored: section) within: size) isFalse
+                       or (PeLoader range: section.address asUInt64 count: (PeLoader mapped: section) within: imageSize) isFalse {
+                        fail BadImage badSection;
+                    }
+                }
+                if (PeLoader range: image.relocations.address asUInt64 count: image.relocations.size asUInt64 within: imageSize) isFalse {
+                    fail BadImage badRelocation;
+                }
+                return image;
+            }
+
+            # Fills the `image.size` bytes at `base` and relocates them there: answers the entry's address.
+            @[static] unsafe msg place: (image: PeImage) at: (base: uint64) -> uint64 {
+                if image.relocations.size = 0 and base <> image.preferredBase {
+                    fail BadImage fixedAddress;
+                }
+                PeLoader zero: image.size at: base;
+                PeLoader copy: image.headerSize from: image.file to: base;
+                for i in 0 to: image.sectionCount asInt64 - 1 {
+                    section := PeLoader section: i of: image;
+                    PeLoader copy: (PeLoader stored: section) from: image.file + section.rawOffset asUInt64 to: base + section.address asUInt64;
+                }
+                PeLoader relocate: image at: base ifFailed { [e] fail e; };
+                return base + image.entry;
+            }
+
+            # Relocation is arithmetic modulo 2^64: the image may land below its preferred base.
+            @[static] unsafe msg relocate: (image: PeImage) at: (base: uint64) {
+                delta := @[overflow: wrap] (base - image.preferredBase);
+                table := base + image.relocations.address asUInt64;
+                size := image.relocations.size asUInt64;
+                headerSize := BaseRelocationBlock meta size asUInt64;
+                offset: uint64 := 0;
+                while offset < size {
+                    if (PeLoader range: offset count: headerSize within: size) isFalse {
+                        fail BadImage badRelocation;
+                    }
+                    at: pointer to: BaseRelocationBlock := (table + offset) asPointer;
+                    chunk := at contents;
+                    chunkSize := chunk.size asUInt64;
+                    if chunkSize < headerSize or (PeLoader range: offset count: chunkSize within: size) isFalse {
+                        fail BadImage badRelocation;
+                    }
+                    for i in 0 to: ((chunkSize - headerSize) / 2) asInt64 - 1 {
+                        item: pointer to: Unaligned16 := (table + offset + headerSize + i asUInt64 * 2) asPointer;
+                        value := item.value;
+                        kind := value shr 12;
+                        if kind = relocationDir64 {
+                            place := chunk.page asUInt64 + (value and 0xFFF) asUInt64;
+                            if (PeLoader range: place count: 8 within: image.size) isFalse {
+                                fail BadImage badRelocation;
+                            }
+                            word: pointer to: Unaligned64 := (base + place) asPointer;
+                            word.value := @[overflow: wrap] (word.value + delta);
+                        } else if kind <> relocationPadding {
+                            fail BadImage badRelocation;
+                        }
+                    }
+                    offset := offset + chunkSize;
+                }
+            }
+
+            # `count` bytes at `start` lie within the first `size`; none of it can overflow.
+            @[static] msg range: (start: uint64) count: (uint64) within: (size: uint64) -> bool {
+                return start <= size and count <= size - start;
+            }
+
+            @[static] unsafe msg section: (index: int64) of: (image: PeImage) -> SectionHeader {
+                first: pointer to: SectionHeader := image.sections asPointer;
+                return (first advancedBy: index) contents;
+            }
+
+            # The bytes a section takes in memory; an object of an old linker leaves its virtual size 0.
+            @[static] msg mapped: (section: SectionHeader) -> uint64 {
+                return if section.virtualSize = 0 { section.rawSize asUInt64 } else { section.virtualSize asUInt64 };
+            }
+
+            # The bytes of it the file holds. The raw size is padded, and may pass the end of the section.
+            @[static] msg stored: (section: SectionHeader) -> uint64 {
+                raw := section.rawSize asUInt64;
+                mapped := PeLoader mapped: section;
+                return if raw < mapped { raw } else { mapped };
+            }
+
+            @[static] unsafe msg copy: (count: uint64) from: (source: uint64) to: (target: uint64) {
+                for i in 0 to: count asInt64 - 1 {
+                    s: pointer to: uint8 := (source + i asUInt64) asPointer;
+                    t: pointer to: uint8 := (target + i asUInt64) asPointer;
+                    t contents := s contents;
+                }
+            }
+
+            @[static] unsafe msg zero: (count: uint64) at: (target: uint64) {
+                for i in 0 to: count asInt64 - 1 {
+                    t: pointer to: uint8 := (target + i asUInt64) asPointer;
+                    t contents := 0;
+                }
+            }
+        }
+
+        @[constant] dosMagic: uint16 := 0x5A4D;                 # "MZ"
+        @[constant] peSignature: uint32 := 0x4550;              # "PE\0\0"
+        @[constant] machineX64: uint16 := 0x8664;
+        @[constant] pe32Plus: uint16 := 0x20B;
+        @[constant] directoriesNeeded: uint32 := 6;             # up to the base relocations
+        @[constant] relocationPadding: uint16 := 0;
+        @[constant] relocationDir64: uint16 := 10;
+
+        # The layouts are the file format's.
+        @[compiletime] {
+            if DosHeader meta size <> 64 or FileHeader meta size <> 20 or OptionalHeader64 meta size <> 160 or SectionHeader meta size <> 40 {
+                compiler error: "a PE header has the wrong size";
+            }
+        }
+    }
+}

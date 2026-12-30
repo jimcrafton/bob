@@ -1,0 +1,50 @@
+# expect-exit: 0
+# `Class of: C` in fields, tuples, optionals, payloads, blocks and tasks.
+program classValuePlaces, 1.0.0
+{
+    class C {
+        public { n: int32 := 3; }
+        @[static, async] msg later: (k: int32) -> int32 { return k + self base; }
+        @[static] msg base -> int32 { return 1; }
+        @[static] msg all -> array of: [Class of: C] { return [self, C]; }
+        @[static] msg block -> block { -> int32 } { return { return self base; }; }
+        msg mine -> int32 { return self class base; }
+        msg same: (c: Class of: C) -> bool { return c = self class; }
+    }
+    class D inherits C { @[static, override] msg base -> int32 { return 2; } }
+    class E inherits C { @[static, override, async] msg later: (k: int32) -> int32 { return 50; } }
+    record R { c: [Class of: C]?; n: int32; }
+    enum Tok { kind: Class of: C; none; }
+    msg pick: (c: Class of: C) -> Class of: C { return c; }
+    msg tup -> tuple [Class of: C, int32] { return [D, 4]; }
+    msg main: (args: array) -> int32 {
+        c := C;
+        c := D;
+        t := async c later: 5;
+        check that: t wait = 7;
+        check that: (c all) first base = 2 and c block run = 2;
+        d: D;
+        check that: d mine = 2 and (d same: D) and (d same: C) = false;
+        r: R;
+        check that: r.c = nil;
+        r.c := D;
+        r.c ifNotNil: { [v] check that: v base = 2; };
+        [k, n] := self tup;
+        check that: k base = 2 and n = 4;
+        w := Tok kind: D;
+        v0 := case w of { Tok kind: { [q] q base } Tok none: { 0 } };
+        check that: v0 = 2;
+        f: block { Class of: C -> int32 } := { [x] return x base; };
+        check that: (f run: D) = 2 and (f run: C) = 1;
+        v := (self pick: D) n: 8;
+        check that: v n = 8 and v class = D and v class <> C;
+        s := "\(c name)";
+        check that: s = "D" and (c isKindOf: C) and (c respondsTo: "mine");
+        g: C := c n: 1;
+        k2 := if n = 4 { D } else { C };
+        check that: k2 base = 2;
+        any := if n = 4 { E class } else { D class };
+        check that: any base = 1;
+        return 0;
+    }
+}

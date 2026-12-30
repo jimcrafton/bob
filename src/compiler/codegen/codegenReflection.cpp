@@ -64,14 +64,15 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     std::vector<llvm::Constant*> fields;
     for (const sema::FieldInfo& field : info->fields) {
         // A @[shareable] object's fields are read in its turn, which reflection can't take;
-        // a synchronized one's only through atomic operations and its locks.
-        if (field.owner != info || !field.isPublic || info->isShareable || info->isSynchronized) {
+        // a synchronized one's only through atomic operations and its locks. A `@[runsOn:]`
+        // one's only on its thread.
+        if (field.owner != info || !field.isPublic || info->isShareable || info->executor != nullptr || info->isSynchronized) {
             continue;
         }
         fields.push_back(llvm::ConstantStruct::get(
             fieldType, {heapStringLiteral(field.name), heapStringLiteral(sema::typeName(field.type)), heapStringLiteral(typeKey(field.type)),
                         builder_.getInt64(sema::objectFieldOffset(info, field.index)), builder_.getInt64(sema::sizeOf(field.type)),
-                        builder_.getInt32(static_cast<uint32_t>(field.ownership)), builder_.getInt32(0)}));
+                        builder_.getInt32(static_cast<uint32_t>(field.ownership)), builder_.getInt32(field.onlyReadable ? 1 : 0)}));
     }
 
     bool invocable = info->reflectLevel >= sema::ReflectLevel::invoke;
@@ -100,7 +101,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         protocols.push_back(heapStringLiteral(protocol->name));
     }
 
-    llvm::Constant* create = invocable && info->defaultable ? static_cast<llvm::Constant*>(newFunctions_.at(info))
+    llvm::Constant* create = invocable && info->defaultable && !info->isAbstract() ? static_cast<llvm::Constant*>(info->executor != nullptr ? executorThunk(newFunctions_.at(info), info->executor, info->name) : newFunctions_.at(info))
                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     llvm::StructType* metaType = llvm::StructType::get(context_, {ptr, i64, ptr, i64, ptr, i64, ptr, ptr, i32, i32});
     llvm::Constant* meta = llvm::ConstantStruct::get(
@@ -112,8 +113,12 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     // Compile-time code can't use it, so the evaluator's modules leave it out.
     if (invocable && evaluating_ == nullptr) {
         auto entry = new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, classGlobals_.at(info), "registry." + suffix);
-        entry->setSection(abi::classRegistrySection);
+        entry->setSection(shared_.target == TargetSystem::linuxGnu ? abi::elfClassRegistrySection : abi::classRegistrySection);
         entry->setAlignment(llvm::Align(8));
+        if (info->isShared) {
+            entry->setComdat(classGlobals_.at(info)->getComdat());   // one entry too: the linker keeps one copy of both
+        }
+        // Kept even when nothing else refers to the class, as its name may be all the program has.
         llvm::appendToUsed(*module_, {entry});
     }
     return new llvm::GlobalVariable(*module_, metaType, true, llvm::GlobalValue::PrivateLinkage, meta, "meta." + suffix);
@@ -144,7 +149,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         return isa;
     }
     case SendKind::namedClass:
-        return classGlobals_.at(send.classInfo);
+        return receivingClass(receiver, send);
     case SendKind::className:
         // An immortal string constant, or null (the empty string) below `identity`.
         return stringOfObject(builder_.CreateLoad(ptr, builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 8), "class.name"));
@@ -272,9 +277,24 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         llvm::Value* flags = builder_.CreateLoad(builder_.getInt32Ty(), builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 12), "flags");
         return builder_.CreateICmpNE(builder_.CreateAnd(flags, builder_.getInt32(bobObjectStack)), builder_.getInt32(0));
     }
+    case SendKind::objectSupports: {
+        return classSupports(builder_.CreateLoad(ptr, emitAs(receiver, nullptr), "isa"), send.classInfo);
+    }
     default:
         return nullptr;
     }
+}
+
+llvm::Value* Generator::classSupports(llvm::Value* cls, const sema::ClassInfo* wanted)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Value* type = wanted->isProtocol ? static_cast<llvm::Value*>(protocolGlobal(wanted)) : classGlobals_.at(wanted);
+    llvm::FunctionCallee test = runtimeFunction(wanted->isProtocol ? "bobClassConforms" : "bobClassIsKindOf", builder_.getInt8Ty(), {ptr, ptr});
+    llvm::CallInst* result = builder_.CreateCall(test, {cls, type});
+    // Reads only class data, which never changes.
+    result->setDoesNotAccessMemory();
+    result->setDoesNotThrow();
+    return builder_.CreateICmpNE(result, builder_.getInt8(0));
 }
 
 }

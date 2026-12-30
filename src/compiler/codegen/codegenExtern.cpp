@@ -191,6 +191,9 @@ llvm::Function* Generator::emitCThunk(const std::string& name, llvm::GlobalValue
     function_ = thunk;
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
 
+    if (!model_.freestanding) {
+        builder_.CreateCall(runtimeFunction("bobThreadEnter", builder_.getVoidTy(), {}));
+    }
     unsigned offset = signature.sret ? 1 : 0;
     std::vector<llvm::Value*> args;
     if (withEnvironment) {
@@ -318,7 +321,7 @@ llvm::Value* Generator::emitCFunctionInvoke(const Node* node, const sema::SendIn
     else {
         auto keyword = static_cast<const KeywordSend*>(node);
         receiver = keyword->receiver;
-        arguments = keyword->arguments;
+        arguments = send.arguments;
     }
     const Type* type = sema::canonical(send.operandType);
     llvm::Value* callee = emitAs(receiver, nullptr);

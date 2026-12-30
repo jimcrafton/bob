@@ -29,10 +29,33 @@
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
                 "BOB_LLVM_ROOT": "D:/code/LLVM-23.1.2"
             }
+        },
+        {
+            "name": "tooling-base",
+            "hidden": true,
+            "inherits": "windows-base",
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": null,
+                "BOB_TOOLING_ONLY": "ON"
+            }
+        },
+        {
+            "name": "x64-tooling-debug",
+            "displayName": "x64 tooling libraries, Debug (no LLVM)",
+            "inherits": "tooling-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+        },
+        {
+            "name": "x64-tooling-release",
+            "displayName": "x64 tooling libraries, Release (no LLVM)",
+            "inherits": "tooling-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
         }
     ],
     "buildPresets": [
         { "name": "x64-debug", "configurePreset": "x64-debug" },
-        { "name": "x64-release", "configurePreset": "x64-release" }
+        { "name": "x64-release", "configurePreset": "x64-release" },
+        { "name": "x64-tooling-debug", "configurePreset": "x64-tooling-debug" },
+        { "name": "x64-tooling-release", "configurePreset": "x64-tooling-release" }
     ]
 }

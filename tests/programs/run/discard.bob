@@ -1,0 +1,45 @@
+# expect-exit: 0
+# `_ := value;` works the value out and lets it go at the end of the statement (P33-01).
+program discard, 0.1.0
+{
+    class Log {
+        public { text: string := ""; }
+        msg add: (word: string) -> int32 { text := text + word; return 1; }
+    }
+
+    class Held {
+        public { log: Log; name: string; }
+        msg destroy { _ := log add: "-" + name; }
+    }
+
+    class Test {
+        private { log: Log; }
+
+        msg make: (name: string) -> Held {
+            _ := log add: "+" + name;
+            return Held log: log name: name;
+        }
+
+        msg run -> string {
+            _ := self make: "a";
+            _ := log add: ".";
+            # Each has a type of its own.
+            _ := "a string too long to be kept inline " + log text;
+            _ := [self make: "b", self make: "c"];
+            _ := log add: ".";
+            _ := { return self make: "d"; };
+            for _ in 1 to: 2 { _ := Held log: log name: "e"; }
+            kept := self make: "f";
+            _ := kept;
+            _ := log add: ".";
+            return kept name + log text;
+        }
+    }
+
+    msg main: (args: array of: string) -> int32 {
+        t: Test;
+        text := t run;
+        check that: text = "f+a-a.+b+c-b-c.-e-e+f.";
+        return 0;
+    }
+}

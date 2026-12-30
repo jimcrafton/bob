@@ -20,6 +20,12 @@ struct ParsedUnit {
     ast::Unit* unit = nullptr;
 };
 
+// How deep brackets, blocks, types, statements and `else if`s may nest, and how high the tree of one statement or
+// declaration may be: a long chain (`a + b + c …`, `x a b c …`) makes a high tree without nesting. Past either it's
+// `parse.tooDeep`, reported once, and an ErrorNode. Everything that walks a tree by recursion relies on them.
+inline constexpr int kMaxNesting = 256;
+inline constexpr int kMaxTreeHeight = 1000;
+
 // `firstId`: the id of the first node (see AstArena).
 ParsedUnit parseSource(std::string_view text, DiagnosticEngine& diagnostics, ast::NodeId firstId = 1);
 
@@ -40,6 +46,10 @@ private:
     bool at(lexer::TokenKind kind, size_t ahead = 0) const;
     bool atWord(std::string_view word, size_t ahead = 0) const;
     bool atOperator(std::string_view op, size_t ahead = 0) const;
+    // At one of `+ - * / %`, the operators a constant in a type may use.
+    bool atArithmetic(size_t ahead = 0) const;
+    // At `( … )` with such an operator inside: a constant, since types have no parentheses.
+    bool atConstantGroup() const;
     bool atKeywordPart(size_t ahead = 0) const;
     const lexer::Token& advance();
     bool accept(lexer::TokenKind kind);
@@ -55,6 +65,26 @@ private:
     {
         return arena_.make<T>(SourceRange{begin, begin});
     }
+
+    // One more level for as long as it lives.
+    class Nesting {
+    public:
+        explicit Nesting(Parser& parser) : depth_(parser.nesting_) { ++depth_; }
+        ~Nesting() { --depth_; }
+        Nesting(const Nesting&) = delete;
+        Nesting& operator=(const Nesting&) = delete;
+        bool tooDeep() const { return depth_ > kMaxNesting; }
+
+    private:
+        int& depth_;
+    };
+    // Past the limit: skips the bracketed group starting at (or after a name before) the current token.
+    ast::Node* skipNested();
+    void skipGroup();
+    ast::Node* skipNestedElseIfs();
+    void reportTooDeep(SourceRange range, const std::string& message);
+    // The height of the tree under `node`; links parents on the way. Each node is walked once.
+    int measure(ast::Node* node);
 
     void synchronize();
     ast::Node* recover(uint32_t begin);
@@ -81,7 +111,11 @@ private:
     ast::Node* parseClass();
     ast::Node* parseClassMember();
     ast::Node* parseRecord();
-    ast::Node* parseExtends();
+    // In a generic block the target may be a type message (`extends array of: T`).
+    ast::Node* parseExtends(bool inGeneric = false);
+    ast::Node* parseGeneric();
+    ast::Node* parseGenericItem();
+    ast::Node* parseRequires();
     ast::Node* parseEnum();
     ast::Node* parseEnumMember();
     ast::Node* parseTypeAlias();
@@ -107,6 +141,14 @@ private:
     ast::Node* parseExpressionStatement(uint32_t begin);
     ast::Node* parseStatementGroupBody();
     ast::Node* parseIf(uint32_t begin);
+    ast::Node* parseIfExpression(uint32_t begin);
+    // One expression (or a `fail`) in braces; a case entry's `[n]` goes into `bindings`.
+    ast::Node* parseValueArm(const char* what, ast::BlockLiteral* bindings = nullptr);
+    ast::Node* parseCaseExpression(uint32_t begin);
+    void parseCaseLabels(ast::CaseEntry* entry);
+    void parseBlockParams(ast::BlockLiteral* block);
+    // `a + if …` or `(if …) foo` unparenthesised: an if/case expression as an operand.
+    void requireParenthesized(const ast::Node* operand);
     ast::Node* parseWhile(uint32_t begin);
     ast::Node* parseFor(uint32_t begin);
     // `[x, count: n, _]` followed by `:=`: a destructuring, not an array literal or block parameters.
@@ -132,17 +174,26 @@ private:
     ast::Node* parseUnaryExpression();
     ast::Node* parsePostfixExpression();
     ast::Node* parsePrimary();
+    // At a name and `of:`, or `hashtable keys:`, which may be a type.
+    bool atTypeMessage() const;
+    // After the `(`: what it may be read as, a type and a send (KeywordSend::type).
+    ast::Node* parseTypeOrExpression();
     ast::Node* parseNumber(bool negative, uint32_t begin);
     // `allowErrorSection`: a contract section's block, where `error { }` makes a guard.
     ast::Node* parseBlockLiteral(bool allowErrorSection = false);
     ast::Node* parseArrayLiteral();
     ast::Node* parseInterpolatedString(uint32_t begin);
 
-    ast::Node* parseType(bool allowTypeMessage);
-    ast::Node* parseTypeTerm();
-    ast::Node* parseBracketType();
+    // `allowConstant`: an element of the list after `of:`, which may be a constant.
+    ast::Node* parseType(bool allowTypeMessage, bool allowConstant = false);
+    ast::Node* parseTypeTerm(bool allowBool = false);
+    ast::Node* parseConstantArithmetic(ast::Node* first);
+    // The keywords and arguments after `receiver`: `of: int32`.
+    ast::Node* parseTypeArguments(ast::Node* receiver, uint32_t begin);
+    ast::Node* parseBracketType(bool allowConstants = false);
     void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
-    ast::Node* parseBlockType();
+    // From its `{`. `needsWord`: nothing says it's a type, which is an error.
+    ast::Node* parseBlockType(bool needsWord = false);
     ast::Node* parseOldResultType(const char* example);
     ast::Node* parseOptionalSuffix(ast::Node* inner, uint32_t begin);
     std::string_view sourceText(SourceRange range) const;
@@ -154,6 +205,16 @@ private:
     DiagnosticEngine& diagnostics_;
     size_t pos_ = 0;
     uint32_t lastEnd_ = 0;
+    int nesting_ = 0;
+    bool tooDeepReported_ = false;
+    std::vector<int> heights_;   // by node id, from the arena's first; 0 = not measured yet
+    struct Visit {
+        ast::Node* node = nullptr;
+        ast::ChildList children;
+        size_t next = 0;
+        int below = 0;
+    };
+    std::vector<Visit> visits_;   // measure's, kept so that it's allocated once
     ast::Node* pendingPrimary_ = nullptr;
     // What removing an attribute deletes: its whole `@[…]` group, or it and one comma.
     struct AttributeRemoval {
@@ -165,6 +226,14 @@ private:
     // Inside an old `name:Type` parameter, whose fix-it handles the brackets itself.
     bool oldParameter_ = false;
     bool typeArgument_ = false;
+    // The type being read is what `of:` fills in, so a bracketed list may hold constants.
+    bool ofArgument_ = false;
+    // And it's a generic type's `of:`, where bare brackets hold an item for each blank.
+    bool listArgument_ = false;
+    // Trying to read a `( … )` as a type, whose constants hold no other types.
+    bool triesType_ = false;
+    // Reading an `extends` target or a class's superclass, which the word `implements` ends.
+    bool headerType_ = false;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

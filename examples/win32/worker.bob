@@ -1,0 +1,113 @@
+# A window that a worker thread keeps up to date. The window's class is `@[runsOn: ui]`, so the compiler refuses
+# code of another thread that would touch it: the worker sends it `async` messages, which the message loop runs.
+# It counts to 100% and closes itself, so it also runs unattended.
+#
+#   bobimport win32.bobimport     (win32.bob, and user32.def, gdi32.def, kernel32.def)
+#   bobc win32.bob                (win32.lib, win32.bobi, and an import library per .def)
+#   bobc --subsystem=windows worker.bob
+#
+# Exit codes: 0 got to 100%, 1 closed before that, 3 no window, 4 the message loop failed.
+program worker, 1.0.0
+import win32;
+{
+    @[executor] ui;
+
+    @[constant] WORK_QUEUED: uint32 := WM_APP + 1;
+
+    # A window procedure captures nothing, so it finds the window here.
+    @[threadLocal] shown: ProgressWindow?;
+
+    @[runsOn: ui] class ProgressWindow {
+        public { handle: HWND; }
+        readable { percent: int32; }
+
+        @[async] msg report: (done: int32) {
+            percent := done;
+            unsafe {
+                User32 setWindowTextW: handle string: "Working: \(done)%";
+                User32 invalidateRect: handle rect: nil erase: 1;
+                if done = 100 {
+                    User32 destroyWindow: handle;
+                }
+            }
+        }
+
+        msg paint {
+            text := "\(percent)% done";
+            unsafe {
+                paint: PAINTSTRUCT;
+                dc := User32 beginPaint: handle paint: paint address;
+                defer { User32 endPaint: handle paint: paint address; }
+                Gdi32 textOutW: dc x: 20 y: 20 string: text c: text utf16Count asInt32;
+            }
+        }
+    }
+
+    # Any thread may hold the window; only `async` sends reach it from here.
+    msg work: (window: ProgressWindow) {
+        for step in 1 to: 10 {
+            total := 0;
+            for i in 1 to: 3000000 {
+                total := (total * 31 + i) % 1000003;
+            }
+            async window report: (step * 10) asInt32;
+        }
+    }
+
+    unsafe msg openWindow -> HWND? {
+        # A record can't own a string: the class name's UTF-16 has to outlive the call.
+        nameBuffer: array of: uint16 by: [0 to: 63];
+        "BobWorker" utf16Into: nameBuffer;
+        windowClass: WNDCLASSEXW;
+        windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
+        windowClass.style := CS_HREDRAW or CS_VREDRAW;
+        # Windows calls it on the thread that made the window. The compiler can't know that, so `assume:` checks.
+        windowClass.lpfnWndProc := { [handle, message, wParam, lParam]
+            if message = WORK_QUEUED {
+                ui assume: { ui runPending; };
+                return 0i64;
+            }
+            if message = WM_PAINT and shown <> nil {
+                ui assume: { shown ifNotNil: { [window] window paint; }; };
+                return 0i64;
+            }
+            if message = WM_DESTROY {
+                User32 postQuitMessage: 0;
+                return 0i64;
+            }
+            return User32 defWindowProcW: handle msg: message wParam: wParam lParam: lParam;
+        };
+        windowClass.hInstance := Kernel32 getModuleHandleW: nil;
+        windowClass.lpszClassName := (nameBuffer address) asPointer;
+        if (User32 registerClassExW: windowClass address) = 0 {
+            return nil;
+        }
+        return User32 createWindowExW: 0 className: "BobWorker" windowName: "Working"
+            style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 480 height: 200
+            wndParent: nil menu: nil instance: windowClass.hInstance param: 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            handle := self openWindow;
+            if handle = nil {
+                return 3;
+            }
+            return ui run: {
+                window := ProgressWindow handle: handle;
+                shown := window;
+                job := { self work: window; } start;
+                message: MSG;
+                got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                while got > 0 {
+                    User32 translateMessage: message address;
+                    User32 dispatchMessageW: message address;
+                    got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                }
+                shown := nil;
+                job wait;
+                return if got < 0 { 4i32 } else if window percent = 100 { 0i32 } else { 1i32 };
+            } wakeWith: { User32 postMessageW: handle msg: WORK_QUEUED wParam: 0 lParam: 0; };
+        }
+    }
+}

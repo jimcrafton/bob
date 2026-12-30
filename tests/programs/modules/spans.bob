@@ -1,0 +1,26 @@
+# Generic records and enums in a module's interface (EndToEnd Modules.GenericRecordsAndEnums).
+module spans, 1.0.0
+{
+    interface {
+        generic [T: type] {
+            record Span { from: T; to: T; }
+            enum Found { at: T; nothing; }
+            class Finder {
+                private { kept: array of: Span; }
+                msg add: (s: Span of: T) { kept add: s; }
+                msg last -> Found of: T { if kept count = 0 { return Found nothing; } return Found at: (kept at: kept count - 1).to; }
+            }
+            extends Found of: T { msg orElse: (other: T) -> T { found := self at; if found <> nil { return found; } return other; } }
+        }
+        record Line { span: Span of: int32; width: int32; }
+        enum Shape { line: Line; named: Found of: string; }
+        @[alias] type IntSpan := Span of: int32;
+        msg widen: (s: Span of: int32) by: (n: int32) -> Span of: int32 { return IntSpan from: s.from - n to: s.to + n; }
+        msg find: (name: string) -> Found of: string { if name = "" { return Name nothing; } return Name at: name + "!"; }
+        msg unit -> Span of: int32 { return UNIT; }
+    }
+    implementation {
+        @[constant] UNIT := IntSpan from: 0 to: 1;
+        @[alias] type Name := Found of: string;
+    }
+}

@@ -23,8 +23,18 @@ foreach(source ${BOB_BENCH_CPP_SOURCES})
     target_compile_definitions(${target} PRIVATE NDEBUG _ITERATOR_DEBUG_LEVEL=0 _CRT_SECURE_NO_WARNINGS)
     list(APPEND BOB_BENCH_CPP_TARGETS ${target})
 endforeach()
+# std::expected
+set_target_properties(benchCpp_errorsRare_expected benchCpp_errorsOften_expected PROPERTIES CXX_STANDARD 23)
 
 add_executable(bobBench runner/bobBench.cpp)
 target_compile_definitions(bobBench PRIVATE BOB_BENCH_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs" WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(bobBench PRIVATE /W4 /permissive- /utf-8)
 add_dependencies(bobBench bobc bobrt bobImportLibs ${BOB_BENCH_CPP_TARGETS})
+
+# The editor half of tools/bench/compileBench.py: bob::tooling against libclang (found by src/import).
+add_executable(diagnosticsBench "${PROJECT_SOURCE_DIR}/tools/bench/diagnosticsBench.cpp")
+target_include_directories(diagnosticsBench SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_definitions(diagnosticsBench PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(diagnosticsBench PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(diagnosticsBench PRIVATE bob::tooling "${BOB_LIBCLANG}" psapi)
+add_dependencies(diagnosticsBench bobLibclangDll)

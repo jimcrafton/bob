@@ -1,0 +1,21 @@
+# bench: sort 1,000,000 int64s with the core's `sort`, then check the order
+program sortInts, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        items: array of: int64;
+        seed: int64 := 1;
+        for i in 1 to: 1000000 {
+            seed := (seed * 16807) % 2147483647;
+            items add: seed;
+        }
+        items sort;
+        total: int64 := 0;
+        for i in 1 to: items count - 1 {
+            if (items at: i) < (items at: i - 1) {
+                return 1;
+            }
+            total := (total * 31 + (items at: i)) % 1000003;
+        }
+        return total asInt32;
+    }
+}

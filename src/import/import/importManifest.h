@@ -7,10 +7,19 @@
 // the names to bind. Plain data, so tools and the Python layer can build one too.
 namespace bob::import {
 
+// `function CoCreateInstance makes IShellItem, IFileOpenDialog`: a message per interface
+// that calls the function and answers the object it makes.
+struct ImportFactory {
+    std::string function;
+    std::vector<std::string> interfaces;
+};
+
 // One DLL and the functions to bind from it (names, or patterns with `*`).
 struct ImportLibrary {
     std::string name;  // "user32": the DLL user32.dll, the class User32
     std::vector<std::string> functions;
+    std::vector<ImportFactory> factories;  // their functions are in `functions` too
+    std::vector<std::string> owned;        // functions whose handle the caller must free; in `functions` too
 };
 
 struct ImportManifest {
@@ -26,6 +35,7 @@ struct ImportManifest {
     std::vector<std::string> constants;  // macro and enum constant names or patterns
     std::vector<std::string> types;      // records and typedefs to bind even if no function needs them
     std::vector<std::string> rawStrings; // functions whose C string parameters stay pointers (MAKEINTRESOURCE ones)
+    std::vector<std::string> anyThread;  // COM interfaces whose objects any thread may use and release
 };
 
 // `line: message` for each problem; the manifest is usable when there are none.

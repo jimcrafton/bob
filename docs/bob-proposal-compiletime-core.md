@@ -1,5 +1,18 @@
 # bob: the compile-time core — detailed design
 
+> **Renumbered 2026-12-29.** §12's phases from 31 on are this document's own numbers. `docs/roadmap.md` has them as:
+>
+> | Here | Roadmap |
+> |---|---|
+> | 29 | Phase 29, built; `roles.bob` is P37-03 |
+> | 31 `core.streams`, `core.text` | Phases 37 (`@[runtime:]`) and 38 |
+> | 32 `core.containers` | Phase 39, with `=` and `hash` from phase 36 |
+> | 33 `core.time`, `core.machine.x64`, `core.console`, `core.tasks`; timers | Phase 41 |
+> | 34 literal and constant hooks | Phase 42 |
+> | 35 the library `io` | Phase 43 |
+> | "later": derived messages | P40-05 |
+> | "later": the rest | The backlog (roadmap §4) |
+
 Written 2026-12-12 against `main` at `73302ee` (P19-05, D7 built). This takes PC Part 4 and roadmap phase 29 further, from the scalars to **every built-in type and core class**. Code uses the D7 parameter syntax and D16 (a send with no declared result answers its receiver).
 
 **Status 2026-12-26 (`4678a92`):** the core itself isn't built; phase 29 hasn't started. What has changed underneath it:
@@ -329,7 +342,7 @@ It keeps design §8.2's rule: **one implementation**. There's no interpreter. Fo
 
 ### 7.2 Host and target
 - Compile-time code runs on the host. The core's host object is built for the host. Intrinsics fold with the **target's** widths, which are fixed per type anyway.
-- Anything target-dependent goes through `compiler target` (`pointerSize`, endianness), as design §8.2 already plans. Core bodies must not use host-only facts. A differential test (§10) checks that.
+- Anything target-dependent goes through the built-in `Target` (`pointerSize`, endianness; `bob-proposal-target-and-build-options.md`), which replaces design §8.2's `compiler target`. Core bodies must not use host-only facts. A differential test (§10) checks that.
 
 ### 7.3 What may run at compile time
 - Everything in `core.scalar`, `core.text` and `core.containers`.

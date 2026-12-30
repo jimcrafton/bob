@@ -1,10 +1,25 @@
 # Porting newui to bob: implementation plan
 
+> **Renumbered 2026-12-29.** P31 to P40 below are this plan's own numbers. bob's `docs/roadmap.md` uses 31 to 49 for other things, in the order set by `bob-roadmap-31-onward.md`:
+>
+> | Here | Roadmap |
+> |---|---|
+> | P31 generic classes | Built 2026-12-28 (tracker GN-01 to GN-19) |
+> | P32 `=`/hash on records, `Enum fromName:` | Phase 36: P36-02, P36-05 |
+> | P33 `core.text` | Phase 38: P38-06 to P38-08 |
+> | P34 `test` module | Phase 43: P43-04, P43-05 |
+> | P35 JSON5 | Phase 43: P43-06 |
+> | P36 reflection or splicing | Phase 40: P40-01 to P40-04 |
+> | P37 COM server classes | Phase 46: P46-01 |
+> | P38 destructible value records | Phase 47: P47-01, only if NB-3 shows the need |
+> | P39 selectors as values | Phase 40: P40-07 |
+> | P40 `@[observable]` | Phase 40: P40-06 |
+
 Written 2026-12-12; revised the same day to fold in `bob-newui-simplifications.md` (translate the domain logic, redesign the plumbing), and again to make the translation a **one-time stepping stone**: the bob framework is expected to diverge from C++ newui, and that's fine. Builds on `bob-port-newui.md` (gaps, design, §6 revised order) and `bob-cpp2bob.md` (the two tools). Baselines: newui `b06869f`, bob `a96131c`.
 
-**Status 2026-12-26 (bob `4678a92`).** Phases 18–24 are done and 25 has started (`supports:` works; `case` over classes doesn't yet). Changes that affect this plan:
+**Status 2026-12-28 (bob `98059ad`).** Phases 18–30 are done (`@[final]` was dropped; `@[threadLocal]` in freestanding programs is postponed), and generics are built. Changes that affect this plan:
 - `deinit` was built as **`destroy`**. Read `deinit` as `destroy` below.
-- **P31 has a new form.** Type-returning messages are replaced by `generic` blocks (`bob-proposal-generics.md`), being worked on now on their own branch. A delegate becomes a generic class filled with a tuple.
+- **P31 has a new form.** Type-returning messages are replaced by `generic` blocks (`bob-proposal-generics.md`), built 2026-12-28. A delegate becomes a generic class filled with a tuple.
 - **The target form `connect: target do: { [me, …] … }` needs a generic message,** which that design allows only on a type or class. `bob-review-generics.md` §8 has the options; settle it before NB-5-2.
 
 **Timing.** The port starts after bob's current roadmap is finished (phase 30; bob was at phase 19 when this was written). So every existing roadmap phase (P18–P30: `deinit`/`defer`, syntax revisions including `case` as an expression, errors, owned COM and handles, mutating messages, class-side inheritance and overridable accessors, `supports:`, threads, privacy, `@[open]`, `core.scalar`, executors) is assumed done. What the port still needs from bob is the new phases **31–40** in §3, which come first.

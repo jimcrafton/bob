@@ -1,0 +1,20 @@
+module p, 1.0.0
+{
+    interface {
+        @[open] class View {
+            public { x: int32; f: block { int32 -> int32 }; }
+            private { count: int32 := 1; }
+            @[open, fails: string] msg load: (n: int32) -> int32 { pre { b := count; check that: n > 0; } post { [r] check that: r > b; } if n > 3 { fail "x"; } return n; }
+            @[open, static] msg make: (x: int32) -> Self { return self plain: x; }
+            @[static] msg plain: (x: int32) -> Self { return self x: x f: { [n: int32] return n; }; }
+            @[open, static] msg kind -> int32 { return self other + 1; } @[static] msg other -> int32 { return 2; }
+        }
+        class Tab inherits View {
+            public { extra: block { int32 -> int32 }; }
+            @[override] msg load: (n: int32) -> int32 { return super load: n; }
+            @[static, override] msg make: (x: int32) -> Self { return self x: x f: { [n: int32] return n; } extra: { [n: int32] return n; }; }
+        }
+        @[open] class Leaf inherits View { @[override] msg load: (n: int64) -> int32 { fail 3; } msg count -> int32 { return count; } }
+        @[receiver: "value;sends kind;builds x f", static] msg odd { }
+    }
+}

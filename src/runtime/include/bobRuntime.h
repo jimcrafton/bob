@@ -3,7 +3,9 @@
 #include <cstdint>
 
 struct BobClass;
+struct BobClassLink;
 struct BobElementType;
+struct BobThreadLocal;
 struct BobString;
 struct BobStr;
 
@@ -17,6 +19,9 @@ void bobStart();
 void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);
 
 [[noreturn]] void bobRuntimeTrap(int32_t reason);
+// What each abi::TrapReason says, by its number. Debuggers read these two by name (docs/debugging.md).
+extern const char* const bobTrapReasonText[];
+extern const int32_t bobTrapReasonCount;
 // A failed plain contract check (design §5.6 item 3); `part` is an abi::ContractPart.
 [[noreturn]] void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column);
 
@@ -37,6 +42,8 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector);
 // The witness table of `cls` for `protocol` (a BobProtocol). Reads only
 // immutable data; a class that doesn't conform traps (well-typed code can't).
 void* const* bobWitness(const BobClass* cls, const void* protocol);
+// Whether `cls` conforms to `protocol`: `obj supports: Barker`.
+bool bobClassConforms(const BobClass* cls, const void* protocol);
 // Reflection (design §9): `c isKindOf: d` (superclass chain) and `c respondsTo: "sel"`.
 bool bobClassIsKindOf(const BobClass* cls, const BobClass* other);
 // `c = d` when the pointers differ: copies of one static module's class in two images
@@ -64,6 +71,9 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
 // `Class named: "unit.Button"` or `"Button"`: the class at `invoke` with that
 // qualified name, else the only one with that bare name, else null.
 const BobClass* bobClassNamed(const BobStr* name);
+// Sets the superclasses, and what's inherited from them, of classes that inherit from another
+// DLL; an image does this before it registers its classes.
+void bobLinkClasses(const BobClassLink* first, const BobClassLink* last);
 // An image sharing this runtime (a program or bob DLL, design §6.9) lists its classes:
 // [first, last) of its class registry section; `image` is its module handle.
 void bobRegisterClasses(const BobClass* const* first, const BobClass* const* last, const void* image);
@@ -99,6 +109,31 @@ void bobFileWriteAll(const BobStr* path, const uint8_t* bytes, uint64_t count, i
 int64_t bobClockNanoseconds();
 int64_t bobClockWallNanoseconds();
 
+// `Thread current`: the calling thread's number, never 0 and never another thread's, not
+// even one's that has ended. Threads bob didn't start have one too.
+uint64_t bobThreadCurrent();
+
+// The calling thread is the program's main one: before any bob code runs.
+void bobThreadMain();
+// First in every function that C calls (exports, C function blocks): a thread that bob didn't start
+// gets its own heap, @[threadLocal] values and failure trace, until it ends.
+void bobThreadEnter();
+
+// Where the calling thread's value of a `@[threadLocal]` variable is, made if it has none; it
+// stays there until released. Release: all of the thread's. Forget: without releasing them,
+// when the code that made them stopped halfway (compile-time code).
+void* bobThreadLocalValue(BobThreadLocal* variable);
+void bobThreadLocalsRelease();
+void bobThreadLocalsForget();
+
+// `t nativeHandle` and `Thread current nativeHandle`: handles the runtime closes, with the task
+// and at the thread's end. Duplicate makes one a `NativeThread` owns; Check traps on its 0.
+uint64_t bobTaskNativeHandle(void* task);
+uint64_t bobThreadNativeHandle();
+uint64_t bobNativeHandleDuplicate(uint64_t handle);
+uint64_t bobNativeHandleCheck(uint64_t handle);
+void bobNativeHandleClose(uint64_t handle);
+
 // Error-return traces (design §5.6 item 4): `site` is a TraceStep constant. Fail starts
 // a new trace, step adds to it; `Console trace` reads it, `Console writeTrace` prints it.
 void bobTraceFail(const void* site);
@@ -111,6 +146,11 @@ void bobTraceWrite(int32_t enabled);
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 // `startOnNewThread`: the same, on a thread of its own instead of the default pool.
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+// The same with the fields of a `ThreadOptions`; `priority` and `apartment` are enum values or
+// abi::threadOptionUnset. Bad ones trap.
+void* bobTaskStartThreadWith(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType,
+                             const BobStr* name, int64_t stackSize, int32_t priority, const int64_t* processors, uint64_t processorCount,
+                             int32_t apartment);
 bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
 bool bobTaskIsDone(void* task);
 // `TaskPool threads: n` (owned; traps unless 1 ≤ n ≤ 65535) and `pool start: { … }`
@@ -118,6 +158,18 @@ bool bobTaskIsDone(void* task);
 void* bobTaskPoolCreate(int64_t threads);
 void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
                      const BobElementType* resultType);
+// Executors: `ui run: { … }` is Enter, the block, and Leave, which first runs what still waits. `wake` is
+// the `wakeWith:` block (the environment is borrowed), or null. RunPending answers false once stopped.
+void bobExecutorRequire(struct BobExecutor* executor, const char* what);
+void bobExecutorEnter(struct BobExecutor* executor, void (*wake)(void* environment), void* environment);
+void bobExecutorLeave(struct BobExecutor* executor);
+void bobExecutorRunUntilStopped(struct BobExecutor* executor);
+bool bobExecutorRunPending(struct BobExecutor* executor);
+void bobExecutorStop(struct BobExecutor* executor);
+void bobExecutorDestroy(struct BobExecutor* executor, void* object, void (*destroy)(void* object));
+void* bobTaskStartOnExecutor(struct BobExecutor* executor, const char* what, void (*run)(void* task), void* function, void* environment,
+                             uint64_t resultSize, const struct BobElementType* resultType);
+
 // `Tasks run: { [group] … }` (`on: pool` passes the pool, borrowed, else null): a
 // group holds a reference to each task added to it; wait waits for all of them,
 // lets go of them and frees the group.
@@ -201,6 +253,9 @@ uint8_t* bobStringToCUtf8(const BobStr* s, uint8_t* buffer, uint64_t capacity);
 uint16_t* bobStringToCUtf16(const BobStr* s, uint16_t* buffer, uint64_t capacity);
 void bobCStringFree(void* converted, void* buffer);
 int64_t bobStringUtf16Count(const BobStr* s);
+// `s` and a NUL in the caller's `capacity` units, or a trap (bufferTooSmall, nulInCString);
+// answers the units written, less the NUL.
+int64_t bobStringUtf16Into(const BobStr* s, uint16_t* buffer, int64_t capacity);
 // From C: `count` units, or up to the NUL when negative; ill-formed input becomes U+FFFD.
 void bobStringFromCString(const uint8_t* bytes, int64_t count, BobStr* out);
 void bobStringFromUtf16(const uint16_t* units, int64_t count, BobStr* out);

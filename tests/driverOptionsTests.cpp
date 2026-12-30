@@ -1,4 +1,9 @@
+#include "bob/tooling/version.h"
+#include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "driver/programRecord.h"
+
+#include <llvm/Support/raw_ostream.h>
 
 #include <gtest/gtest.h>
 
@@ -18,6 +23,21 @@ std::optional<std::string> parse(std::vector<std::string> args, DriverOptions& o
 
 }
 
+// Tools compare the second line with the front end they were built with.
+TEST(DriverOptions, VersionNamesTheFrontEnd)
+{
+    DriverOptions options;
+    ASSERT_FALSE(parse({"--version"}, options));
+    std::string output;
+    std::string errors;
+    llvm::raw_string_ostream out(output);
+    llvm::raw_string_ostream err(errors);
+    bob::driver::Driver driver(out, err);
+    EXPECT_EQ(driver.run(options), 0);
+    EXPECT_EQ(output, std::string("bobc ") + bob::tooling::bobVersion() + "\nfront end " + bob::tooling::frontEndId() + "\n");
+    EXPECT_EQ(errors, "");
+}
+
 TEST(DriverOptions, ParsesInputAndOutput)
 {
     DriverOptions options;
@@ -25,6 +45,71 @@ TEST(DriverOptions, ParsesInputAndOutput)
     EXPECT_EQ(options.inputPath, "hello.ll");
     EXPECT_EQ(options.outputPath, "out/hello.exe");
     EXPECT_FALSE(options.compileOnly);
+}
+
+TEST(ProgramRecord, ReadsWhatItWrote)
+{
+    bob::driver::ProgramRecord record;
+    record.built = "O2 cpu=baseline compiler=12";
+    record.source = "C:/my programs/app.bob";
+    record.edited = -5;
+    record.sharesRuntime = true;
+    record.links = {"user32", "gdi32"};
+    record.modules = {{"geometry", "1.4.11", "ab12", ""}, {"ui", "0.0.0", "cd34", "ui.dll"}};
+    const std::string text = bob::driver::formatProgramRecord(record);
+    const std::optional<bob::driver::ProgramRecord> read = bob::driver::parseProgramRecord(text);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(bob::driver::formatProgramRecord(*read), text);
+    EXPECT_EQ(read->source, record.source);
+    EXPECT_EQ(read->edited, -5);
+    EXPECT_TRUE(read->sharesRuntime);
+    EXPECT_EQ(read->links, record.links);
+    EXPECT_TRUE(read->runs.empty());
+    ASSERT_EQ(read->modules.size(), 2u);
+    EXPECT_EQ(read->modules[1].dll, "ui.dll");
+    for (const std::string& broken : {std::string(), text.substr(0, text.size() - 4), "bob program record 0" + text.substr(20)}) {
+        EXPECT_FALSE(bob::driver::parseProgramRecord(broken)) << broken;
+    }
+}
+
+TEST(DriverOptions, TimePhases)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+    EXPECT_FALSE(plain.timePhases);
+    DriverOptions timed;
+    EXPECT_FALSE(parse({"--time-phases", "a.bob"}, timed));
+    EXPECT_TRUE(timed.timePhases);
+}
+
+// CS-02: bobc checks the IR only when asked, or in a debug build; code that fills in the options itself always gets the check.
+TEST(DriverOptions, VerifyIr)
+{
+    EXPECT_TRUE(DriverOptions().verifyIr);
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+#ifdef NDEBUG
+    EXPECT_FALSE(plain.verifyIr);
+#else
+    EXPECT_TRUE(plain.verifyIr);
+#endif
+    DriverOptions asked;
+    EXPECT_FALSE(parse({"--verify-ir", "a.bob"}, asked));
+    EXPECT_TRUE(asked.verifyIr);
+    // It doesn't change the code, so nothing is rebuilt for it.
+    EXPECT_EQ(bob::driver::buildStamp(asked), bob::driver::buildStamp(plain));
+}
+
+TEST(DriverOptions, WarningsAsErrors)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+    EXPECT_FALSE(plain.warningsAsErrors);
+    DriverOptions strict;
+    EXPECT_FALSE(parse({"--warnings-as-errors", "a.bob"}, strict));
+    EXPECT_TRUE(strict.warningsAsErrors);
+    // What --make kept may have been built with warnings, so it's compiled again.
+    EXPECT_NE(bob::driver::buildStamp(strict), bob::driver::buildStamp(plain));
 }
 
 TEST(DriverOptions, Subsystem)
@@ -41,6 +126,61 @@ TEST(DriverOptions, Subsystem)
     EXPECT_TRUE(parse({"--subsystem=windows", "--profile=uefi", "a.bob"}, freestanding).has_value());
 }
 
+TEST(DriverOptions, Target)
+{
+    DriverOptions host;
+    EXPECT_FALSE(parse({"a.bob"}, host));
+    EXPECT_EQ(host.target, bob::hostSystem);
+
+    DriverOptions windows;
+    EXPECT_FALSE(parse({"--target=windows", "out/a.bob"}, windows));
+    EXPECT_EQ(defaultOutputPath(windows), "out/a.exe");
+    EXPECT_EQ(bob::driver::defaultModulePath(windows), "out/a.lib");
+    EXPECT_EQ(bob::driver::buildStamp(windows).find("target="), std::string::npos);
+
+    DriverOptions program;
+    EXPECT_FALSE(parse({"--target=linux", "out/a.bob", "b.o", "libc.a"}, program));
+    EXPECT_EQ(program.target, bob::TargetSystem::linuxGnu);
+    EXPECT_EQ(program.linkInputs, (std::vector<std::string>{"b.o", "libc.a"}));
+    EXPECT_EQ(defaultOutputPath(program), "out/a");
+    EXPECT_EQ(bob::driver::defaultModulePath(program), "out/liba.a");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/liba.a", "a"), "out/a.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/other.a", "a"), "out/other.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/libcore.io.a", "core.io"), "out/core.io.bobi");
+    EXPECT_EQ(bob::driver::buildStamp(program), "O0 cpu=baseline profile=hosted target=linux reflect=invoke contracts=on traces=on");
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(program)), bob::TargetSystem::linuxGnu);
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(windows)), bob::TargetSystem::windows);
+    DriverOptions object;
+    EXPECT_FALSE(parse({"--target=linux", "-c", "a.bob"}, object));
+    EXPECT_EQ(defaultOutputPath(object), "a.o");
+    EXPECT_EQ(bob::driver::defaultModulePath(object), "a.o");
+
+    // A module --make compiles is for the same system.
+    DriverOptions module = bob::driver::moduleOptions(program, "b.bob", "libb.a", {});
+    DriverOptions child;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_EQ(child.target, bob::TargetSystem::linuxGnu);
+
+    // Freestanding images have no system, and keep the Windows object format everywhere.
+    DriverOptions uefi;
+    EXPECT_FALSE(parse({"--profile=uefi", "a.bob"}, uefi));
+    EXPECT_EQ(uefi.target, bob::TargetSystem::windows);
+
+    auto refused = [](std::vector<std::string> args, const char* text) {
+        DriverOptions options;
+        const std::string message = parse(args, options).value_or("");
+        EXPECT_NE(message.find(text), std::string::npos) << message;
+    };
+    refused({"--target=macos", "a.bob"}, "--target takes windows or linux, not 'macos'");
+    refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
+    refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");
+    refused({"--target=linux", "-g", "a.bob"}, "-g isn't supported for --target=linux yet");
+    refused({"--target=linux", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs");
+    refused({"--target=linux", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=linux");
+    refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");
+    refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
+}
+
 TEST(DriverOptions, Dll)
 {
     DriverOptions dll;
@@ -49,6 +189,91 @@ TEST(DriverOptions, Dll)
     EXPECT_EQ(bob::driver::defaultOutputPath(dll), "mathlib.dll");
     DriverOptions compileOnly;
     EXPECT_EQ(parse({"--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
+}
+
+TEST(DriverOptions, Make)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"app.bob"}, plain));
+    EXPECT_FALSE(plain.make);
+    EXPECT_EQ(plain.jobs, 0u);
+
+    DriverOptions make;
+    EXPECT_FALSE(parse({"--make", "-j", "3", "--unit-output-dir=out/units", "--depfile=app.d", "app.bob"}, make));
+    EXPECT_TRUE(make.make);
+    EXPECT_FALSE(make.buildAll);
+    EXPECT_EQ(make.jobs, 3u);
+    EXPECT_EQ(make.unitOutputDir, "out/units");
+    EXPECT_EQ(make.depFile, "app.d");
+
+    DriverOptions all;
+    EXPECT_FALSE(parse({"--build-all", "-j8", "app.bob"}, all));
+    EXPECT_TRUE(all.make);
+    EXPECT_TRUE(all.buildAll);
+    EXPECT_EQ(all.jobs, 8u);
+    DriverOptions jobs;
+    EXPECT_FALSE(parse({"--make", "--jobs=2", "app.bob"}, jobs));
+    EXPECT_EQ(jobs.jobs, 2u);
+
+    DriverOptions zero;
+    EXPECT_EQ(parse({"--make", "-j0", "app.bob"}, zero), "-j takes how many modules to compile at once, at least 1, not '0'");
+    DriverOptions missing;
+    EXPECT_EQ(parse({"app.bob", "-j"}, missing), "-j requires how many modules to compile at once");
+    DriverOptions ir;
+    EXPECT_EQ(parse({"--make", "app.ll"}, ir), "--make builds the modules a .bob file imports, so it needs a .bob input, not 'app.ll'");
+    DriverOptions outputOnly;
+    EXPECT_EQ(parse({"--unit-output-dir=units", "app.bob"}, outputOnly), "--unit-output-dir is where --make writes the modules it builds; add --make");
+    DriverOptions compared;
+    EXPECT_FALSE(parse({"--dll=bob", "--compare-interface=old/kit.bobi", "kit.bob"}, compared));
+    EXPECT_EQ(compared.compareInterface, "old/kit.bobi");
+    DriverOptions comparedStatic;
+    EXPECT_NE(parse({"--compare-interface=old/kit.bobi", "kit.bob"}, comparedStatic).value_or("").find("add --dll=bob"), std::string::npos);
+
+    DriverOptions pinned;
+    EXPECT_FALSE(parse({"--module-interface=geometry=out/geometry.bobi", "app.bob"}, pinned));
+    ASSERT_EQ(pinned.moduleInterfaces.size(), 1u);
+    EXPECT_EQ(pinned.moduleInterfaces[0].first, "geometry");
+    EXPECT_EQ(pinned.moduleInterfaces[0].second, "out/geometry.bobi");
+    DriverOptions badPin;
+    EXPECT_TRUE(parse({"--module-interface=geometry", "app.bob"}, badPin).has_value());
+}
+
+// What a module compiled by --make gets: the options its code depends on, never --make itself.
+TEST(DriverOptions, ModuleArguments)
+{
+    DriverOptions options;
+    EXPECT_FALSE(parse({"--make", "--verify-ir", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
+    options.runtimeDir = "rt";
+    EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off");
+    DriverOptions module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {{"base", "units/base.bobi"}});
+    EXPECT_FALSE(module.make);
+    EXPECT_FALSE(module.windowsSubsystem);
+    EXPECT_EQ(bob::driver::buildStamp(module), bob::driver::buildStamp(options));
+    std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off", "--verify-ir",
+                                         "--runtime-dir=rt", "--module-path=libs", "--module-interface=base=units/base.bobi"};
+    EXPECT_EQ(bob::driver::moduleArguments(module), expected);
+    // The child parses them back into the same options.
+    DriverOptions child;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
+    EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
+    EXPECT_TRUE(child.verifyIr);
+
+    // A module that is a bob DLL is built as one again.
+    module.dll = true;
+    module.bobDll = true;
+    DriverOptions dllChild;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), dllChild));
+    EXPECT_TRUE(dllChild.dll && dllChild.bobDll);
+
+    // Debug info is one of them.
+    EXPECT_FALSE(options.debugInfo);
+    options.debugInfo = true;
+    EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off debug=on");
+    module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {});
+    DriverOptions debugChild;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), debugChild));
+    EXPECT_TRUE(debugChild.debugInfo);
 }
 
 TEST(DriverOptions, Lint)

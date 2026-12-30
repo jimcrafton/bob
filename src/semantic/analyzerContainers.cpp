@@ -14,14 +14,6 @@ const char* viewName(const Type* view)
     return names[view->count];
 }
 
-// Values `=` can compare, which `includes:` and hash keys need.
-bool isEquatable(const Type* type)
-{
-    const Type* base = decay(canonical(type));
-    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character ||
-           ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
-}
-
 }
 
 // ---------------------------------------------------------------------------
@@ -80,8 +72,8 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
         if (!valid(element, "a value") || !valid(key, "a key")) {
             return false;
         }
-        if (!isEquatable(key)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
+        if (!canBeKey(key)) {
+            error(site, "sema.invalidKeyType", whyNotKey(key));
             return false;
         }
         concrete = types_.hashtableOf(canonical(key), canonical(element));
@@ -90,8 +82,8 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
         if (!valid(element, "a set element")) {
             return false;
         }
-        if (!isEquatable(element)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
+        if (!canBeKey(element)) {
+            error(site, "sema.invalidKeyType", whyNotKey(element));
             return false;
         }
         concrete = types_.setOf(canonical(element));
@@ -126,30 +118,30 @@ bool Analyzer::unifyContainer(const Type* pendingType, const Type* concreteType,
 
 void Analyzer::finalizePendingContainers()
 {
-    auto report = [&](const Type* type, const Node* where, const std::string& what) {
+    auto report = [&](const Type* type, const Node* where, const char* what, const std::string& name) {
         if (type == nullptr || where == nullptr) {
             return;
         }
         const Type* c = canonical(type);
         if (c->pending && c->kind != TypeKind::block) {
             error(where, "sema.cannotInferElement",
-                  "the element type of " + what + " can't be inferred; nothing is ever stored into it, so declare it as '" +
+                  std::string("the element type of ") + what + "'" + name + "' can't be inferred; nothing is ever stored into it, so declare it as '" +
                       (c->kind == TypeKind::hashtable ? std::string("hashtable keys: K values: V") : c->name + " of: T") + "'");
         }
     };
     for (const auto& local : model_.locals) {
-        report(local->type, local->decl, "'" + local->name + "'");
+        report(local->type, local->decl, "", local->name);
     }
     for (const auto& info : model_.classes) {
         for (const FieldInfo& field : info->fields) {
-            if (field.owner == info.get()) {
-                report(field.type, field.decl, "field '" + field.name + "'");
+            if (field.owner == info.get() && isChecked(info->origin)) {
+                report(field.type, field.decl, "field ", field.name);
             }
         }
     }
     for (const auto& message : model_.messages) {
-        if (message->decl != nullptr && message->decl->returnType != nullptr) {
-            report(message->returnType, message->decl->returnType, "the result of '" + message->selector + "'");
+        if (message->decl != nullptr && message->decl->returnType != nullptr && isChecked(message->origin)) {
+            report(message->returnType, message->decl->returnType, "the result of ", message->selector);
         }
     }
 }
@@ -158,7 +150,9 @@ void Analyzer::requireMutable(const Node* receiver, const std::string& selector)
 {
     if (!isAssignableTarget(receiver)) {
         error(receiver, "sema.notAssignable", "'" + selector + "' changes the container, so its receiver must be a variable or field");
+        return;
     }
+    checkChange(receiver, receiver, selector);
 }
 
 const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementTypes, const Node* site)
@@ -221,12 +215,15 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
             }
         }
         std::string tupleHint = site->kind == NodeKind::arrayLiteral
-                                    ? ". For a tuple, declare its type ('t: [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
+                                    ? ". For a tuple, declare its type ('t: tuple [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
                                     : "";
         error(site, "sema.mixedElementTypes",
               "these elements have no common type (" + names +
                   "); every element must convert to one type, or be objects sharing a class or protocol" + tupleHint);
         return types_.error();
+    }
+    for (const Type* type : types) {
+        noteExecutorLoss(site, type, common);
     }
     if (sawNil) {
         if (isOptional(common)) {
@@ -305,8 +302,8 @@ const Type* Analyzer::checkArrayLiteral(const ArrayLiteral* literal, const Type*
     }
     if (wantsSet) {
         const Type* type = types_.setOf(element);
-        if (!isEquatable(element)) {
-            error(literal, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element");
+        if (!canBeKey(element)) {
+            error(literal, "sema.invalidKeyType", whyNotKey(element));
             return types_.error();
         }
         addSend(literal, isBitSet(type) ? SendKind::bitSetLiteral : SendKind::setLiteral, "", type, type);
@@ -410,18 +407,7 @@ const Type* Analyzer::checkStringUnary(const UnarySend* send, const Type* receiv
         addSend(send, SendKind::stringViewCount, viewName(receiver), receiver, types_.int64());
         return types_.int64();
     }
-    if (receiver->kind == TypeKind::character) {
-        if (selector == "value") {
-            const Type* type = types_.integer(32, false);
-            addSend(send, SendKind::charValue, selector, receiver, type);
-            return type;
-        }
-        if (selector == "asString") {
-            addSend(send, SendKind::stringFromChar, selector, receiver, types_.string());
-            return types_.string();
-        }
-    }
-    return nullptr;
+    return receiver->kind == TypeKind::character ? checkCoreSend(send, receiver, selector) : nullptr;
 }
 
 const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
@@ -452,11 +438,10 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             addSend(send, SendKind::stringFromC, selector, unit, types_.string());
             return types_.string();
         }
-        if (instance->kind == TypeKind::character && selector == "fromValue:") {
-            checkArgument(argument, types_.integer(32, false));
-            const Type* result = types_.optionalOf(instance);
-            addSend(send, SendKind::charFromValue, selector, instance, result);
-            return result;
+        const MessageInfo* declared = instance->kind == TypeKind::character ? model_.coreMessage(instance, selector, true) : nullptr;
+        if (declared != nullptr) {
+            checkArgument(argument, declared->params[0]->type);
+            return checkCoreSend(send, instance, selector, true);
         }
         return nullptr;
     }
@@ -477,7 +462,7 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             return types_.error();
         }
         if (selector == "do:") {
-            if (!checkInlinedEach(argument, "do:", receiver->inner, 1)) {
+            if (!checkInlinedEach(send, argument, "do:", receiver->inner, true)) {
                 return types_.error();
             }
             addSend(send, SendKind::inlineDo, selector, receiver, types_.voidType());
@@ -490,6 +475,27 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             checkArgument(argument, types_.string());
             addSend(send, SendKind::stringPredicate, selector, receiver, types_.boolType());
             return types_.boolType();
+        }
+        if (selector == "utf16Into:") {
+            const Type* type = canonical(check(argument, nullptr));
+            if (type == types_.error()) {
+                return type;
+            }
+            bool units = type->inner != nullptr && canonical(type->inner) == types_.integer(16, false);
+            if (!units || (type->kind != TypeKind::fixedArray && type->kind != TypeKind::slice)) {
+                error(argument, "sema.typeMismatch",
+                      "'utf16Into:' writes into a fixed array of uint16 (a variable, such as 'buffer: array of: uint16 by: [0 to: 63]') "
+                      "or a 'slice of: uint16', not a '" + typeName(type) + "'");
+                return types_.error();
+            }
+            if (type->kind == TypeKind::fixedArray) {
+                requireMutable(argument, selector);
+            }
+            else {
+                refuseContractChange(argument, nullptr, selector);
+            }
+            addSend(send, SendKind::stringUtf16Into, selector, receiver, types_.int64());
+            return types_.int64();
         }
         if (selector == "split:") {
             checkArgument(argument, types_.string());
@@ -566,8 +572,7 @@ const Type* Analyzer::checkStringBinary(const BinarySend* send, const Type* left
             error(send, "sema.typeMismatch", "characters compare only with characters ('" + op + "' with '" + typeName(right) + "')");
             return types_.error();
         }
-        addSend(send, SendKind::comparison, op, left, types_.boolType());
-        return types_.boolType();
+        return checkCoreOperator(send, left);
     }
     check(send->argument, nullptr);
     error(send->selectorRange, "sema.unknownMessage", "'" + typeName(left) + "' doesn't understand '" + op + "'");
@@ -595,7 +600,7 @@ const Type* Analyzer::checkContainerUnary(const UnarySend* send, const Type* rec
             return types_.error();
         }
         if (selector == "removeLast") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
         }
         SendKind kind = selector == "first" ? SendKind::arrayFirst : selector == "last" ? SendKind::arrayLast : SendKind::arrayRemoveLast;
         addSend(send, kind, selector, type, element);
@@ -645,7 +650,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             if (selector == "at:put:") {
                 integerIndex(args[0]);
             }
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* element = elementOf(type, send, false);
             if (element == nullptr) {
                 const Type* value = check(valueNode, nullptr);
@@ -663,12 +668,21 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             }
             return record(selector == "add:" ? SendKind::containerAdd : SendKind::containerAtPut, types_.voidType());
         }
+        if (selector == "swap:with:") {
+            const bool first = integerIndex(args[0]);
+            const bool second = integerIndex(args[1]);
+            checkChangedContainer(send->receiver, selector, "container");
+            if (elementOf(type, send, true) == nullptr || !first || !second) {
+                return types_.error();
+            }
+            return record(SendKind::arraySwap, types_.voidType());
+        }
         if (selector == "includes:") {
             const Type* element = elementOf(type, send, true);
             if (element == nullptr) {
                 return types_.error();
             }
-            if (!isEquatable(element)) {
+            if (!canBeKey(element)) {
                 error(send, "sema.unknownMessage", "'includes:' needs elements that '=' can compare, not '" + typeName(element) + "'");
                 return types_.error();
             }
@@ -684,8 +698,14 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
         if (selector == "at:put:") {
             checkArgument(args[0], type->key);
             checkArgument(args[1], type->inner);
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             return record(SendKind::containerAtPut, types_.voidType());
+        }
+        if (selector == "swap:with:") {
+            checkArgument(args[0], type->key);
+            checkArgument(args[1], type->key);
+            checkChangedContainer(send->receiver, selector, "container");
+            return record(SendKind::arraySwap, types_.voidType());
         }
     }
     if (type->kind == TypeKind::dictionary || type->kind == TypeKind::hashtable) {
@@ -699,7 +719,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             return check(node, nullptr);
         };
         if (selector == "at:put:") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* key = checkKey(args[0]);
             const Type* value = elementOf(type, send, false);
             if (value == nullptr) {
@@ -734,11 +754,11 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
         }
         if (selector == "removeKey:") {
             checkKey(args[0]);
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             return record(SendKind::containerRemove, types_.voidType());
         }
         if (selector == "keysDo:" || selector == "do:") {
-            if (!checkInlinedEach(args[0], selector.c_str(), selector == "do:" ? value : type->key, 1)) {
+            if (!checkInlinedEach(send, args[0], selector.c_str(), selector == "do:" ? value : type->key, false)) {
                 return types_.error();
             }
             return record(SendKind::inlineDo, types_.voidType());
@@ -760,9 +780,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 info->params.push_back(local);
                 model_.localRefs[param->id] = local;
             }
-            ++context_.loopDepth;
-            checkStatements(literal->statements);
-            --context_.loopDepth;
+            checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, false, false, nullptr});
             popScope();
             remember(literal, types_.voidType());
             return record(SendKind::inlineDo, types_.voidType());
@@ -770,7 +788,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
     }
     if (type->kind == TypeKind::set && !isBitSet(type)) {
         if (selector == "add:" || selector == "remove:") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* element = elementOf(type, send, false);
             if (element == nullptr) {
                 settleContainer(type, nullptr, check(args[0], nullptr), args[0]);
@@ -791,7 +809,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
     }
     if (selector == "do:" && (type->kind == TypeKind::array || type->kind == TypeKind::fixedArray || type->kind == TypeKind::set)) {
         const Type* element = elementOf(type, send, true);
-        if (element == nullptr || !checkInlinedEach(args[0], "do:", element, 1)) {
+        if (element == nullptr || !checkInlinedEach(send, args[0], "do:", element, true)) {
             return types_.error();
         }
         return record(SendKind::inlineDo, types_.voidType());

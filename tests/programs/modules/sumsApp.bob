@@ -1,0 +1,45 @@
+# What bob got while generics were built, used with them: @[open], abstract messages, `case` and `supports:` on classes,
+# classes as values, @[threadLocal], and numbers whose messages the core declares.
+program sumsApp, 1.0.0
+import sums;
+{
+    class Sq inherits Shape { @[override] msg area -> int32 { return n * n; } }
+    generic [T: type] {
+        class Held inherits Shape { public { value: T; } @[override] msg area -> int32 { return 7; } }
+        class Slots { private { s: array of: T? by: [0 to: 3]; } msg at: (i: int32) put: (v: T) { s at: i put: v; } msg get: (i: int32) -> T? { return s at: i; } }
+        class Any { msg of: (s: Shape) -> int32 { case s of { Sq: { return 2; } } else { return 1; } } }
+    }
+    generic [T: type] { requires T { msg < (o: T) -> bool; msg min: (o: T) -> T; msg abs -> T; msg asInt64 -> int64; }
+        extends array of: T { msg low -> T? { b: T? := nil; for e in self { if b = nil { b := e; } else { b := b min: e abs; } } return b; } } }
+    generic [T: type, R: type] { extends array of: T { msg map: (f: block { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (f run: e); } return r; } } }
+    @[threadLocal] seen: int32;
+    generic [T: type] { class Noted { msg note: (v: T) -> int32 { seen := seen + 1; return seen; } } }
+    @[alias] type H := Held of: string;
+    @[alias] type A := Acc of: real64;
+    class M implements Maker of: int32 { msg make -> int32 { return 5; } }
+    generic [T: type] { class Named { msg title -> string; msg hi -> string { return self title + "!"; } } }
+    class S inherits Named of: int32 { msg title -> string { return "s"; } }
+    msg main: (args: array) -> int32 {
+        s: Sum of: Shape; q := Sq n: 3; s add: q; s add: (H n: 2 value: "x");
+        if s total <> 16 { return 1; }
+        o: Sum of: Shape;
+        if (s sameAs: o) { return 2; }
+        sl: Slots of: Sq; sl at: 1 put: q;
+        if (sl get: 0) <> nil or (sl get: 1) = nil { return 3; }
+        x: Any of: int32;
+        if (x of: q) <> 2 { return 4; }
+        l := [4, -2, 9] low; if l = nil or l <> 2 { return 5; }
+        r := [2.5, 1.5] map: { [e] return e negated; }; if (r at: 1) <> -1.5 { return 6; }
+        c: array of: [Class of: Shape] := [Sq, Shape];
+        names := c map: { [k] return k name; };
+        if (names at: 0) <> "Sq" { return 7; }
+        n: Noted of: int32; n note: 1; if (n note: 2) <> 2 { return 8; }
+        k: Noted of: [Class of: Shape]; if (k note: Sq) <> 3 { return 9; }
+        a := A sum: 1.5; a add: 2.0; if a sum <> 3.5 { return 10; }
+        if (A twice: 2.5) <> 5 { return 11; }
+        named: S; if named hi <> "s!" { return 12; }
+        m: M; src: Maker of: int32 := m;
+        if src supports: M { if src make <> 5 { return 13; } } else { return 14; }
+        return q both - 10;
+    }
+}

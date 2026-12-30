@@ -1,6 +1,7 @@
 #include "query.h"
 
 #include "ast/ast.h"
+#include "source/pathText.h"
 
 #include <algorithm>
 #include <fstream>
@@ -45,7 +46,7 @@ uint32_t selectorOffset(const Node* node)
 
 std::shared_ptr<Session> Session::analyzeFile(const std::string& path, sema::AnalyzeOptions options, std::string& error)
 {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(pathFromUtf8(path), std::ios::binary);
     if (!in) {
         error = "cannot read '" + path + "'";
         return nullptr;
@@ -70,8 +71,10 @@ std::shared_ptr<Session> Session::analyzeSource(std::string text, std::string pa
 void Session::analyze(sema::AnalyzeOptions options)
 {
     parsed_ = parser::parseSource(file_->text(), diagnostics_);
-    if (diagnostics_.errorCount() == 0) {
+    syntaxError_ = diagnostics_.errorCount() > 0;
+    if (!syntaxError_) {
         options.source = file_.get();
+        options.forTools = true;
         sema::analyze(parsed_.unit, model_, diagnostics_, options);
     }
 }
@@ -85,8 +88,9 @@ std::vector<const sema::ClassInfo*> Session::classes() const
 {
     std::vector<const sema::ClassInfo*> result;
     for (const auto& info : model_.classes) {
-        bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass;
-        if (info->origin.module == nullptr && info->decl != nullptr && !builtIn) {
+        bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass ||
+                       info.get() == model_.threadOptionsClass || info.get() == model_.nativeThreadClass;
+        if (homeOf(info->origin) == nullptr && info->decl != nullptr && !builtIn) {
             result.push_back(info.get());
         }
     }
@@ -113,6 +117,20 @@ std::vector<const sema::EnumInfo*> Session::enums() const
             result.push_back(info.get());
         }
     }
+    return result;
+}
+
+std::vector<const sema::BlockInfo*> Session::blocks() const
+{
+    std::vector<const sema::BlockInfo*> result;
+    for (const auto& info : model_.blockInfos) {
+        // Not the ones the analyzer makes (a `for … in` over `do:`): they have no source of their own.
+        if (info->node != nullptr && info->node->id < model_.syntheticNodes.firstId()) {
+            result.push_back(info.get());
+        }
+    }
+    std::stable_sort(result.begin(), result.end(),
+                     [](const sema::BlockInfo* a, const sema::BlockInfo* b) { return a->node->range.begin < b->node->range.begin; });
     return result;
 }
 
@@ -183,7 +201,9 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, minimum)
         BOB_NAME(SendKind, maximum)
         BOB_NAME(SendKind, wrapArithmetic)
+        BOB_NAME(SendKind, step)
         BOB_NAME(SendKind, saturateArithmetic)
+        BOB_NAME(SendKind, coreCall)
         BOB_NAME(SendKind, staticCall)
         BOB_NAME(SendKind, recordConstructor)
         BOB_NAME(SendKind, interval)
@@ -194,6 +214,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, inlineIfNil)
         BOB_NAME(SendKind, newObject)
         BOB_NAME(SendKind, classStaticCall)
+        BOB_NAME(SendKind, classVtableCall)
         BOB_NAME(SendKind, directMethodCall)
         BOB_NAME(SendKind, vtableCall)
         BOB_NAME(SendKind, dynamicSend)
@@ -218,6 +239,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, distinctValue)
         BOB_NAME(SendKind, distinctFromValue)
         BOB_NAME(SendKind, stringUtf16Count)
+        BOB_NAME(SendKind, stringUtf16Into)
         BOB_NAME(SendKind, stringFromC)
         BOB_NAME(SendKind, opaqueValue)
         BOB_NAME(SendKind, opaqueFromValue)
@@ -238,6 +260,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, stringByteAt)
         BOB_NAME(SendKind, stringIsEmpty)
         BOB_NAME(SendKind, stringPredicate)
+        BOB_NAME(SendKind, hashValue)
         BOB_NAME(SendKind, stringSplit)
         BOB_NAME(SendKind, stringJoin)
         BOB_NAME(SendKind, printString)
@@ -259,6 +282,10 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, arrayFirst)
         BOB_NAME(SendKind, arrayLast)
         BOB_NAME(SendKind, arrayRemoveLast)
+        BOB_NAME(SendKind, arraySwap)
+        BOB_NAME(SendKind, arrayDetach)
+        BOB_NAME(SendKind, arrayReattach)
+        BOB_NAME(SendKind, arrayElements)
         BOB_NAME(SendKind, dictionaryKeys)
         BOB_NAME(SendKind, dictionaryValues)
         BOB_NAME(SendKind, inlineDo)
@@ -275,6 +302,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, classRespondsTo)
         BOB_NAME(SendKind, classCompare)
         BOB_NAME(SendKind, objectIsOnStack)
+        BOB_NAME(SendKind, objectSupports)
         BOB_NAME(SendKind, classFields)
         BOB_NAME(SendKind, classMessages)
         BOB_NAME(SendKind, classProtocols)
@@ -297,6 +325,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, sliceAt)
         BOB_NAME(SendKind, sliceAtPut)
         BOB_NAME(SendKind, cFunctionInvoke)
+        BOB_NAME(SendKind, blockContext)
         BOB_NAME(SendKind, portFromInteger)
         BOB_NAME(SendKind, portCast)
         BOB_NAME(SendKind, portIn)
@@ -307,12 +336,14 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, interruptEntry)
         BOB_NAME(SendKind, ioOperation)
         BOB_NAME(SendKind, taskOperation)
+        BOB_NAME(SendKind, executorOperation)
         BOB_NAME(SendKind, lockOperation)
         BOB_NAME(SendKind, deferredSend)
         BOB_NAME(SendKind, extensionCall)
         BOB_NAME(SendKind, failureHandler)
         BOB_NAME(SendKind, contractCheck)
         BOB_NAME(SendKind, vectorOperation)
+        BOB_NAME(SendKind, optionalOr)
     }
     return "unknown";
 }
@@ -355,6 +386,7 @@ const char* typeKindName(sema::TypeKind kind)
         BOB_NAME(TypeKind, cpu)
         BOB_NAME(TypeKind, console)
         BOB_NAME(TypeKind, clock)
+        BOB_NAME(TypeKind, thread)
         BOB_NAME(TypeKind, task)
         BOB_NAME(TypeKind, taskGroup)
         BOB_NAME(TypeKind, taskPool)

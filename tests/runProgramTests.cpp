@@ -10,16 +10,20 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 // Every tests/programs/run/*.bob declares its expected outcome in header comments:
 //   # expect-exit: <code>
 //   # expect-stderr: <text that stderr must contain>
-// Each program is compiled and run at -O0 and -O2.
+// Each program is compiled and run at -O0 and -O2, for Windows and, but for those in notOnLinuxYet, for Linux:
+// through WSL, with the runtime src/runtime/linux builds there (docs/building.md, "Linux"). Without them the
+// Linux tests are skipped.
 
 namespace {
 
@@ -31,6 +35,35 @@ struct Expectation {
 struct ProgramCase {
     std::filesystem::path path;
     int optLevel = 0;
+};
+
+// The programs that don't run on Linux yet, and the task of the Linux port (docs/roadmap.md) that each waits for.
+struct NotYet {
+    const char* program;
+    const char* task;
+};
+
+constexpr NotYet notOnLinuxYet[] = {
+    {"asyncFailures", "LX-08"},   // a second thread
+    {"executorClasses", "LX-08"},
+    {"executorGenerics", "LX-08"},
+    {"executors", "LX-08"},
+    {"locks", "LX-08"},
+    {"taskWaits", "LX-08"},
+    {"tasks", "LX-08"},
+    {"threadLocals", "LX-08"},
+    {"trapExecutorAssume", "LX-08"},
+    {"trapExecutorBaseClass", "LX-08"},
+    {"trapThreadNotStarted", "LX-08"},
+    {"trapWaitOnOwnPool", "LX-08"},
+    {"foreignThreadAtExit", "LX-10"},   // calls Windows
+    {"foreignThreads", "LX-10"},
+    {"nativeHandles", "LX-10"},
+    {"threadIds", "LX-10"},
+    {"threadOptions", "LX-10"},
+    {"trapForeignThread", "LX-10"},
+    {"externC", "LX-12"},   // records by value to C
+    {"payloadEnumsManaged", "LX-12"},
 };
 
 std::string readText(const std::filesystem::path& path)
@@ -83,7 +116,38 @@ std::vector<ProgramCase> programCases()
     return cases;
 }
 
-class RunProgram : public ::testing::TestWithParam<ProgramCase> {
+std::vector<ProgramCase> linuxProgramCases()
+{
+    std::vector<ProgramCase> cases = programCases();
+    std::erase_if(cases, [](const ProgramCase& program) {
+        return std::ranges::any_of(notOnLinuxYet, [&](const NotYet& entry) { return program.path.stem() == entry.program; });
+    });
+    return cases;
+}
+
+std::string caseName(const ::testing::TestParamInfo<ProgramCase>& info)
+{
+    std::string name = info.param.path.stem().string() + "_O" + std::to_string(info.param.optLevel);
+    for (char& c : name) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) {
+            c = '_';
+        }
+    }
+    return name;
+}
+
+// A command line that runs `command` on Linux in `directory`, a path of this system's.
+std::vector<std::string> onLinux(const std::string& directory, const std::vector<std::string>& command)
+{
+    llvm::SmallString<260> native(directory);
+    llvm::sys::path::native(native);
+    llvm::ErrorOr<std::string> wsl = llvm::sys::findProgramByName("wsl");
+    std::vector<std::string> line = {wsl ? *wsl : "wsl.exe", "--cd", std::string(native), "--exec"};
+    line.insert(line.end(), command.begin(), command.end());
+    return line;
+}
+
+class WorkFolder : public ::testing::Test {
 protected:
     void SetUp() override
     {
@@ -102,20 +166,51 @@ protected:
         return std::string(path);
     }
 
+    // What running programs for Linux needs and this machine hasn't, or nothing.
+    std::string findWhatIsMissing() const
+    {
+        const std::string runtime = std::string(BOB_TEST_LINUX_RUNTIME_DIR) + "/libbobrt.a";
+        if (!llvm::sys::fs::exists(runtime)) {
+            return "no runtime for Linux at " + runtime + " (docs/building.md, \"Linux\")";
+        }
+        // The dynamic linker programs name, with glibc's version. It fails without WSL, a distribution or glibc.
+        std::string error;
+        if (execute(onLinux(std::string(workDir_), {"/lib64/ld-linux-x86-64.so.2", "--version"}), error) != 0) {
+            return "no WSL distribution with glibc " + error;
+        }
+        return "";
+    }
+
+    // The same, found once.
+    std::string whatIsMissingForLinux() const
+    {
+        static const std::string missing = findWhatIsMissing();
+        return missing;
+    }
+
+    // Runs `command` with its output in the work directory's stdout.txt and stderr.txt, and `input`, a file, as its input.
+    int execute(const std::vector<std::string>& command, std::string& error, const std::string& input = {}) const
+    {
+        const std::string stdoutPath = workPath("stdout.txt");
+        const std::string stderrPath = workPath("stderr.txt");
+        const std::optional<llvm::StringRef> redirects[] = {input.empty() ? std::nullopt : std::optional(llvm::StringRef(input)), llvm::StringRef(stdoutPath), llvm::StringRef(stderrPath)};
+        const std::vector<llvm::StringRef> args(command.begin(), command.end());
+        return llvm::sys::ExecuteAndWait(command[0], args, std::nullopt, redirects, 60, 0, &error);
+    }
+
     llvm::SmallString<260> workDir_;
 };
 
-}
+class RunProgram : public WorkFolder, public ::testing::WithParamInterface<ProgramCase> {
+protected:
+    void compileAndRun(bob::driver::DriverOptions options, const std::vector<std::string>& command) const;
+};
 
-TEST_P(RunProgram, ExitCodeAndStderrMatch)
+void RunProgram::compileAndRun(bob::driver::DriverOptions options, const std::vector<std::string>& command) const
 {
     const ProgramCase& program = GetParam();
     Expectation expectation = readExpectation(readText(program.path));
-
-    bob::driver::DriverOptions options;
     options.inputPath = program.path.string();
-    options.outputPath = workPath("program.exe");
-    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
     options.optLevel = program.optLevel;
     std::string diagnostics;
     llvm::raw_string_ostream out(diagnostics);
@@ -123,15 +218,13 @@ TEST_P(RunProgram, ExitCodeAndStderrMatch)
     bob::driver::Driver driver(out, err);
     ASSERT_EQ(driver.run(options), 0) << diagnostics;
 
-    std::string stdoutPath = workPath("stdout.txt");
-    std::string stderrPath = workPath("stderr.txt");
-    std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(stdoutPath), llvm::StringRef(stderrPath)};
-    llvm::StringRef args[] = {options.outputPath};
     std::string error;
-    int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
-    std::string stderrText = readFileOrEmpty(stderrPath);
+    int exitCode = execute(command, error);
+    std::string stderrText = readFileOrEmpty(workPath("stderr.txt"));
 
-    EXPECT_EQ(exitCode, expectation.exitCode) << error << "\nstderr: " << stderrText;
+    // Linux keeps one byte of an exit code.
+    const int expected = options.target == bob::TargetSystem::linuxGnu ? expectation.exitCode & 255 : expectation.exitCode;
+    EXPECT_EQ(exitCode, expected) << error << "\nstderr: " << stderrText;
     if (!expectation.stderrContains.empty()) {
         EXPECT_NE(stderrText.find(expectation.stderrContains), std::string::npos) << stderrText;
     }
@@ -140,12 +233,93 @@ TEST_P(RunProgram, ExitCodeAndStderrMatch)
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Programs, RunProgram, ::testing::ValuesIn(programCases()), [](const auto& info) {
-    std::string name = info.param.path.stem().string() + "_O" + std::to_string(info.param.optLevel);
-    for (char& c : name) {
-        if (!std::isalnum(static_cast<unsigned char>(c))) {
-            c = '_';
+class RunLinuxProgram : public RunProgram {
+protected:
+    void SetUp() override
+    {
+        RunProgram::SetUp();
+        if (const std::string missing = whatIsMissingForLinux(); !missing.empty()) {
+            GTEST_SKIP() << missing;
         }
     }
-    return name;
-});
+};
+
+}
+
+TEST_P(RunProgram, ExitCodeAndStderrMatch)
+{
+    bob::driver::DriverOptions options;
+    options.target = bob::TargetSystem::windows;
+    options.outputPath = workPath("program.exe");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    compileAndRun(options, {options.outputPath});
+}
+
+TEST_P(RunLinuxProgram, ExitCodeAndStderrMatch)
+{
+    bob::driver::DriverOptions options;
+    options.target = bob::TargetSystem::linuxGnu;
+    options.outputPath = workPath("program");
+    options.runtimeDir = BOB_TEST_LINUX_RUNTIME_DIR;
+    // `timeout` ends the program itself: ending wsl.exe would leave it running.
+    compileAndRun(options, onLinux(std::string(workDir_), {"timeout", "30", "./program"}));
+}
+
+// io.bob, as EndToEnd.ConsoleFileAndClock runs it on Windows.
+class LinuxProgram : public WorkFolder {};
+
+TEST_F(LinuxProgram, ConsoleFileAndClock)
+{
+    if (const std::string missing = whatIsMissingForLinux(); !missing.empty()) {
+        GTEST_SKIP() << missing;
+    }
+    std::ofstream(workPath("input.txt"), std::ios::binary) << "first\r\nsecond\n\nlast";
+    for (int optLevel : {0, 2}) {
+        bob::driver::DriverOptions options;
+        options.target = bob::TargetSystem::linuxGnu;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/io/io.bob";
+        options.outputPath = workPath("io");
+        options.runtimeDir = BOB_TEST_LINUX_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        std::string diagnostics;
+        llvm::raw_string_ostream out(diagnostics);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << diagnostics;
+        std::string error;
+        const int exitCode = execute(onLinux(std::string(workDir_), {"timeout", "30", "./io", ".", "shared"}), error, workPath("input.txt"));
+        const std::string stdErr = readFileOrEmpty(workPath("stderr.txt"));
+        EXPECT_EQ(exitCode, 0) << "-O" << optLevel << ": failed check " << exitCode << "\n" << stdErr << error;
+        EXPECT_EQ(readFileOrEmpty(workPath("stdout.txt")), "out:hello\n");
+        EXPECT_EQ(stdErr, "err:hello\n") << "no leak report or trap expected";
+    }
+}
+
+TEST(LinuxPrograms, ExceptionsExist)
+{
+    for (const NotYet& entry : notOnLinuxYet) {
+        EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / "run" / (std::string(entry.program) + ".bob")))
+            << entry.program << " (" << entry.task << ")";
+    }
+}
+
+// The runtime for Linux is built apart from bobTests, so ask its build whether it's older than its sources.
+class LinuxRuntime : public WorkFolder {};
+
+TEST_F(LinuxRuntime, IsUpToDate)
+{
+    const std::string build = std::string(BOB_TEST_LINUX_RUNTIME_DIR) + "/..";
+    if (!llvm::sys::fs::exists(build + "/build.ninja")) {
+        GTEST_SKIP() << "no build of the runtime for Linux at " << build;
+    }
+    std::string error;
+    if (execute(onLinux(build, {"ninja", "--version"}), error) != 0) {
+        GTEST_SKIP() << "no WSL distribution with ninja " << error;
+    }
+    execute(onLinux(build, {"ninja", "-n"}), error);
+    const std::string output = readFileOrEmpty(workPath("stdout.txt"));
+    EXPECT_NE(output.find("no work to do"), std::string::npos)
+        << "build it again: cd src/runtime/linux && cmake --build --preset linux-release\n" << output.substr(0, 500);
+}
+
+INSTANTIATE_TEST_SUITE_P(Programs, RunProgram, ::testing::ValuesIn(programCases()), caseName);
+INSTANTIATE_TEST_SUITE_P(Programs, RunLinuxProgram, ::testing::ValuesIn(linuxProgramCases()), caseName);

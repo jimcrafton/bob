@@ -28,7 +28,9 @@ struct ThreadStart {
 DWORD WINAPI runThread(LPVOID parameter)
 {
     auto* start = static_cast<ThreadStart*>(parameter);
+    bobThreadMain();
     start->entry(start->argument);
+    bobThreadLocalsRelease();
     return 0;
 }
 
@@ -60,6 +62,12 @@ void bobRuntimeWrite(int32_t, const uint8_t* bytes, uint64_t count)
 // (an object or library given to bobc): calling it stops the evaluation and says so.
 void bobCompileTimeUnavailable(const char* name)
 {
+    {
+        std::lock_guard<std::mutex> lock(collected);
+        if (current != nullptr) {
+            current->unavailable = name;
+        }
+    }
     std::string text = "'" + std::string(name) + "' comes from an object or library linked into the final program, so compile-time code can't call it\n";
     bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text.data()), text.size());
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::linkedLater));
@@ -119,6 +127,9 @@ RunResult run(void (*entry)(void*), void* argument, uint32_t timeoutMilliseconds
         GetExitCodeThread(thread, &code);
         result.completed = !result.timedOut && code == 0;
         CloseHandle(thread);
+        if (!result.completed) {
+            bobThreadLocalsForget();
+        }
     }
     std::lock_guard<std::mutex> lock(collected);
     current = nullptr;

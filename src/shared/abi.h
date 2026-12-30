@@ -18,6 +18,12 @@ inline constexpr const char* mainSymbol = "bobMain";
 inline constexpr const char* runtimeLibraryName = "bobrt.lib";
 inline constexpr const char* kernel32LibraryName = "kernel32.lib";
 inline constexpr const char* freestandingRuntimeLibraryName = "bobrtFreestanding.lib";
+// Hosted Linux (docs/bob-proposal-linux-port.md §3.1): the runtime, its entry, and the stub that
+// stands in for the system's libc while linking. The name is the one programs load.
+inline constexpr const char* linuxRuntimeLibraryName = "libbobrt.a";
+inline constexpr const char* linuxLibcStubName = "libc.so.6";
+inline constexpr const char* linuxEntrySymbol = "_start";
+inline constexpr const char* linuxDynamicLinker = "/lib64/ld-linux-x86-64.so.2";
 inline constexpr const char* uefiEntrySymbol = "efi_main";
 
 // The freestanding runtime's hooks (design §6.4), C functions the compiler
@@ -54,6 +60,23 @@ enum class FileMode : int32_t {
     readWrite = 3,
 };
 inline constexpr const char* fileModeNames[] = {"read", "write", "append", "readWrite"};
+
+// The built-in enums of `ThreadOptions`, values in order. bobTaskStartThreadWith takes
+// threadOptionUnset for a field that is nil.
+inline constexpr int32_t threadOptionUnset = -1;
+enum class ThreadPriority : int32_t {
+    idle = 0,
+    low = 1,
+    normal = 2,
+    high = 3,
+    realtime = 4,
+};
+inline constexpr const char* threadPriorityNames[] = {"idle", "low", "normal", "high", "realtime"};
+enum class ComApartment : int32_t {
+    sta = 0,
+    mta = 1,
+};
+inline constexpr const char* comApartmentNames[] = {"sta", "mta"};
 inline constexpr uint64_t platformPageSize = 4096;
 
 enum class StreamId : int32_t {
@@ -105,7 +128,20 @@ enum class TrapReason : int32_t {
     destroyCopy = 27,      // `copy` of a class with a `destroy`, reached through a base class without one
     // phase 19 (D19)
     loopBodyAfterStop = 28, // a `do:` behind `for x in obj` ran the body after it answered false, or after the loop ended
+    // phase 21
+    bufferTooSmall = 29,   // `utf16Into:` a buffer without room for the text and its NUL
+    // phase 26
+    threadNotStarted = 30, // the OS couldn't create the thread of a `startOnNewThread`, or set up COM on it
+    noThreadHandle = 31,   // the native handle of a task without a thread of its own, or of an empty NativeThread
+    threadLocalCycle = 32, // a @[threadLocal] variable needed to make itself, or made again without end as its thread ends
+    // phase 30
+    executorNotRunning = 33, // work for an executor that no thread runs, or whose `run:` has ended
+    executorBusy = 34,       // `run:` of an executor that a thread runs already
+    changedWhileSorted = 35, // the block of a `sort:` put something into the array being sorted
 };
+
+// One past the last reason: the size of bobTrapReasonText, which has a text for each (0: an unknown one).
+inline constexpr int32_t trapReasonCount = 36;
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.
 // `body` is a `check that:` in ordinary code; it has no guard, so the built-in enum

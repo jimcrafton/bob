@@ -3,6 +3,7 @@
 // Python keeps it. Names are snake_case, as Python expects.
 
 #include "ast/ast.h"
+#include "core.h"
 #include "explainDispatch.h"
 #include "query.h"
 
@@ -32,6 +33,37 @@ Location locate(const SessionPtr& session, uint32_t offset)
 {
     bob::LineColumn at = session->position(offset);
     return Location{at.line, at.column};
+}
+
+// The file a message is declared in. An imported module's is its interface; bob's core has the path `bob:core/scalar.bob`.
+struct Place {
+    std::string path;
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+Place placeOf(const SessionPtr& session, const sema::MessageInfo* message)
+{
+    if (message->decl == nullptr) {
+        return Place{};
+    }
+    const sema::ModuleInfo* module = message->origin.module != nullptr ? message->origin.module
+                                     : message->owner != nullptr       ? message->owner->origin.module
+                                                                       : nullptr;
+    const auto in = [&](const bob::SourceFile& file) {
+        const bob::LineColumn at = file.lineColumn(message->decl->selectorRange.begin);
+        return Place{file.path(), at.line, at.column};
+    };
+    if (session->model().isFromCore(message->origin)) {
+        return in(sema::containersFile());
+    }
+    if (module == nullptr) {
+        return in(session->file());
+    }
+    if (session->model().core != nullptr && module == &session->model().core->module) {
+        return in(sema::coreFile());
+    }
+    return in(bob::SourceFile(module->interfacePath, module->text));
 }
 
 struct Type {
@@ -91,6 +123,11 @@ struct Record {
 struct Enum {
     SessionPtr session;
     const sema::EnumInfo* info = nullptr;
+};
+
+struct Block {
+    SessionPtr session;
+    const sema::BlockInfo* info = nullptr;
 };
 
 struct Diagnostic {
@@ -170,6 +207,11 @@ sema::AnalyzeOptions optionsFrom(std::vector<std::string> modulePaths, bool free
     return options;
 }
 
+std::optional<std::string> executorName(const sema::ExecutorInfo* executor)
+{
+    return executor != nullptr ? std::optional<std::string>(executor->name) : std::nullopt;
+}
+
 }
 
 PYBIND11_MODULE(bob, m)
@@ -190,6 +232,28 @@ PYBIND11_MODULE(bob, m)
             }
             return elements;
         }, "A tuple's elements as (label, type); the label is '' when unnamed. Empty for other types")
+        .def_property_readonly("parameters", [](const Type& t) {
+            std::vector<std::pair<std::string, Type>> parameters;
+            const sema::Type* type = sema::canonical(t.type);
+            if (type != nullptr && (sema::isBlock(type) || sema::isCFunction(type))) {
+                for (size_t i = 0; i < type->params.size(); ++i) {
+                    parameters.emplace_back(i < type->labels.size() ? type->labels[i] : std::string(), Type{t.session, type->params[i]});
+                }
+            }
+            return parameters;
+        }, "A block or C function's parameters as (label, type); the label is '' when unlabelled. Empty for other types")
+        .def_property_readonly("instance", [](const Type& t) {
+            return sema::isClassValue(t.type) ? typeOf(t.session, sema::canonical(t.type)->inner) : std::nullopt;
+        }, "For a 'Class of: C', the type C: what the class makes an instance of; None for other types")
+        .def_property_readonly("core_messages", [](const Type& t) {
+            std::vector<Message> result;
+            for (const bool classSide : {false, true}) {
+                for (const sema::MessageInfo* message : t.session->model().coreMessagesOf(t.type, classSide)) {
+                    result.push_back(Message{t.session, message});
+                }
+            }
+            return result;
+        }, "What bob's core declares for a scalar type (int32, real64, bool, char, a distinct type or subrange of one); empty for others")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })
@@ -218,6 +282,7 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("type", [](const Field& f) { return Type{f.session, f.info->type}; })
         .def_property_readonly("owner", [](const Field& f) { return classOf(f.session, f.info->owner); }, "The class that declares it")
         .def_property_readonly("is_public", [](const Field& f) { return f.info->isPublic; })
+        .def_property_readonly("is_read_only", [](const Field& f) { return f.info->onlyReadable; }, "In 'readable { }': public, but only its class changes it")
         .def_property_readonly("lock", [](const Field& f) -> std::optional<std::string> {
             const char* lock = lockOf(f.info);
             return lock != nullptr ? std::optional<std::string>(lock) : std::nullopt;
@@ -239,7 +304,17 @@ PYBIND11_MODULE(bob, m)
             }
             return Message{s.session, s.site.info->target};
         }, "The message it calls, when it calls one")
-        .def_property_readonly("result", [](const Send& s) { return typeOf(s.session, s.site.info->resultType); }, "Its type, or None")
+        .def_property_readonly("core", [](const Send& s) -> std::optional<Message> {
+            if (s.site.info->core == nullptr) {
+                return std::nullopt;
+            }
+            return Message{s.session, s.site.info->core};
+        }, "What bob's core declares for it, when it's a scalar type's message ('a + b', 'n min: 3'); target is None then")
+        .def_property_readonly("result", [](const Send& s) {
+            return typeOf(s.session, s.site.info->answers != nullptr ? s.site.info->answers : s.site.info->resultType);
+        }, "Its type, or None")
+        .def_property_readonly("answers_receiver", [](const Send& s) { return s.site.info->answers != nullptr; },
+                               "True when the message has no result and the send's value is used, so it's the receiver")
         .def_property_readonly("operand", [](const Send& s) { return typeOf(s.session, s.site.info->operandType); },
                                "The type its operands are converted to (often the receiver's), or None")
         .def_property_readonly("line", [](const Send& s) { return locate(s.session, s.site.offset).line; })
@@ -254,7 +329,15 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("owner", [](const Message& x) { return classOf(x.session, x.info->owner); }, "Its class, or None for the program's")
         .def_property_readonly("is_instance", [](const Message& x) { return x.info->isInstance; }, "False for @[static] (class-side) messages")
         .def_property_readonly("is_private", [](const Message& x) { return x.info->isPrivate; })
+        .def_property_readonly("is_open", [](const Message& x) { return x.info->isOpen; },
+                               "Subclasses in other modules may override it: @[open], or open because its class is")
+        .def_property_readonly("is_abstract", [](const Message& x) { return x.info->isRequired; },
+                               "It has no body: a class's abstract message, or one a protocol requires")
+        .def_property_readonly("is_mutating", [](const Message& x) { return x.info->isMutating; },
+                               "@[mutating]: it changes the variable or field it's sent to")
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
+        .def_property_readonly("executor", [](const Message& x) { return executorName(x.info->executor); },
+                               "The executor whose thread it runs on, from @[runsOn:] on it or its class, or None")
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
         .def_property_readonly("is_init", [](const Message& x) { return x.info->isInit; }, "Its class's 'init': runs once when an object is made")
@@ -264,7 +347,7 @@ PYBIND11_MODULE(bob, m)
                                "Promised never to allocate: @[noalloc] on it, its class or unit, or required (protocol, override, interrupt)")
         .def_property_readonly("may_allocate", [](const Message& x) { return x.info->mayAllocate; },
                                "What the effect analysis found, given blocks that don't allocate")
-        .def_property_readonly("allocation_reason", [](const Message& x) { return x.info->allocationReason; },
+        .def_property_readonly("allocation_reason", [](const Message& x) { return bob::sema::allocationReasonOf(*x.info); },
                                "Why it may allocate ('a → b what'), or empty")
         .def_property_readonly("runs_blocks", [](const Message& x) {
             std::vector<std::string> names;
@@ -285,12 +368,25 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("result", [](const Message& x) { return typeOf(x.session, x.info->returnType); }, "Its result type, or None")
         .def_property_readonly("failure", [](const Message& x) { return typeOf(x.session, x.info->failureType); },
                                "What it fails with (inferred from its 'fail' statements), or None when it can't fail")
+        .def_property_readonly("section_errors", [](const Message& x) {
+            std::vector<Type> types;
+            for (const sema::Type* type : x.info->sectionErrors) {
+                types.push_back(Type{x.session, type});
+            }
+            return types;
+        }, "The types that reach its 'error' section, empty when it has none or nothing in the body fails")
         .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
-        .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
-        .def_property_readonly("column",
-                               [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).column : 0; })
+        .def_property_readonly("path", [](const Message& x) { return placeOf(x.session, x.info).path; },
+                               "The file it's declared in: 'bob:core/scalar.bob' for a scalar type's message (core_source() is its text)")
+        .def_property_readonly("line", [](const Message& x) { return placeOf(x.session, x.info).line; })
+        .def_property_readonly("column", [](const Message& x) { return placeOf(x.session, x.info).column; })
+        .def_property_readonly("extends", [](const Message& x) -> std::optional<Type> {
+            return x.info->extension != nullptr ? typeOf(x.session, x.info->extension->type) : std::nullopt;
+        }, "The type whose 'extends' declares it, or None")
         .def("__repr__", [](const Message& x) {
-            return "<bob.Message " + (x.info->owner != nullptr ? x.info->owner->name + (x.info->isInstance ? " " : " class ") : std::string()) +
+            return "<bob.Message " + (x.info->owner != nullptr ? x.info->owner->name + (x.info->isInstance ? " " : " class ")
+                                       : x.info->extension != nullptr ? sema::typeName(x.info->extension->type) + (x.info->isInstance ? " " : " class ")
+                                                                      : std::string()) +
                    x.info->selector + ">";
         })
         .def("__eq__", [](const Message& a, const Message& b) { return a.info == b.info; })
@@ -300,7 +396,12 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("name", [](const Class& c) { return c.info->name; })
         .def_property_readonly("namespace", [](const Class& c) { return c.info->origin.space; }, "Its namespace path ('net.http'), '' at unit level")
         .def_property_readonly("is_protocol", [](const Class& c) { return c.info->isProtocol; })
+        .def_property_readonly("is_open", [](const Class& c) { return c.info->isOpen; }, "@[open]: other modules may inherit it")
+        .def_property_readonly("is_abstract", [](const Class& c) { return c.info->isAbstract(); },
+                               "A class with abstract messages it doesn't define: it can't be constructed")
         .def_property_readonly("is_shareable", [](const Class& c) { return c.info->isShareable; }, "@[shareable], written or inherited")
+        .def_property_readonly("executor", [](const Class& c) { return executorName(c.info->executor); },
+                               "The executor whose thread uses its objects (@[runsOn:], written or inherited), or None")
         .def_property_readonly("is_synchronized", [](const Class& c) { return c.info->isSynchronized; },
                                "Shareable because every field is @[atomic], @[mutex] or @[spinLock]")
         .def_property_readonly("superclass", [](const Class& c) { return classOf(c.session, c.info->superclass); })
@@ -347,8 +448,7 @@ PYBIND11_MODULE(bob, m)
         .def("message", [](const Class& c, const std::string& selector) -> std::optional<Message> {
             sema::MessageInfo* found = c.info->lookup(selector);
             if (found == nullptr) {
-                auto side = c.info->classMethods.find(selector);
-                found = side != c.info->classMethods.end() ? side->second : nullptr;
+                found = c.info->lookupClassSide(selector);
             }
             if (found == nullptr) {
                 return std::nullopt;
@@ -397,6 +497,32 @@ PYBIND11_MODULE(bob, m)
         }, "The members that carry a payload, as (name, type) pairs")
         .def_property_readonly("line", [](const Enum& e) { return e.info->decl != nullptr ? locate(e.session, e.info->decl->nameRange.begin).line : 0; })
         .def("__repr__", [](const Enum& e) { return "<bob.Enum " + e.info->name + ">"; });
+
+    py::class_<Block>(m, "Block", "A block literal: the same answers as 'b meta …' (design §5.5)")
+        .def_property_readonly("type", [](const Block& b) { return typeOf(b.session, b.info->type); }, "Its type; parameters and result are on it")
+        .def_property_readonly("representation", [](const Block& b) {
+            return std::string(sema::blockRepresentationName(sema::blockRepresentation(b.session->model(), b.info)));
+        }, "'inlined', 'function', 'stackFunction', 'heapClosure' or 'cFunction'")
+        .def_property_readonly("escapes", [](const Block& b) { return sema::blockEscapes(b.session->model(), b.info); },
+                               "True when it outlives the frame that made it")
+        .def_property_readonly("escape_reason", [](const Block& b) {
+            std::string reason;
+            sema::blockEscapes(b.session->model(), b.info, &reason);
+            return reason;
+        }, "Why it escapes, or ''")
+        .def_property_readonly("context", [](const Block& b) {
+            std::vector<std::pair<std::string, std::string>> result;
+            for (const sema::LocalInfo* captured : b.info->captures) {
+                result.emplace_back(sema::capturedName(captured),
+                                    sema::captureHoldingName(sema::captureHolding(b.session->model(), b.info, captured)));
+            }
+            return result;
+        }, "What it captures, as (name, held) pairs; held is 'reference', 'box' or 'copy'")
+        .def_property_readonly("line", [](const Block& b) { return locate(b.session, b.info->node->range.begin).line; })
+        .def_property_readonly("column", [](const Block& b) { return locate(b.session, b.info->node->range.begin).column; })
+        .def("__repr__", [](const Block& b) {
+            return "<bob.Block " + sema::typeName(b.info->type) + " at line " + std::to_string(locate(b.session, b.info->node->range.begin).line) + ">";
+        });
 
     py::class_<Unit>(m, "Unit", "An analyzed program, module or lib")
         .def_property_readonly("path", [](const Unit& u) { return u.session->file().path(); })
@@ -453,6 +579,13 @@ PYBIND11_MODULE(bob, m)
             }
             return result;
         }, "The program's own messages (msg at unit level)")
+        .def_property_readonly("blocks", [](const Unit& u) {
+            std::vector<Block> result;
+            for (const sema::BlockInfo* info : u.session->blocks()) {
+                result.push_back(Block{u.session, info});
+            }
+            return result;
+        }, "Every block literal, in source order")
         .def_property_readonly("sends", [](const Unit& u) { return sendsOf(u.session, u.session->sends()); }, "Every send site, in source order")
         .def("class_named", [](const Unit& u, const std::string& name) -> std::optional<Class> {
             for (const sema::ClassInfo* info : u.session->classes()) {
@@ -476,6 +609,17 @@ PYBIND11_MODULE(bob, m)
     }, py::arg("path"), py::arg("module_paths") = std::vector<std::string>{}, py::arg("freestanding") = false, py::arg("entry") = "",
           "Parse and analyze a .bob file. Imports are looked up next to it, then in module_paths. "
           "freestanding=True is --profile=freestanding (entry: the --entry symbol).");
+
+    m.def("core_source", [](const std::string& path) {
+        for (const bob::SourceFile* file : {&sema::coreFile(), &sema::containersFile()}) {
+            if (file->path() == path) {
+                return std::string(file->text());
+            }
+        }
+        throw py::value_error("bob's core has no file '" + path + "'");
+    }, py::arg("path") = "bob:core/scalar.bob",
+          "The bob source of a file of the core, which Message.line and Message.column are about when Message.path is 'bob:core/scalar.bob' "
+          "(the scalar types' messages) or 'bob:core/containers.bob' (the arrays')");
 
     m.def("analyze_source", [](std::string text, std::string path, std::vector<std::string> module_paths, bool freestanding, std::string entry) {
         return Unit{Session::analyzeSource(std::move(text), std::move(path), optionsFrom(std::move(module_paths), freestanding, std::move(entry)))};

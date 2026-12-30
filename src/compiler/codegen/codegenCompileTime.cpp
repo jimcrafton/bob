@@ -248,8 +248,9 @@ llvm::Value* Generator::emitCompileTimeSend(const Node* node, const sema::SendIn
         int32_t kind = send.op == "error:" ? 0 : send.op == "warning:" ? 1 : 2;
         llvm::Value* text = stringRef(emitAs(keyword->arguments[0], model_.types.string()));
         llvm::Function* report = runtimeFunction("bobCompilerDiagnostic", builder_.getVoidTy(), {builder_.getInt32Ty(), builder_.getPtrTy(), builder_.getInt64Ty()});
-        builder_.CreateCall(report, {builder_.getInt32(static_cast<uint32_t>(kind)), text,
-                                     builder_.getInt64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(node)))});
+        // A module's exported message outlives this compiler's AST: the importer reports at its own code.
+        uint64_t place = evaluating_ != nullptr ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(node)) : 0;
+        builder_.CreateCall(report, {builder_.getInt32(static_cast<uint32_t>(kind)), text, builder_.getInt64(place)});
         return nullptr;
     }
     case SendKind::metaFields: {

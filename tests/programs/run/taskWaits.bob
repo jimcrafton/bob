@@ -1,0 +1,88 @@
+# expect-exit: 0
+# Waits of every kind, short enough to end while a thread still spins and long enough that it sleeps:
+# a wake that gets lost hangs the program.
+program taskWaits, 0.1.0
+{
+    @[executor] store;
+    @[runsOn: store, async] msg echo: (n: int64) busy: (steps: int64) -> int64 { return taskWaits work: n steps: steps; }
+
+    class Slot { private { @[mutex] full: int64 := 0; }
+        msg fill: (n: int64) { full waitUntil: { [v] return v = 0; } then: { [v] v := n; }; }
+        msg empty -> int64 {
+            taken: int64 := 0;
+            full waitUntil: { [v] return v <> 0; } then: { [v] taken := v; v := 0; };
+            return taken;
+        }
+    }
+
+    # `steps` keeps the processor busy, from nothing to well past the time a waiter spins.
+    msg work: (n: int64) steps: (steps: int64) -> int64 {
+        value := n + 1;
+        for i in 1 to: steps { value := (value * 16807) % 2147483647; }
+        check that: value >= 0;
+        return n;
+    }
+    msg steps: (i: int64) -> int64 {
+        case i % 4 of {
+            0: { return 0; }
+            1: { return 100; }
+            2: { return 1500; }
+        } else { return 4000; }
+    }
+
+    msg main: (args: array) -> int32 {
+        # An executor's thread, asked before and after it falls asleep, and a caller that waits as long.
+        ready := Semaphore count: 0;
+        thread := { store run: { ready release; store runUntilStopped; }; } startOnNewThread;
+        ready acquire;
+        for i in 1 to: 4000 {
+            self work: i steps: (self steps: i / 4);
+            check that: (async self echo: i busy: (self steps: i)) wait = i;
+        }
+        store stop;
+        thread wait;
+
+        # Pools of each size, some with their last tasks still queued when they're let go.
+        for size in 1 to: 6 {
+            started: array of: [Task of: int64];
+            for round in 1 to: 40 {
+                pool := TaskPool threads: size;
+                for i in 1 to: 25 {
+                    started add: (pool start: { return self work: i steps: (self steps: i + round); });
+                }
+                self work: round steps: (self steps: round);
+            }
+            total: int64 := 0;
+            for task in started { total := total + task wait; }
+            check that: total = 13000;
+        }
+
+        # Tasks that wait for tasks, on the default pool.
+        outer: array of: [Task of: int64];
+        for i in 1 to: 200 {
+            outer add: { inner := { return self work: i steps: 4000; } start; return inner wait; } start;
+        }
+        total: int64 := 0;
+        for task in outer { total := total + task wait; }
+        check that: total = 20100;
+
+        # A lock handed back and forth.
+        slot: Slot;
+        filler := { for i in 1 to: 2000 { slot fill: i; self work: i steps: (self steps: i); } } start;
+        sum: int64 := 0;
+        for i in 1 to: 2000 { sum := sum + slot empty; }
+        filler wait;
+        check that: sum = 2001000;
+
+        # A timeout passes, no sooner than asked, and the task can still be waited for.
+        gate := Semaphore count: 0;
+        late := { gate acquire; return 7; } start;
+        start := Clock nanoseconds;
+        check that: (late wait: 20 milliseconds) = nil;
+        check that: Clock nanoseconds - start >= 20000000;
+        check that: (late wait: 0 milliseconds) = nil;
+        gate release;
+        check that: late wait = 7;
+        return 0;
+    }
+}

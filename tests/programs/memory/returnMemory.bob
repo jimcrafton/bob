@@ -25,6 +25,6 @@ program returnMemory, 0.1.0
         start := Clock nanoseconds;
         while Clock nanoseconds - start < 2000000000 {
         }
-        return (total > 0) ifTrue: { 0 } ifFalse: { 1 };
+        return if total > 0 { 0 } else { 1 };
     }
 }

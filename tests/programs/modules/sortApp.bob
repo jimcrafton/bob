@@ -1,0 +1,27 @@
+# expect-exit: 0
+# Sends the extensions of another module's generic blocks; with an argument, a check fails there.
+program sortApp, 1.0.0
+import sorting;
+{
+    record Job { cost: int32; }
+    extends Job { msg rank -> int32 { return cost; } }
+    # Not the module's: that one is private.
+    generic [T: type] { extends array of: T { msg hidden -> int64 { return 100; } } }
+    msg main: (args: array) -> int32 {
+        jobs := [Job cost: 3, Job cost: 8, Job cost: 5];
+        top := jobs largest;
+        if top = nil or top.cost <> 8 { return 1; }
+        if (sorting best: [4, 6]) <> 6 { return 2; }
+        s := jobs toStack;
+        if s depth <> 6 or (s items) doubled <> 6 { return 3; }
+        if jobs hidden <> 100 { return 4; }
+        if (["a"] toStack) depth <> 2 { return 5; }
+        costs := jobs map: { [j] return j.cost; };
+        if (costs pick: 1) <> 8 { return 6; }
+        if ((jobs map: { [j] return j rank printString; }) at: 1) <> "8" { return 7; }
+        byCost := jobs sorted: { [a, b] return a.cost < b.cost; };
+        if (byCost at: 0).cost <> 3 or (byCost at: 2).cost <> 8 or (jobs at: 0).cost <> 3 or (jobs at: 1).cost <> 8 { return 8; }
+        if args count > 0 { jobs pick: 5; }
+        return 0;
+    }
+}

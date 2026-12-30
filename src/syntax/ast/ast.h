@@ -2,8 +2,11 @@
 
 #include "source/sourceFile.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -20,6 +23,9 @@ enum class NodeKind : uint8_t {
     classDecl,
     recordDecl,
     extendsDecl,
+    genericDecl,
+    genericParam,
+    requiresDecl,
     enumDecl,
     enumMember,
     typeAliasDecl,
@@ -66,6 +72,8 @@ enum class NodeKind : uint8_t {
     keywordSend,
     caseEntry,
     attributedExpr,
+    ifExpr,
+    caseExpr,
     typeName,
     optionalType,
     tupleType,
@@ -108,8 +116,13 @@ enum class UnitKind : uint8_t {
 
 enum class Visibility : uint8_t {
     publicScope,
+    // Read by anyone, changed only by the class.
+    readableScope,
     privateScope,
 };
+
+// As a section spells it.
+const char* visibilityName(Visibility visibility);
 
 enum class MessageKind : uint8_t {
     unary,
@@ -180,10 +193,35 @@ struct RecordDecl : NodeOf<NodeKind::recordDecl> {
     std::vector<Node*> fields;
 };
 
+// `target` is a TypeName, or inside a generic block also a TypeMessage (`extends array of: T`).
 struct ExtendsDecl : NodeOf<NodeKind::extendsDecl> {
     Node* target = nullptr;
     std::vector<Node*> protocols;
     std::vector<Node*> members;
+};
+
+// One blank of a generic block: `T: type`, or a value of a stated type, `size: int32`.
+struct GenericParam : NodeOf<NodeKind::genericParam> {
+    std::string name;
+    SourceRange nameRange;
+    // The value's type; null for `T: type`.
+    Node* valueType = nullptr;
+};
+
+// `generic [T: type, size: int32] { … }`: `items` are RequiresDecls, ClassDecls and ExtendsDecls
+// in source order (and a misplaced MessageDecl, which the parser has reported).
+struct GenericDecl : NodeOf<NodeKind::genericDecl> {
+    std::vector<Node*> params;
+    std::vector<Node*> items;
+};
+
+// `requires T { msg < (rhs: T) -> bool; }`: the messages a type must have to fill in `T`.
+// `requires M: View { … }`: and the class, `base`, it must be or inherit; else null.
+struct RequiresDecl : NodeOf<NodeKind::requiresDecl> {
+    std::string param;
+    SourceRange paramRange;
+    Node* base = nullptr;
+    std::vector<Node*> messages;
 };
 
 struct EnumMember : NodeOf<NodeKind::enumMember> {
@@ -258,9 +296,14 @@ struct ReturnStmt : NodeOf<NodeKind::returnStmt> {
     std::vector<Node*> values;
 };
 
-// `fail value;` (design §5.6 item 4).
+// `fail value;` (design §5.6 item 4), or a bare `fail;` in an error section, which passes
+// on the failure being handled (P20-03): `value` is null, and the analyzer sets `lowered`
+// to a read of the caught error, whose node lives in the semantic model.
 struct FailStmt : NodeOf<NodeKind::failStmt> {
     Node* value = nullptr;
+    Node* lowered = nullptr;
+
+    const Node* error() const { return value != nullptr ? value : lowered; }
 };
 
 // `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6): `block` is a
@@ -298,6 +341,14 @@ struct IfStmt : NodeOf<NodeKind::ifStmt> {
     Node* condition = nullptr;
     Node* thenBody = nullptr;
     Node* elseBody = nullptr;
+};
+
+// `if c { a } else { b }` where a value is expected (D17). Each arm is one expression, or a
+// FailStmt (it leaves); `elseValue` is the else arm's, or another IfExpr (`else if`).
+struct IfExpr : NodeOf<NodeKind::ifExpr> {
+    Node* condition = nullptr;
+    Node* thenValue = nullptr;
+    Node* elseValue = nullptr;
 };
 
 struct WhileStmt : NodeOf<NodeKind::whileStmt> {
@@ -431,12 +482,17 @@ struct BinarySend : NodeOf<NodeKind::binarySend> {
 // part range covers `count :=`.
 // With failureHandler, `send ifFailed { [e] … }` (design §5.6 item 4): not a message;
 // the receiver is the failing send, the one argument the handler, the selector "ifFailed".
+// `(Box of: string)` can also be read as a type, `type`, a TypeMessage. What `Box` is decides, so the analyzer sets
+// `isType`, and `type` is then the only child. With `Box of: int32?`, which no message can be, the parser sets it, and
+// there are no arguments.
 struct KeywordSend : NodeOf<NodeKind::keywordSend> {
     Node* receiver = nullptr;
     std::string selector;
     std::vector<SourceRange> partRanges;
     std::vector<Node*> arguments;
     bool failureHandler = false;
+    Node* type = nullptr;
+    mutable bool isType = false;
 };
 
 // The body is a BlockLiteral; entries don't bind values, so it has no parameters.
@@ -445,10 +501,18 @@ struct CaseEntry : NodeOf<NodeKind::caseEntry> {
     Node* body = nullptr;
 };
 
+// As a statement the else is a StatementGroup. Inside a CaseExpr each entry's body holds
+// one statement, the arm's value (an expression, or a FailStmt), and the else is that value.
 struct CaseStmt : NodeOf<NodeKind::caseStmt> {
     Node* subject = nullptr;
     std::vector<Node*> entries;
     Node* elseBody = nullptr;
+};
+
+// `case s of { … } else { … }` where a value is expected (D17): the labels, bindings and
+// arms as a CaseStmt (above), so a case expression is checked and compiled as one.
+struct CaseExpr : NodeOf<NodeKind::caseExpr> {
+    CaseStmt* cases = nullptr;
 };
 
 // `@[overflow: wrap] (e)`, `unsafe (e)` or both: `@[overflow: wrap] unsafe (e)`.
@@ -467,13 +531,16 @@ struct OptionalType : NodeOf<NodeKind::optionalType> {
     Node* inner = nullptr;
 };
 
+// In the list after `of:`, `type` may also be a constant (`RingBuffer of: [Packet, 64]`).
 struct TupleTypeElement : NodeOf<NodeKind::tupleTypeElement> {
     std::string name;
     Node* type = nullptr;
 };
 
+// `tuple [int32, string]`. Without the word, after `of:`, it's a list with one item for each blank.
 struct TupleType : NodeOf<NodeKind::tupleType> {
     std::vector<Node*> elements;
+    bool isList = false;
 };
 
 // Compile-time type construction in a type position: `array of: Part`,
@@ -485,11 +552,14 @@ struct TypeMessage : NodeOf<NodeKind::typeMessage> {
     std::vector<Node*> arguments;
 };
 
-// A block type: `{ int32, int32 [bool] }`, `{ int32 }` (no result), `{ [int32] }`
-// (no parameters), `{ }` (neither). `result` is null when there's no `[T]`.
+// A block type: `block { int32, int32 -> bool }`, `block { int32 }` (no result), `block { -> int32 }`
+// (no parameters), `block { }` (neither). `result` is null when there's no `-> T`.
 // `cFunction { … }` is the same shape as a plain C function pointer.
 struct BlockType : NodeOf<NodeKind::blockType> {
     std::vector<Node*> params;
+    // `block { width: int32, height: int32 -> int32 }` (D18): one label per parameter, or none.
+    std::vector<std::string> labels;
+    std::vector<SourceRange> labelRanges;
     Node* result = nullptr;
     bool cFunction = false;
 };
@@ -499,28 +569,40 @@ struct ErrorNode : NodeOf<NodeKind::error> {
 };
 
 // Ids start after `firstId - 1`, so units analyzed together (a unit and the
-// interfaces it imports) can give their arenas disjoint id ranges.
+// interfaces it imports) can give their arenas disjoint id ranges. Nodes lie one after another in
+// large chunks, in the order they were made: most of what reads them does so in about that order.
 class AstArena {
 public:
     explicit AstArena(NodeId firstId = 1) : firstId_(firstId) {}
+    ~AstArena();
+    AstArena(AstArena&& other);
+    AstArena& operator=(AstArena&& other);
 
     template <class T>
     T* make(SourceRange range)
     {
-        auto node = std::make_unique<T>();
-        node->id = static_cast<NodeId>(firstId_ + nodes_.size());
+        static_assert(alignof(T) <= alignof(std::max_align_t));
+        nodes_.push_back(nullptr);
+        T* node = new (place(sizeof(T))) T();
+        nodes_.back() = node;
+        node->id = static_cast<NodeId>(firstId_ + nodes_.size() - 1);
         node->range = range;
-        T* raw = node.get();
-        nodes_.push_back(std::move(node));
-        return raw;
+        return node;
     }
 
     Node* byId(NodeId id) const;
     size_t size() const { return nodes_.size(); }
+    NodeId firstId() const { return firstId_; }
+    NodeId nextId() const { return static_cast<NodeId>(firstId_ + nodes_.size()); }
 
 private:
+    void* place(size_t size);
+
     NodeId firstId_ = 1;
-    std::vector<std::unique_ptr<Node>> nodes_;
+    std::vector<Node*> nodes_;
+    std::vector<std::unique_ptr<std::byte[]>> chunks_;
+    size_t used_ = 0;       // of the last chunk
+    size_t chunkSize_ = 0;
 };
 
 template <class T>
@@ -547,7 +629,43 @@ struct Property {
 };
 
 const char* nodeKindName(NodeKind kind);
-std::vector<ChildRef> childrenOf(const Node* node);
+// Lists of up to `inlineCount` need no memory of their own: walking a tree asks for one at each node.
+class ChildList {
+public:
+    void push_back(const ChildRef& child)
+    {
+        if (size_ < inlineCount) {
+            inline_[size_] = child;
+        }
+        else {
+            if (size_ == inlineCount) {
+                all_.reserve(4 * inlineCount);
+                all_.assign(inline_, inline_ + inlineCount);
+            }
+            all_.push_back(child);
+        }
+        ++size_;
+    }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    const ChildRef* begin() const { return size_ <= inlineCount ? inline_ : all_.data(); }
+    const ChildRef* end() const { return begin() + size_; }
+    std::reverse_iterator<const ChildRef*> rbegin() const { return std::reverse_iterator<const ChildRef*>(end()); }
+    std::reverse_iterator<const ChildRef*> rend() const { return std::reverse_iterator<const ChildRef*>(begin()); }
+    const ChildRef& operator[](size_t index) const { return begin()[index]; }
+    const ChildRef& front() const { return begin()[0]; }
+    const ChildRef& back() const { return begin()[size_ - 1]; }
+
+private:
+    static constexpr size_t inlineCount = 4;
+
+    size_t size_ = 0;
+    ChildRef inline_[inlineCount] = {};
+    std::vector<ChildRef> all_;
+};
+
+ChildList childrenOf(const Node* node);
 std::vector<Property> propertiesOf(const Node* node);
 
 // The `error { }` section of a message body, or null.

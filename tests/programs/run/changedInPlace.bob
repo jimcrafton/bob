@@ -1,0 +1,94 @@
+# expect-exit: 0
+# Reading a container while changing it doesn't copy it. Copying these once per write would take
+# seconds; changing them in place takes milliseconds.
+program changedInPlace, 0.1.0
+{
+    enum PickError { missing; }
+
+    generic [T: type] {
+        extends array of: T {
+            @[mutating] msg shiftUp { for i in 1 to: 3000 { self at: i put: (self at: i - 1); } }
+            @[mutating] msg exchange: (a: int64) with: (b: int64) {
+                other := self at: a;
+                self at: a put: (self at: b);
+                self at: b put: other;
+            }
+            @[mutating] msg swapAll { for i in 1 to: 3000 { self exchange: i with: i - 1; } }
+            msg pick: (i: int64) -> T { return self at: i; }
+        }
+    }
+
+    class Store {
+        public { items: array of: int64; counts: hashtable keys: int64 values: int64; text: string; }
+
+        msg fill: (n: int64) {
+            for i in 0 to: n - 1 {
+                items add: i;
+            }
+            for i in 0 to: n / 8 {
+                counts at: i put: i;
+            }
+        }
+        msg at: (i: int64) -> int64 { return items at: i; }
+        msg try: (i: int64) from: (all: array of: int64) -> int64 {
+            if i < 0 { fail PickError missing; }
+            return all at: i;
+        }
+        msg field { for i in 1 to: 3000 { items at: i put: (items at: i - 1); } }
+        msg append { for i in 1 to: 3000 { items add: items count + (items at: 0) + (items last); } }
+        msg message { for i in 1 to: 3000 { items at: i put: (items pick: i - 1); } }
+        msg argument { for i in 1 to: 3000 { items at: i put: (Store pick: i - 1 from: items); } }
+        msg failing { for i in 1 to: 3000 { items at: i put: (self try: i - 1 from: items ifFailed { 0 }); } }
+        msg index { for i in 1 to: 3000 { items at: (items pick: i) % 100 put: (items at: (self at: i)); } }
+        msg table { for i in 1 to: 3000 { counts at: i put: (counts at: i ifAbsent: { return 0; }) + 1; } }
+        msg line: (i: int64) -> string { return "a line of text"; }
+        msg write {
+            text := "a start too long to be stored inline";
+            for i in 1 to: 100000 { text := text + (self line: i) + "\n"; }
+            check that: text bytes count = 1500036;
+        }
+        msg missing {
+            for i in 1 to: 3000 {
+                n := counts at: 0 - i ifAbsent: { counts at: 0 - i put: 7; return 7; };
+                check that: n = 7;
+            }
+        }
+        msg includes { for i in 1 to: 3000 { counts at: i put: (if counts includesKey: i { 1 } else { 0 }); } }
+        @[static] msg pick: (i: int64) from: (all: array of: int64) -> int64 { return all at: i; }
+    }
+
+    msg time: (what: string) run: (work: block { }) {
+        start := Clock nanoseconds;
+        work run;
+        ms := (Clock nanoseconds - start) / 1000000;
+        if ms > 1500 {
+            Console printLine: "\(what) took \(ms) ms";
+        }
+        check that: ms <= 1500;
+    }
+
+    msg main: (args: array) -> int32 {
+        s: Store;
+        s fill: 1000000;
+        self time: "field" run: { s field; };
+        self time: "append" run: { s append; };
+        self time: "message" run: { s message; };
+        self time: "argument" run: { s argument; };
+        self time: "failing" run: { s failing; };
+        self time: "index" run: { s index; };
+        self time: "table" run: { s table; };
+        self time: "missing" run: { s missing; };
+        self time: "includes" run: { s includes; };
+        self time: "text" run: { s write; };
+        self time: "outside" run: { for i in 1 to: 3000 { s items at: i put: (s items at: i - 1); } };
+
+        all: array of: int64;
+        for i in 0 to: 999999 {
+            all add: i;
+        }
+        self time: "captured" run: { for i in 1 to: 3000 { all at: i put: (all at: i - 1); } };
+        self time: "mutating" run: { all shiftUp; };
+        self time: "swaps" run: { all swapAll; };
+        return 0;
+    }
+}

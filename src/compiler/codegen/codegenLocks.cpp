@@ -20,6 +20,7 @@ llvm::Type* Generator::fieldStorageType(const sema::FieldInfo& field)
 
 llvm::Value* Generator::mutexAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
+    dependOnLayout(field->owner, false);
     unsigned first = field->owner->isShareable ? 4 : 3;
     llvm::Value* storage = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
     return builder_.CreateStructGEP(fieldStorageType(*field), storage, 0, field->name + ".lock");
@@ -99,13 +100,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     auto body = [&](const BlockLiteral* literal) -> llvm::Value* {
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
-        llvm::Value* value = nullptr;
-        if (answer->kind == TypeKind::voidType) {
-            emitStatements(literal->statements);
-        }
-        else {
-            value = emitInlinedBody(literal, answer);
-        }
+        llvm::Value* value = emitInlinedBlock(literal, answer);
         flushTemporaries(mark);
         return value;
     };
@@ -162,7 +157,8 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
         };
         if (op == "atomic add:" || op == "atomic subtract:") {
             bool add = op == "atomic add:";
-            llvm::Value* amount = emitAs(keyword->arguments[0], type);
+            // `hits incr` has no amount.
+            llvm::Value* amount = keyword != nullptr ? emitAs(keyword->arguments[0], type) : llvm::ConstantInt::get(llvmType(type), 1);
             llvm::Value* old = builder_.CreateAtomicRMW(add ? llvm::AtomicRMWInst::Add : llvm::AtomicRMWInst::Sub, address, amount, align,
                                                         llvm::AtomicOrdering::SequentiallyConsistent);
             bool isSigned = sema::canonical(type)->isSigned;
@@ -231,7 +227,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     builder_.SetInsertPoint(test);
     moveIn(open.local);
     size_t mark = temporaries_.size();
-    llvm::Value* ready = emitInlinedBody(condition, model_.types.boolType());
+    llvm::Value* ready = emitInlinedBlock(condition, model_.types.boolType());
     flushTemporaries(mark);
     if (blockTerminated()) {
         // The condition always leaves (return): nothing parks or runs.

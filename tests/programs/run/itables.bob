@@ -31,8 +31,8 @@ program itables, 0.1.0
 
     # conforms through its superclass, overriding one implementation
     class Square inherits Rect {
-        msg describe -> string { return "square of area " + self area printString; }
-        msg name -> string { return "square"; }
+        @[override] msg describe -> string { return "square of area " + self area printString; }
+        @[override] msg name -> string { return "square"; }
     }
 
     class Dot implements Shape {

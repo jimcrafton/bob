@@ -1,0 +1,30 @@
+# expect-exit: 0
+# A thread of C's that's still there when the program ends, with values of its own: nothing waits for it.
+program foreignThreadAtExit, 1.0.0
+{
+    type Body := cFunction { uint64 -> uint32 };
+    @[extern: "C", symbol: "CreateThread"] msg createThread: (attributes: uint64) stack: (uint64) body: (Body) argument: (uint64) flags: (uint32) id: (uint64) -> uint64;
+    @[extern: "C", symbol: "CreateEventW"] msg createEvent: (attributes: uint64) manual: (int32) set: (int32) name: (uint64) -> uint64;
+    @[extern: "C", symbol: "SetEvent"] msg setEvent: (event: uint64) -> int32;
+    @[extern: "C", symbol: "WaitForSingleObject"] msg waitFor: (handle: uint64) milliseconds: (uint32) -> uint32;
+    @[threadLocal] names: array of: string;
+
+    msg stay: (ready: uint64) {
+        names add: "kept " + ready printString;
+        unsafe {
+            self setEvent: ready;
+            self waitFor: (self createEvent: 0 manual: 1 set: 0 name: 0) milliseconds: 0xFFFFFFFF;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            ready := self createEvent: 0 manual: 1 set: 0 name: 0;
+            self createThread: 0 stack: 0 body: { [event] foreignThreadAtExit stay: event; return 0; } argument: ready flags: 0 id: 0;
+            check that: (self waitFor: ready milliseconds: 60000) = 0;
+        }
+        t := { return 2; } start;
+        check that: t wait = 2;
+        return 0;
+    }
+}

@@ -90,6 +90,12 @@ void Analyzer::inheritNoalloc(ClassInfo* info)
                 require(message, "'" + inherited->owner->name + " " + message->selector + "'");
             }
         }
+        for (MessageInfo* message : info->classMethodList) {
+            const MessageInfo* inherited = message->overridden;
+            if (inherited != nullptr && inherited->noalloc) {
+                require(message, "'" + inherited->owner->name + " " + message->selector + "'");
+            }
+        }
     }
     for (const ClassInfo* protocol : info->conformedProtocols()) {
         for (const MessageInfo* declared : protocol->methodList) {
@@ -150,12 +156,18 @@ bool hasBody(const MessageInfo* message)
            !message->compileTimeOnly;
 }
 
-const Node* stripAttributes(const Node* node)
+bool bodilessMayAllocate(const MessageInfo* target)
 {
-    while (auto attributed = nodeCast<AttributedExpr>(node)) {
-        node = attributed->expression;
+    if (target->isCopy) {
+        return true;
     }
-    return node;
+    if (target->accessorField != nullptr) {
+        return needsCleanup(target->accessorField->type);
+    }
+    if (target->externImport || target->imported) {
+        return !target->noalloc;
+    }
+    return !target->compileTimeOnly;
 }
 
 std::string displayName(const MessageInfo* message)
@@ -165,6 +177,33 @@ std::string displayName(const MessageInfo* message)
     }
     return message->selector;
 }
+
+std::string bodilessReason(const MessageInfo* target)
+{
+    if (target->isCopy) {
+        return "copies the object (a new heap object)";
+    }
+    if (target->accessorField != nullptr) {
+        return "'" + target->selector + "', the generated accessor of '" + target->accessorField->name + "', retains or stores a reference";
+    }
+    if (target->externImport) {
+        return "calls the C function '" + target->selector + "', which isn't declared @[noalloc]";
+    }
+    if (target->imported) {
+        std::string module = target->origin.module != nullptr ? " of module '" + target->origin.module->name + "'" : std::string();
+        return "calls '" + displayName(target) + "'" + module + ", which isn't declared @[noalloc] there";
+    }
+    return "calls '" + displayName(target) + "', whose code isn't known here";
+}
+
+const Node* stripAttributes(const Node* node)
+{
+    while (auto attributed = nodeCast<AttributedExpr>(node)) {
+        node = attributed->expression;
+    }
+    return node;
+}
+
 
 class Effects {
 public:
@@ -332,6 +371,10 @@ private:
             variableRead(node);
             break;
         case NodeKind::fieldAccess: {
+            if (auto variable = model_.selfFieldRefs.find(node->id); variable != model_.selfFieldRefs.end()) {
+                fieldRead(node, variable->second);
+                break;
+            }
             auto field = model_.fieldRefs.find(node->id);
             if (field != model_.fieldRefs.end()) {
                 fieldRead(node, field->second);
@@ -352,7 +395,7 @@ private:
             }
             break;
         case NodeKind::failStmt:
-            handOver(static_cast<const FailStmt*>(node)->value, "fails with a reference, which its caller then owns");
+            handOver(static_cast<const FailStmt*>(node)->error(), "fails with a reference, which its caller then owns");
             break;
         case NodeKind::destructuring:
             for (const Node* element : static_cast<const Destructuring*>(node)->elements) {
@@ -370,6 +413,9 @@ private:
         case NodeKind::tupleLiteral:
             if (const SendInfo* send = model_.sendOf(node)) {
                 sendEffect(node, *send);
+            }
+            if (const KeywordSend* setter = model_.writeBackOf(node)) {
+                sendEffect(setter, *model_.sendOf(setter));
             }
             break;
         default:
@@ -442,6 +488,10 @@ private:
 
     void fieldRead(const Node* node, const FieldInfo* field)
     {
+        if (field->threadLocal != nullptr) {
+            note({node, "uses @[threadLocal] '" + field->name + "', which each thread makes on first use"});
+            return;
+        }
         if (!needsCleanup(field->type)) {
             return;
         }
@@ -469,7 +519,10 @@ private:
             auto self = model_.selfFieldRefs.find(node->target->id);
             field = self != model_.selfFieldRefs.end() ? self->second : nullptr;
         }
-        if (field != nullptr && needsCleanup(field->type)) {
+        if (field != nullptr && field->threadLocal != nullptr) {
+            fieldRead(node, field);
+        }
+        else if (field != nullptr && needsCleanup(field->type)) {
             note({node, "stores into the field '" + field->name + "' (releasing what it held may free it)"});
         }
         if (auto access = nodeCast<FieldAccess>(node->target)) {
@@ -531,36 +584,9 @@ private:
             summary_.calls.push_back({site, target});
             return;
         }
-        if (auto reason = bodiless(target)) {
-            note({site, *reason, target->isCopy ? heapObjectCode : (target->accessorField != nullptr ? allocatesCode : unknownTargetCode)});
+        if (bodilessMayAllocate(target)) {
+            note({site, bodilessReason(target), target->isCopy ? heapObjectCode : (target->accessorField != nullptr ? allocatesCode : unknownTargetCode)});
         }
-    }
-
-    std::optional<std::string> bodiless(const MessageInfo* target) const
-    {
-        if (target->isCopy) {
-            return std::string("copies the object (a new heap object)");
-        }
-        if (target->accessorField != nullptr) {
-            if (needsCleanup(target->accessorField->type)) {
-                return "'" + target->selector + "', the generated accessor of '" + target->accessorField->name + "', retains or stores a reference";
-            }
-            return std::nullopt;
-        }
-        if (target->noalloc && (target->imported || target->externImport)) {
-            return std::nullopt;
-        }
-        if (target->externImport) {
-            return "calls the C function '" + target->selector + "', which isn't declared @[noalloc]";
-        }
-        if (target->imported) {
-            std::string module = target->origin.module != nullptr ? " of module '" + target->origin.module->name + "'" : std::string();
-            return "calls '" + displayName(target) + "'" + module + ", which isn't declared @[noalloc] there";
-        }
-        if (target->compileTimeOnly) {
-            return std::nullopt;
-        }
-        return "calls '" + displayName(target) + "', whose code isn't known here";
     }
 
     std::vector<const MessageInfo*> implementations(const SendInfo& send) const
@@ -570,15 +596,14 @@ private:
         if (target == nullptr) {
             return result;
         }
-        if (send.kind != SendKind::vtableCall) {
+        if (send.kind != SendKind::vtableCall && send.kind != SendKind::classVtableCall) {
             if (!target->isRequired) {
                 result.push_back(target);
             }
             return result;
         }
         for (const auto& message : model_.messages) {
-            if (message->isInstance && !message->isRequired && message->owner != nullptr && message->selector == target->selector &&
-                (message->owner->isKindOf(send.classInfo) || message.get() == target)) {
+            if (mayRun(send, message.get())) {
                 result.push_back(message.get());
             }
         }
@@ -595,20 +620,6 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         return arguments;
-    }
-
-    static const Node* receiverOf(const Node* node)
-    {
-        if (auto unary = nodeCast<UnarySend>(node)) {
-            return unary->receiver;
-        }
-        if (auto binary = nodeCast<BinarySend>(node)) {
-            return binary->receiver;
-        }
-        if (auto keyword = nodeCast<KeywordSend>(node)) {
-            return keyword->receiver;
-        }
-        return nullptr;
     }
 
     void messageSend(const Node* node, const SendInfo& send)
@@ -628,6 +639,15 @@ private:
             if (!target->noalloc) {
                 note({node, "sends " + name + " through the protocol '" + (target->owner != nullptr ? target->owner->name : std::string("?")) +
                                 "', which doesn't declare it @[noalloc], so its implementations may allocate",
+                      unknownTargetCode});
+            }
+            targets.clear();
+            unknownRuns = true;
+        }
+        else if (mayRunUnseen(send)) {
+            if (!target->noalloc) {
+                note({node, target->isOpen ? "sends " + name + ", which is @[open] and isn't declared @[noalloc], so another module's override may allocate"
+                                           : "copies the object (a new heap object)",
                       unknownTargetCode});
             }
             targets.clear();
@@ -679,6 +699,7 @@ private:
         switch (send.kind) {
         case SendKind::staticCall:
         case SendKind::classStaticCall:
+        case SendKind::classVtableCall:
         case SendKind::directMethodCall:
         case SendKind::vtableCall:
         case SendKind::dynamicSend:
@@ -695,7 +716,7 @@ private:
             return;
         case SendKind::blockInvoke: {
             std::vector<size_t> params;
-            if (!knownBlock(receiverOf(node), params)) {
+            if (!knownBlock(sendReceiver(node), params)) {
                 note({node, "runs a block whose code isn't known here; take it as a parameter, or give it a @[noalloc] block type",
                       unknownTargetCode});
             }
@@ -733,9 +754,18 @@ private:
         case SendKind::arrayRemoveLast:
             note({node, "changes the size of a container, which may reallocate it"});
             return;
+        case SendKind::arrayDetach:
+        case SendKind::arrayReattach:
+            note({node, "changes a container, which may copy it"});
+            return;
+        case SendKind::arraySwap:
+            if (isDynamicContainer(canonical(model_.typeOf(sendReceiver(node))))) {
+                note({node, "changes a container, which may copy it"});
+            }
+            return;
         case SendKind::containerAtPut:
         case SendKind::sliceAtPut: {
-            const Type* container = canonical(model_.typeOf(receiverOf(node)));
+            const Type* container = canonical(model_.typeOf(sendReceiver(node)));
             if (send.kind == SendKind::containerAtPut && isDynamicContainer(container)) {
                 note({node, "stores into a container, which may copy or grow it"});
             }
@@ -746,15 +776,29 @@ private:
         }
         case SendKind::collectionRange:
         case SendKind::inlineDo: {
-            const Type* container = canonical(model_.typeOf(receiverOf(node)));
+            const Type* container = canonical(model_.typeOf(sendReceiver(node)));
             if (container != nullptr && (container->kind == TypeKind::dictionary || container->kind == TypeKind::hashtable ||
                                          (container->kind == TypeKind::set && !isBitSet(container)))) {
                 note({node, "walks a dictionary, hashtable or set, which isn't known to be allocation-free"});
             }
             return;
         }
+        case SendKind::executorOperation:
+            if (send.op == "assume:") {
+                return;
+            }
+            note({node, "sends '" + send.op + "' to the executor '" + send.executor->name + "', which " + (send.op == "stop" ? "runs its 'wakeWith:' block" : "may run any task"),
+                  unknownTargetCode});
+            return;
         case SendKind::taskOperation: {
             const Type* operand = canonical(send.operandType);
+            if (send.op == "nativeHandle") {
+                return;
+            }
+            if (send.op == "duplicateNativeHandle") {
+                note({node, "makes a NativeThread"});
+                return;
+            }
             if (!isInteger(operand) && operand != canonical(model_.types.duration())) {
                 note({node, "starts, schedules or waits for a task"});
             }
@@ -814,6 +858,7 @@ private:
         case SendKind::tupleLiteral:
         case SendKind::inlineIf:
         case SendKind::inlineIfNil:
+        case SendKind::optionalOr:
         case SendKind::inlineToDo:
         case SendKind::inlineTimesRepeat:
         case SendKind::inlineDo:
@@ -920,21 +965,26 @@ private:
         }
     }
 
-    // "a → b what", following calls from `reason` to where the allocation is; `last` is that reason.
+    // "a → b what", following calls from `reason` to where the allocation is; `last` is that reason, or the call that
+    // leads into bob's core.
     std::string chain(const std::string& start, const Reason& reason, const Reason*& last) const
     {
         std::string text = start;
         const Reason* at = &reason;
+        const Reason* intoCore = nullptr;
         std::unordered_set<const MessageInfo*> seen;
         while (at->via != nullptr && seen.insert(at->via).second) {
-            text += (text.empty() ? "" : " → ") + at->via->selector;
+            if (intoCore == nullptr) {
+                text += (text.empty() ? "" : " → ") + at->via->selector;
+                intoCore = model_.isFromCore(at->via->origin) ? at : nullptr;
+            }
             auto next = reasons_.find(at->via);
             if (next == reasons_.end()) {
                 break;
             }
             at = &next->second;
         }
-        last = at;
+        last = intoCore != nullptr ? intoCore : at;
         return text + (text.empty() ? "" : " ") + at->what;
     }
 
@@ -956,10 +1006,7 @@ private:
             if (hasBody(message.get()) || message->compileTimeOnly) {
                 continue;
             }
-            if (auto reason = bodiless(message.get()); reason && !message->isRequired) {
-                message->mayAllocate = true;
-                message->allocationReason = *reason;
-            }
+            message->mayAllocate = !message->isRequired && bodilessMayAllocate(message.get());
             for (const LocalInfo* param : message->params) {
                 message->runsBlockParam.push_back(isBlock(canonical(param->type)));
             }
@@ -1079,6 +1126,15 @@ private:
 void analyzeEffects(SemanticModel& model, DiagnosticEngine& diagnostics, const std::unordered_set<const MessageInfo*>& reported)
 {
     Effects(model, diagnostics, reported).run();
+}
+
+}
+
+namespace bob::sema {
+
+std::string allocationReasonOf(const MessageInfo& message)
+{
+    return message.mayAllocate && message.allocationReason.empty() ? detail::bodilessReason(&message) : message.allocationReason;
 }
 
 }

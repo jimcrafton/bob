@@ -84,6 +84,23 @@ uint8_t* encode(uint8_t* out, uint32_t codepoint)
     return out;
 }
 
+// The string and a NUL; the caller has made room.
+void writeUtf16(const uint8_t* bytes, uint64_t count, uint16_t* next)
+{
+    for (uint64_t i = 0; i < count;) {
+        uint32_t codepoint = decode(bytes, i);
+        if (codepoint >= 0x10000) {
+            codepoint -= 0x10000;
+            *next++ = static_cast<uint16_t>(0xD800 + (codepoint >> 10));
+            *next++ = static_cast<uint16_t>(0xDC00 + (codepoint & 0x3FF));
+        }
+        else {
+            *next++ = static_cast<uint16_t>(codepoint);
+        }
+    }
+    *next = 0;
+}
+
 // The code point at units[i], an unpaired surrogate as U+FFFD.
 uint32_t decodeUtf16(const uint16_t* units, uint64_t count, uint64_t& i)
 {
@@ -135,20 +152,21 @@ uint16_t* bobStringToCUtf16(const BobStr* s, uint16_t* buffer, uint64_t capacity
     requireNoNul(bytes, count);
     uint64_t units = static_cast<uint64_t>(bobStringUtf16Count(s));
     auto* out = static_cast<uint16_t*>(temporary(buffer, capacity, units + 1, 2));
-    uint16_t* next = out;
-    for (uint64_t i = 0; i < count;) {
-        uint32_t codepoint = decode(bytes, i);
-        if (codepoint >= 0x10000) {
-            codepoint -= 0x10000;
-            *next++ = static_cast<uint16_t>(0xD800 + (codepoint >> 10));
-            *next++ = static_cast<uint16_t>(0xDC00 + (codepoint & 0x3FF));
-        }
-        else {
-            *next++ = static_cast<uint16_t>(codepoint);
-        }
-    }
-    *next = 0;
+    writeUtf16(bytes, count, out);
     return out;
+}
+
+int64_t bobStringUtf16Into(const BobStr* s, uint16_t* buffer, int64_t capacity)
+{
+    const uint8_t* bytes = stringBytes(s);
+    uint64_t count = stringCount(s);
+    requireNoNul(bytes, count);
+    int64_t units = bobStringUtf16Count(s);
+    if (units >= capacity) {
+        trap(bob::abi::TrapReason::bufferTooSmall);
+    }
+    writeUtf16(bytes, count, buffer);
+    return units;
 }
 
 void bobCStringFree(void* converted, void* buffer)

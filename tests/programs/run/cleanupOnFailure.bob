@@ -15,16 +15,14 @@ program cleanupOnFailure, 0.1.0
     class Guarded {
         private { @[mutex] items: array of: int64; }
         msg push: (n: int64) { items use: { [a] a add: n; }; }
-        # Fails from inside use:, which still unlocks.
+        # A block can't fail (D4), so the check comes before use:.
         msg pushPositive: (n: int64) {
-            items use: { [a]
-                if n < 0 {
-                    fail Bad empty;
-                }
-                a add: n;
-            };
+            if n < 0 {
+                fail Bad empty;
+            }
+            items use: { [a] a add: n; };
         }
-        msg count -> int64 { return items use: { [a] a count }; }
+        msg count -> int64 { return items use: { [a] return a count; }; }
     }
 
     class Counter {
@@ -56,7 +54,7 @@ program cleanupOnFailure, 0.1.0
         Tasks run: { [group]
             group start: { counter finish; };
             group start: { counter finish; };
-            unused := self digit: n;
+            _ := self digit: n;
         };
         return 0;
         error { [e] return counter finished; }
@@ -86,13 +84,13 @@ program cleanupOnFailure, 0.1.0
     msg middle: (n: int64) -> int64 {
         label := "middle \(n)";
         return self inner: n;
-        error { [e] fail e; }
+        error { fail; }
     }
 
     msg outer: (n: int64) -> int64 {
         box := Box value: n;
         return self middle: n;
-        error { [e] fail e; }
+        error { fail; }
     }
 
     # Leaving a case entry that holds a managed payload binding, by fail and by a

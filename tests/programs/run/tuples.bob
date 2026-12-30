@@ -3,25 +3,25 @@ program tuples, 0.1.0
 {
     class Box { public { label: string := ""; } }
     enum Color { red; green; blue; }
-    enum Reading { none; sample: [at: int64, value: real64]; }
+    enum Reading { none; sample: tuple [at: int64, value: real64]; }
 
     @[constant] ORIGIN := [x: 0, y: 0];
-    @[constant] PAIRS: array of: [int32, string] := [[1, "one"], [2, "two"]];
+    @[constant] PAIRS: array of: tuple [int32, string] := [[1, "one"], [2, "two"]];
 
     @[reflect: invoke] class Probe {
-        msg split: (n: int32) -> [high: int32, low: int32] { return [high: n / 10, low: n % 10]; }
+        msg split: (n: int32) -> tuple [high: int32, low: int32] { return [high: n / 10, low: n % 10]; }
     }
 
     class Holder {
-        public { last: [count: int32, name: string] := [count: 0, name: ""]; }
+        public { last: tuple [count: int32, name: string] := [count: 0, name: ""]; }
         msg note: (n: int32) { last := [count: n, name: "#" + n printString]; }
     }
 
-    msg pos -> [int32, int32] { return [3, 4]; }
-    msg pair: (n: int32) -> [count: int32, name: string] { return [count: n, name: "n=" + n printString]; }
-    msg holder -> [Box, string] { b: Box; b label := "boxed"; return [b, "s" + "t"]; }
-    msg sum: (t: [int32, int32]) -> int32 { [a, b] := t; return a + b; }
-    msg find: (key: string) -> [int64, string]? {
+    msg pos -> tuple [int32, int32] { return [3, 4]; }
+    msg pair: (n: int32) -> tuple [count: int32, name: string] { return [count: n, name: "n=" + n printString]; }
+    msg holder -> tuple [Box, string] { b: Box; b label := "boxed"; return [b, "s" + "t"]; }
+    msg sum: (t: tuple [int32, int32]) -> int32 { [a, b] := t; return a + b; }
+    msg find: (key: string) -> tuple [int64, string]? {
         if key = "" { return nil; }
         return [key bytes count, key];
     }
@@ -46,9 +46,9 @@ program tuples, 0.1.0
         check that: c = 9;
 
         # named converts to unnamed; a literal takes the expected labels
-        u: [int32, string] := p;
+        u: tuple [int32, string] := p;
         check that: u printString = "[8, \"changed\"]";
-        q: [count: int32, name: string] := [1, "a"];
+        q: tuple [count: int32, name: string] := [1, "a"];
         check that: q.name = "a";
         check that: (self sum: [20, 22]) = 42;
 
@@ -61,7 +61,7 @@ program tuples, 0.1.0
         check that: (self find: "") = nil;
 
         # containers and loops
-        pairs: array of: [int64, string] := [];
+        pairs: array of: tuple [int64, string] := [];
         pairs add: [1, "one"];
         pairs add: [2, "two"];
         total: int64 := 0;
@@ -71,14 +71,14 @@ program tuples, 0.1.0
             names := names + v;
         }
         check that: total = 3 and names = "onetwo";
-        index: dictionary of: [count: int32, color: Color];
+        index: dictionary of: tuple [count: int32, color: Color];
         index at: "a" put: [count: 1, color: Color blue];
         (index at: "a") ifNotNil: { [e] check that: e.color = Color blue and e.count = 1; } ifNil: { check that: false; };
 
         # equality and hashing
         check that: (self pair: 1) = (self pair: 1) and (self pair: 1) <> (self pair: 2);
         check that: (self pos) = [3, 4];
-        seen: set of: [int32, string];
+        seen: set of: tuple [int32, string];
         seen add: (self pair: 1);
         seen add: (self pair: 1);
         seen add: (self pair: 2);
@@ -97,7 +97,7 @@ program tuples, 0.1.0
 
         # reflection
         probe: Probe;
-        parts: [high: int32, low: int32] := Probe class perform: "split:" on: probe with: 42;
+        parts: tuple [high: int32, low: int32] := Probe class perform: "split:" on: probe with: 42;
         check that: parts.high = 4 and parts.low = 2;
         return 0;
     }

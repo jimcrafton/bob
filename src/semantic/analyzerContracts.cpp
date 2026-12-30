@@ -23,6 +23,20 @@ std::string contractMessageName(const MessageInfo* message)
     return message->selector;
 }
 
+bool hasBareFail(const Node* node)
+{
+    auto fail = nodeCast<FailStmt>(node);
+    if (fail != nullptr && fail->value == nullptr) {
+        return true;
+    }
+    for (const ast::ChildRef& child : ast::childrenOf(node)) {
+        if (hasBareFail(child.node)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string baseName(const std::string& path)
 {
     size_t slash = path.find_last_of("/\\");
@@ -57,7 +71,8 @@ bool Analyzer::contractsOn(const MessageInfo* message)
     // The innermost setting wins; the build flag only removes, never turning on what the source turned off.
     bool on = true;
     if (!contractsSetting(message->decl, on) && !(message->owner != nullptr && contractsSetting(message->owner->decl, on))) {
-        contractsSetting(unit_, on);
+        const GenericCopy* copy = message->origin.copy != nullptr ? message->origin.copy : message->owner != nullptr ? message->owner->origin.copy : nullptr;
+        on = copy != nullptr ? copy->settings.contracts : unitSettings().contracts;
     }
     return on && !options_.contractsOff;
 }
@@ -76,6 +91,7 @@ void Analyzer::ensureBuiltinType(const std::string& name, const Node* where)
         }
         return;
     }
+    ensureThreadType(name, where);
     ensureIoType(name, where);
 }
 
@@ -136,6 +152,7 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
     context_.checksEnabled = active;
     context_.guardBlock = nullptr;
     context_.guardLocal = nullptr;
+    context_.caught = nullptr;
 
     if (section->isPost && !block->params.empty()) {
         auto param = static_cast<const BlockParam*>(block->params[0]);
@@ -178,6 +195,13 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
             guardInfo->params.push_back(bound);
             model_.localRefs[param->id] = bound;
         }
+        else if (hasBareFail(guardLiteral)) {
+            pushScope();
+            bound = declareLocal(" failure", contractFailureType(), guard, guard->range);
+            popScope();
+            bound->readOnly = true;
+            guardInfo->params.push_back(bound);
+        }
         context_.guardBlock = guardLiteral;
         context_.guardLocal = bound;
     }
@@ -189,6 +213,7 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
     }
     if (guardLiteral != nullptr) {
         context_.inGuard = true;
+        context_.caught = bound;
         pushScope();
         if (bound != nullptr) {
             scopes_.back()[bound->name] = bound;
@@ -228,13 +253,13 @@ void Analyzer::layOutContractFrame(MessageInfo* message, size_t first)
 void Analyzer::collectInheritedContracts(MessageInfo* message)
 {
     const ClassInfo* owner = message->owner;
-    if (owner == nullptr || owner->isProtocol || !message->isInstance || message->isGenerated() || message->isInit) {
+    if (owner == nullptr || owner->isProtocol || message->self == nullptr || message->isGenerated() || message->isInit) {
         return;
     }
     std::vector<MessageInfo*> candidates;
     for (const ClassInfo* protocol : owner->conformedProtocols()) {
         auto own = protocol->methods.find(message->selector);
-        if (own != protocol->methods.end()) {
+        if (message->isInstance && own != protocol->methods.end()) {
             candidates.push_back(own->second);
         }
     }
@@ -244,9 +269,12 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
     }
     for (const ClassInfo* base : bases) {
         auto own = base->methods.find(message->selector);
-        if (own != base->methods.end() && own->second->owner == base) {
+        if (message->isInstance && own != base->methods.end() && own->second->owner == base) {
             candidates.push_back(own->second);
         }
+    }
+    for (const MessageInfo* each = message->overridden; each != nullptr; each = each->overridden) {
+        candidates.insert(candidates.begin(), const_cast<MessageInfo*>(each));
     }
     for (MessageInfo* candidate : candidates) {
         if (candidate == message ||
@@ -260,6 +288,12 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
         }
         message->inheritedContracts.push_back(candidate);
         // A guard of the inherited contract fails out of this message too.
+        if (candidate->contractFails && candidate->failureType != nullptr && message->declaresFailure() &&
+            !failureConforms(candidate->failureType, message->failureType)) {
+            error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.declaredFailure",
+                  "'" + contractMessageName(message) + "' is " + declaredFailure(message) + ", but the contract it takes over from '" +
+                      contractMessageName(candidate) + "' fails with '" + typeName(candidate->failureType) + "'");
+        }
         if (candidate->contractFails && candidate->failureType != nullptr && !message->failureFixed) {
             mergeFailure(message->failureType, message->failureSite, candidate->failureType, message->decl,
                          "'" + contractMessageName(message) + "'");
@@ -291,14 +325,13 @@ const Type* Analyzer::checkContractCheck(const KeywordSend* send)
         }
     }
     else if (options_.source != nullptr) {
-        SourceRange range = send->arguments[0]->range;
-        info.text = std::string(options_.source->text().substr(range.begin, range.end - range.begin));
+        info.text = std::string(placeOf(model_, options_.source, send->arguments[0]->range).text);
     }
     if (options_.source != nullptr) {
-        LineColumn where = options_.source->lineColumn(send->range.begin);
-        info.file = baseName(options_.source->path());
-        info.line = where.line;
-        info.column = where.column;
+        const SourcePlace place = placeOf(model_, options_.source, send->range);
+        info.file = baseName(place.file->path());
+        info.line = place.at.line;
+        info.column = place.at.column;
     }
     info.message = context_.message != nullptr ? contractMessageName(context_.message) : "";
     if (info.inBody) {

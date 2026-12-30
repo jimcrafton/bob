@@ -162,6 +162,7 @@ private:
     std::string anonymousName_;
 
     std::map<std::string, std::vector<std::string>> messages_;  // library -> message declarations
+    std::set<std::string> messageNames_;  // `library getMessageW`
     std::map<std::string, std::vector<std::string>> bound_;     // library -> functions bound
 };
 
@@ -830,7 +831,11 @@ void Importer::bindFunctions()
                     raw.push_back(spelling(clang_Cursor_getArgument(cursor, static_cast<unsigned>(i))));
                 }
                 std::vector<std::string> labels = parameterLabels(raw);
-                std::string message = "@[extern: \"C\", symbol: \"" + name + "\"" + (wide ? ", strings: utf16" : "") + "] msg " + name;
+                std::string messageHead = messageName(name);
+                for (int n = 2; !messageNames_.insert(library.name + " " + messageHead).second; ++n) {
+                    messageHead = messageName(name) + std::to_string(n);
+                }
+                std::string message = "@[extern: \"C\", symbol: \"" + name + "\"" + (wide ? ", strings: utf16" : "") + "] msg " + messageHead;
                 for (size_t i = 0; i < types.size(); ++i) {
                     message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
                 }

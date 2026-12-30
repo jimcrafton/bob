@@ -1,0 +1,103 @@
+# expect-exit: 0
+# `swap:with:` exchanges two elements of an array or a fixed array, and counts no references doing it.
+program swapElements, 1.0.0
+{
+    enum Color { red; green; blue; }
+    record Pair { code: int64; size: int32; }
+    type Place := 1 to: 3;
+    @[alias] type Numbers := array of: int64;
+
+    class Named { public { name: string; } }
+    class Holder {
+        public { names: array of: string; }
+        msg exchange { names swap: 0 with: 1; }
+    }
+
+    generic [T: type] {
+        extends array of: T {
+            @[mutating] msg reverseAll {
+                for i in 0 to: self count / 2 - 1 {
+                    self swap: i with: self count - 1 - i;
+                }
+            }
+        }
+    }
+
+    msg next: (calls: array of: int64) -> int64 { return calls count; }
+
+    msg main: (args: array) -> int32 {
+        long := "long enough to be on the heap ";
+        numbers := [1, 2, 3, 4, 5];
+        shared := numbers;
+        numbers swap: 0 with: 4;
+        numbers swap: 2 with: 2;
+        check that: (numbers at: 0) = 5 and (numbers at: 4) = 1 and (numbers at: 2) = 3;
+        check that: (shared at: 0) = 1 and (shared at: 4) = 5;
+        numbers reverseAll;
+        check that: (numbers at: 0) = 1 and (numbers at: 1) = 4 and (numbers at: 3) = 2 and (numbers at: 4) = 5;
+
+        words := [long + "a", long + "b", "c"];
+        kept := words;
+        words swap: 0 with: 2;
+        words swap: 1 with: 1;
+        check that: (words at: 0) = "c" and (words at: 1) = long + "b" and (words at: 2) = long + "a";
+        check that: (kept at: 0) = long + "a" and (kept at: 2) = "c";
+
+        # A loop keeps the array it goes through.
+        seen := "";
+        for word in kept {
+            kept swap: 0 with: 2;
+            seen := seen + word;
+        }
+        check that: seen = long + "a" + long + "b" + "c" and (kept at: 0) = "c";
+
+        objects: array of: Named;
+        for i in 0 to: 3 {
+            objects add: (Named name: long + "\(i)");
+        }
+        first := objects at: 0;
+        objects swap: 0 with: 3;
+        check that: (objects at: 3) = first and (objects at: 0) name = long + "3";
+        objects removeLast;
+        check that: first name = long + "0";
+
+        maybe: array of: string?;
+        maybe add: nil;
+        maybe add: long;
+        maybe swap: 0 with: 1;
+        check that: (maybe at: 0) <> nil and (maybe at: 1) = nil;
+
+        rows: array of: Numbers;
+        rows add: [1, 2];
+        rows add: [3];
+        rows swap: 0 with: 1;
+        check that: (rows at: 0) count = 1 and (rows at: 1) count = 2;
+
+        pairs: array of: Pair;
+        pairs add: (Pair code: 70 size: 1);
+        pairs add: (Pair code: 80 size: 2);
+        pairs swap: 1 with: 0;
+        check that: (pairs at: 0).size = 2 and (pairs at: 1).code = 70;
+
+        fixed: array of: string by: Place := ["one", long, "three"];
+        fixed swap: 1 with: 2;
+        check that: (fixed at: 1) = long and (fixed at: 2) = "one" and (fixed at: 3) = "three";
+        byColor: array of: int64 by: Color := [10, 20, 30];
+        byColor swap: Color red with: Color blue;
+        check that: (byColor at: Color red) = 30 and (byColor at: Color blue) = 10 and (byColor at: Color green) = 20;
+
+        holder := Holder names: [long + "p", "q"];
+        holder exchange;
+        holder names swap: 0 with: 1;
+        holder exchange;
+        check that: (holder names at: 0) = "q" and (holder names at: 1) = long + "p";
+
+        small: array of: uint8;
+        small add: 7;
+        small add: 9;
+        index: uint8 := 1;
+        small swap: index with: (self next: []);
+        check that: (small at: 0) = 9 and (small at: 1) = 7;
+        return 0;
+    }
+}

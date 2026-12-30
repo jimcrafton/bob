@@ -203,6 +203,7 @@ private:
         definitions_.clear();
         scope_ = Scope{};
         nextLoop_ = 0;
+        answered_.clear();
         if (message->self != nullptr) {
             declare(message->self);
         }
@@ -311,11 +312,14 @@ private:
         }
     }
 
-    void walkExpression(const Node* node, const Effect& effect)
+    void walkExpression(const Node* node, const Effect& used)
     {
         if (node == nullptr) {
             return;
         }
+        // The receiver of a send that answers it (D16) also goes where the send's value goes.
+        auto answered = answered_.find(node);
+        const Effect effect = answered != answered_.end() && used.kind != Effect::escape ? answered->second : used;
         if (const LocalInfo* local = trackedLocal(node)) {
             apply(local, node, effect);
             return;
@@ -363,6 +367,49 @@ private:
             addBlockSite(static_cast<const BlockLiteral*>(node), effect);
             walkBlockFunction(static_cast<const BlockLiteral*>(node));
             return;
+        case NodeKind::caseExpr: {
+            auto cases = static_cast<const CaseExpr*>(node)->cases;
+            auto arm = [&](const Node* value) {
+                if (value->kind == NodeKind::failStmt) {
+                    walkStatement(value);
+                }
+                else {
+                    walkExpression(value, effect);
+                }
+            };
+            walkCaseSubject(cases);
+            for (const Node* entryNode : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(entryNode);
+                auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
+                if (body == nullptr || body->statements.empty()) {
+                    continue;
+                }
+                if (const BlockInfo* info = model_.blockOf(body)) {
+                    for (const LocalInfo* param : info->params) {
+                        declare(param);
+                    }
+                }
+                arm(body->statements.front());
+            }
+            if (cases->elseBody != nullptr) {
+                arm(cases->elseBody);
+            }
+            return;
+        }
+        case NodeKind::ifExpr: {
+            // Each arm's value goes where the expression's goes; a `fail` arm leaves.
+            auto expression = static_cast<const IfExpr*>(node);
+            walkExpression(expression->condition, noEffect());
+            for (const Node* arm : {expression->thenValue, expression->elseValue}) {
+                if (arm->kind == NodeKind::failStmt) {
+                    walkStatement(arm);
+                }
+                else {
+                    walkExpression(arm, effect);
+                }
+            }
+            return;
+        }
         case NodeKind::unarySend:
         case NodeKind::binarySend:
         case NodeKind::keywordSend:
@@ -374,6 +421,27 @@ private:
             }
             return;
         }
+    }
+
+    // An object's `case` can bind it (`Circle: { [c] … }`): what happens to `c` happens to the subject.
+    void walkCaseSubject(const CaseStmt* cases)
+    {
+        const LocalInfo* first = nullptr;
+        if (isClass(model_.typeOf(cases->subject))) {
+            for (const Node* node : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(node);
+                const BlockInfo* info = entry != nullptr ? model_.blockOf(entry->body) : nullptr;
+                for (const LocalInfo* bound : info != nullptr ? info->params : std::vector<LocalInfo*>{}) {
+                    declare(bound);
+                    define(bound, entry, cases->subject, false);
+                    if (first != nullptr) {
+                        unite(first, bound);
+                    }
+                    first = first != nullptr ? first : bound;
+                }
+            }
+        }
+        walkExpression(cases->subject, first != nullptr ? aliasEffect(first) : noEffect());
     }
 
     void addBlockSite(const BlockLiteral* literal, const Effect& effect)
@@ -401,6 +469,8 @@ private:
     void walkBlockFunction(const BlockLiteral* literal)
     {
         Scope saved = scope_;
+        std::vector<Effect> savedReturns = std::move(inlinedReturns_);
+        inlinedReturns_.clear();
         const BlockInfo* info = model_.blockOf(literal);
         scope_ = Scope{info, {}};
         if (info != nullptr) {
@@ -410,6 +480,7 @@ private:
         }
         walkBody(literal->statements, escapeEffect("returned from a block"));
         scope_ = saved;
+        inlinedReturns_ = std::move(savedReturns);
     }
 
     // Statements of an inlined block; the last expression's value (if the send
@@ -427,7 +498,9 @@ private:
         }
     }
 
-    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop)
+    // `asBlock`: a block literal (D4, a function: its `return` gives the value); otherwise a
+    // statement body or the `ifFailed { }` clause, whose last expression is the value.
+    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop, bool asBlock = true)
     {
         auto literal = nodeCast<BlockLiteral>(argument);
         if (literal == nullptr) {
@@ -442,7 +515,16 @@ private:
                 declare(param);
             }
         }
-        walkBody(literal->statements, valueEffect);
+        if (asBlock) {
+            inlinedReturns_.push_back(valueEffect);
+            for (const Node* statement : literal->statements) {
+                walkStatement(statement);
+            }
+            inlinedReturns_.pop_back();
+        }
+        else {
+            walkBody(literal->statements, valueEffect);
+        }
         if (isLoop) {
             scope_.loops.pop_back();
         }
@@ -462,13 +544,32 @@ private:
             }
             return result;
         }
+        // A protocol that crosses modules has implementers this one can't see, so nothing is known.
+        const ClassInfo* protocol = send.kind == SendKind::dynamicSend ? target->owner : nullptr;
+        if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
+            return result;
+        }
+        if (mayRunUnseen(send)) {
+            return result;
+        }
         for (const auto& message : model_.messages) {
-            if (message->isInstance && !message->isRequired && message->owner != nullptr && message->selector == target->selector &&
-                (message->owner->isKindOf(send.classInfo) || message.get() == target)) {
+            if (mayRun(send, message.get())) {
                 result.push_back(message.get());
             }
         }
         return result;
+    }
+
+    // The setter that stores an accessor's changed value is sent to the same object.
+    bool writeBackKeeps(const Node* accessor) const
+    {
+        const KeywordSend* setter = model_.writeBackOf(accessor);
+        const SendInfo* send = setter != nullptr ? model_.sendOf(setter) : nullptr;
+        if (send == nullptr || send->target == nullptr) {
+            return false;
+        }
+        std::vector<const MessageInfo*> targets = implementations(*send);
+        return targets.empty() || std::any_of(targets.begin(), targets.end(), [](const MessageInfo* target) { return target->selfEscapes; });
     }
 
     void walkSend(const Node* node, const Effect& effect)
@@ -488,10 +589,18 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         const SendInfo* send = model_.sendOf(node);
+        if (send != nullptr && send->answers != nullptr && effect.kind != Effect::none && carriesEscape(send->answers)) {
+            if (receiver->kind == NodeKind::superExpr && message_->self != nullptr) {
+                apply(message_->self, receiver, effect);
+            }
+            else {
+                answered_[receiver] = effect;
+            }
+        }
         // `ifFailed { [e] … }` runs inlined where the send it handles is.
         const Failure* failure = model_.failureOf(node);
         if (failure != nullptr && failure->handler != nullptr) {
-            walkInlined(failure->handler, effect, false);
+            walkInlined(failure->handler, effect, false, false);
         }
         if (send != nullptr && send->kind == SendKind::failureHandler) {
             walkExpression(receiver, effect);
@@ -504,12 +613,26 @@ private:
             }
             return;
         }
+        if (send->kind == SendKind::blockInvoke || send->kind == SendKind::cFunctionInvoke) {
+            arguments.assign(send->arguments.begin(), send->arguments.end());
+        }
         auto walkArguments = [&](const Effect& each) {
             for (const Node* argument : arguments) {
                 walkExpression(argument, each);
             }
         };
         switch (send->kind) {
+        case SendKind::blockContext: {
+            // Each entry is set like a declaration; the block itself goes where the send's value goes.
+            const BlockContextInfo& context = model_.blockContexts.at(node->id);
+            for (size_t i = 0; i < context.locals.size(); ++i) {
+                declare(context.locals[i]);
+                walkExpression(context.initializers[i], valueEffect(context.locals[i]));
+                define(context.locals[i], node, context.initializers[i], false);
+            }
+            walkExpression(receiver, effect);
+            return;
+        }
         case SendKind::constantValue:
         case SendKind::metaInfo:
         case SendKind::metaFields:
@@ -526,11 +649,12 @@ private:
         case SendKind::superCall:
         case SendKind::staticCall:
         case SendKind::classStaticCall:
+        case SendKind::classVtableCall:
         case SendKind::extensionCall: {
             std::vector<const MessageInfo*> targets = implementations(*send);
             // An @[async] send copies its arguments into the task.
             bool async = send->target != nullptr && send->target->isAsync;
-            bool selfKept = targets.empty() || async;
+            bool selfKept = targets.empty() || async || writeBackKeeps(node);
             std::vector<bool> kept(arguments.size(), targets.empty() || async);
             for (const MessageInfo* target : targets) {
                 selfKept = selfKept || target->selfEscapes;
@@ -539,10 +663,11 @@ private:
                 }
             }
             Effect receiverEffect = selfKept ? escapeEffect("the receiver of a message that keeps it") : noEffect();
-            if (receiver->kind == NodeKind::superExpr && message_->self != nullptr) {
+            const bool toClass = send->kind == SendKind::staticCall || send->kind == SendKind::classStaticCall || send->kind == SendKind::classVtableCall;
+            if (receiver->kind == NodeKind::superExpr && !toClass) {
                 apply(message_->self, receiver, receiverEffect);
             }
-            else if (send->kind != SendKind::staticCall && send->kind != SendKind::classStaticCall) {
+            else if (!toClass || isClassValue(model_.typeOf(receiver))) {
                 walkExpression(receiver, receiverEffect);
             }
             for (size_t i = 0; i < arguments.size(); ++i) {
@@ -551,8 +676,11 @@ private:
             return;
         }
         case SendKind::fieldGet:
+            walkExpression(receiver, writeBackKeeps(node) ? escapeEffect("the receiver of a message that keeps it") : noEffect());
+            return;
         case SendKind::classOf:
         case SendKind::objectIsOnStack:
+        case SendKind::objectSupports:
         case SendKind::className:
         case SendKind::classSuperclass:
         case SendKind::classIsKindOf:
@@ -599,7 +727,16 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::optionalOr: {
+            Effect valueEffect = carriesEscape(send->resultType) ? effect : noEffect();
+            walkExpression(receiver, valueEffect);
+            walkArguments(valueEffect);
+            return;
+        }
         case SendKind::constructObject:
+            if (isClassValue(model_.typeOf(receiver))) {
+                walkExpression(receiver, noEffect());
+            }
             walkArguments(escapeEffect("stored into a field of a new object"));
             return;
         case SendKind::inlineIfNil: {
@@ -680,6 +817,7 @@ private:
             pointerSites_.push_back(site);
             return;
         }
+        case SendKind::arrayElements:
         case SendKind::pointerAdvance:
         case SendKind::pointerCast:
         case SendKind::pointerSlice:
@@ -693,6 +831,7 @@ private:
         case SendKind::sliceCount:
         case SendKind::sliceIsEmpty:
         case SendKind::sliceAt:
+        case SendKind::arraySwap:
         case SendKind::portFromInteger:
         case SendKind::portCast:
         case SendKind::portIn:
@@ -700,6 +839,7 @@ private:
         case SendKind::portAdvance:
         case SendKind::portToInteger:
         case SendKind::cpuInstruction:
+        case SendKind::stringUtf16Into:
         case SendKind::stringFromC: // the string is a copy of what the pointer reaches
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
@@ -714,6 +854,11 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::ioOperation:
+            // Bytes are read or written during the send; nothing keeps the buffer.
+            walkExpression(receiver, escapeEffect("used here"));
+            walkArguments(noEffect());
+            return;
         case SendKind::lockOperation:
             walkExpression(receiver, noEffect());
             if (send->op == "mutex use:" || send->op == "mutex waitUntil:then:" || send->op == "semaphore use:") {
@@ -725,6 +870,14 @@ private:
             }
             walkArguments(noEffect());
             return;
+        case SendKind::executorOperation:
+            if (arguments.size() == 2) {
+                walkExpression(arguments[1], escapeEffect("run by another thread"));
+            }
+            if (!arguments.empty()) {
+                walkInlined(arguments[0], carriesEscape(send->resultType) ? effect : noEffect(), false);
+            }
+            return;
         case SendKind::taskOperation:
             if (send->op == "run:" || send->op == "run:on:") {
                 // `Tasks run: { [group] … }` runs its block in place.
@@ -735,6 +888,13 @@ private:
                 return;
             }
             walkExpression(receiver, escapeEffect("used here"));
+            if (send->op == "startOnNewThread:" || send->op == "start:onNewThread:") {
+                // The options are read during the send.
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    walkExpression(arguments[i], i + 1 == arguments.size() ? noEffect() : escapeEffect("stored in a container"));
+                }
+                return;
+            }
             walkArguments(escapeEffect("stored in a container"));
             return;
         default:
@@ -754,7 +914,7 @@ private:
             return constructorSend(attributed->expression);
         }
         const SendInfo* send = model_.sendOf(value);
-        return send != nullptr && send->kind == SendKind::constructObject ? value : nullptr;
+        return send != nullptr && send->kind == SendKind::constructObject && !send->ofReceivingClass ? value : nullptr;
     }
 
     // A weak or unowned variable must see its object destroyed when the last
@@ -834,17 +994,17 @@ private:
             return;
         case NodeKind::returnStmt:
             for (const Node* value : static_cast<const ReturnStmt*>(statement)->values) {
-                walkExpression(value, escapeEffect("returned"));
+                walkExpression(value, inlinedReturns_.empty() ? escapeEffect("returned") : inlinedReturns_.back());
             }
             return;
         case NodeKind::failStmt:
-            walkExpression(static_cast<const FailStmt*>(statement)->value, escapeEffect("failed with"));
+            walkExpression(static_cast<const FailStmt*>(statement)->error(), escapeEffect("failed with"));
             return;
         case NodeKind::errorSection:
-            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false);
+            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false, false);
             return;
         case NodeKind::deferStmt:
-            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false);
+            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false, false);
             return;
         case NodeKind::contractSection:
             // Its last expression is a statement, never a value; a guard's block is an errorSection inside.
@@ -904,10 +1064,10 @@ private:
         }
         case NodeKind::caseStmt: {
             auto caseStmt = static_cast<const CaseStmt*>(statement);
-            walkExpression(caseStmt->subject, noEffect());
+            walkCaseSubject(caseStmt);
             for (const Node* node : caseStmt->entries) {
                 if (auto entry = nodeCast<CaseEntry>(node)) {
-                    walkInlined(entry->body, noEffect(), false);
+                    walkInlined(entry->body, noEffect(), false, false);
                 }
             }
             if (caseStmt->elseBody != nullptr) {
@@ -1177,7 +1337,14 @@ private:
                 continue;
             }
             for (const LocalInfo* captured : block->captures) {
-                if (!captured->readOnly) {
+                if (captured->byAddress) {
+                    std::string why;
+                    blockEscapes(model_, block.get(), &why);
+                    diagnostics_.error(block->node->range, "sema.mutatingSelfEscapes",
+                                       "this block may run after the @[mutating] message has ended (" + why +
+                                           "), when the variable 'self' stands for may be gone; copy what the block needs into a variable first");
+                }
+                else if (!captured->readOnly) {
                     model_.boxedLocals.insert(captured);
                 }
             }
@@ -1197,6 +1364,10 @@ private:
     std::map<const LocalInfo*, std::vector<Definition>> definitions_;
     Scope scope_;
     int nextLoop_ = 0;
+    // Receivers whose send answers them, and what happens to that value.
+    std::map<const Node*, Effect> answered_;
+    // D4: what each enclosing inlined block's value goes to, which its `return` gives.
+    std::vector<Effect> inlinedReturns_;
 };
 
 }

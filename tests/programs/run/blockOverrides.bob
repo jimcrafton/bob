@@ -1,0 +1,38 @@
+# expect-exit: 0
+# Overriding, and implementing, messages that take or answer blocks.
+program blockOverrides, 1.0.0
+{
+    @[protocol] class Visited {
+        msg visit: (f: block { Node -> int32 }) -> int32;
+        msg named: (f: block { string -> string }?) -> string;
+        msg action -> block { int32 -> int32 };
+    }
+    class Node {
+        public { size: int32; }
+        msg visit: (f: block { Node -> int32 }) -> int32 { return f run: self; }
+        msg twice: (f: block { int32 -> int32 }) -> int32 { return (f run: size) * 2; }
+    }
+    class Tree inherits Node implements Visited {
+        public { kids: array of: Node; action: block { int32 -> int32 }; }
+        private { last: block { Node -> int32 }?; }
+        @[override] msg visit: (f: block { Node -> int32 }) -> int32 {
+            last := f;
+            total := super visit: f;
+            for kid in kids { total := total + (kid visit: f); }
+            return total;
+        }
+        msg named: (f: block { string -> string }?) -> string { if f <> nil { return f run: "tree"; } return "none"; }
+        msg again -> int32 { f := last; if f <> nil { return self visit: f; } return 0; }
+    }
+    msg total: (n: Node) -> int32 { bonus := 10; return n visit: { [each] return each size + bonus; }; }
+    msg main: (args: array) -> int32 {
+        tree := Tree size: 1 kids: [Node size: 2, Node size: 3] action: { [n: int32] return n * 3; };
+        check that: (self total: tree) = 36 and (self total: (Node size: 5)) = 15;
+        check that: tree again = 36;
+        v: Visited := tree;
+        check that: (v visit: { [n] return n size; }) = 6;
+        check that: (v named: nil) = "none" and (v named: { [s: string] return s + "!"; }) = "tree!";
+        check that: (v action run: 5) = 15;
+        return 0;
+    }
+}

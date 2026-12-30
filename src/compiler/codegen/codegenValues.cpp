@@ -5,6 +5,8 @@
 
 #include <llvm/Analysis/ConstantFolding.h>
 
+#include <algorithm>
+
 namespace bob::codegen::detail {
 
 llvm::Function* Generator::runtimeFunction(const char* name, llvm::Type* result, std::vector<llvm::Type*> params)
@@ -88,6 +90,179 @@ void Generator::addTemporary(llvm::Value* value, const Type* type)
     temporaries_.push_back({value, type});
 }
 
+namespace {
+
+bool holdsContainer(const Type* type)
+{
+    type = sema::canonical(type);
+    if (type == nullptr) {
+        return false;
+    }
+    if (sema::isOptional(type) || type->kind == TypeKind::fixedArray) {
+        return holdsContainer(type->inner);
+    }
+    if (type->kind == TypeKind::record) {
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(), [](const sema::FieldInfo& field) { return holdsContainer(field.type); });
+    }
+    return sema::isDynamicContainer(type) && !sema::isBitSet(type);
+}
+
+// A pointer or slice may point into what the send that answered it was given.
+// `seen`: a type may hold itself through a container.
+bool holdsPointer(const Type* type, std::vector<const Type*>& seen)
+{
+    type = sema::canonical(type);
+    if (type == nullptr || std::find(seen.begin(), seen.end(), type) != seen.end()) {
+        return false;
+    }
+    if (sema::isPointer(type) || sema::isSlice(type) || sema::isOpaque(type)) {
+        return true;
+    }
+    seen.push_back(type);
+    if (type->kind == TypeKind::record) {
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(),
+                           [&](const sema::FieldInfo& field) { return holdsPointer(field.type, seen); });
+    }
+    if (sema::isPayloadEnum(type)) {
+        return std::any_of(type->enumInfo->members.begin(), type->enumInfo->members.end(),
+                           [&](const sema::EnumMemberInfo& member) { return holdsPointer(member.payload, seen); });
+    }
+    const bool hasElements = sema::isOptional(type) || type->kind == TypeKind::fixedArray || sema::isDynamicContainer(type);
+    return hasElements && (holdsPointer(type->inner, seen) || holdsPointer(type->key, seen));
+}
+
+}
+
+std::vector<Generator::Temporary> Generator::takeContainers(size_t mark)
+{
+    auto first = std::stable_partition(temporaries_.begin() + static_cast<std::ptrdiff_t>(mark), temporaries_.end(),
+                                       [](const Temporary& temporary) { return !holdsContainer(temporary.type); });
+    std::vector<Temporary> containers(first, temporaries_.end());
+    temporaries_.erase(first, temporaries_.end());
+    return containers;
+}
+
+// A finished send needs its containers no more, and a reference kept until the statement ends
+// would make a change later in it copy them (`items at: i put: (items at: j)`).
+void Generator::releaseContainersOf(const Node* send, size_t mark)
+{
+    if (blockTerminated() || temporaries_.size() <= mark) {
+        return;
+    }
+    std::vector<const Type*> seen;
+    if (holdsPointer(model_.typeOf(send), seen)) {
+        return;
+    }
+    for (const Temporary& container : takeContainers(mark)) {
+        releaseValue(container.value, container.type);
+    }
+}
+
+bool Generator::canBorrow(const Node* read) const
+{
+    if (model_.sendOf(read) != nullptr || heldReceivers_.count(read) != 0 || model_.compileTimeNodes.count(read->id) != 0 ||
+        model_.constantRefs.count(read->id) != 0) {
+        return false;
+    }
+    if (read->kind == NodeKind::identifier || read->kind == NodeKind::selfExpr) {
+        if (auto field = model_.selfFieldRefs.find(read->id); field != model_.selfFieldRefs.end()) {
+            return field->second->ownership == sema::Ownership::strong && !field->second->isAtomic;
+        }
+        const sema::LocalInfo* local = model_.localOf(read);
+        return local != nullptr && local->ownership == sema::Ownership::strong;
+    }
+    auto access = nodeCast<FieldAccess>(read);
+    if (access == nullptr || model_.selfFieldRefs.count(access->id) != 0) {
+        return false;
+    }
+    const sema::FieldInfo* field = model_.fieldOf(access);
+    return field != nullptr && field->ownership == sema::Ownership::strong && !field->isAtomic &&
+           (sema::isClass(model_.typeOf(access->receiver)) || canBorrow(access->receiver));
+}
+
+// Whether evaluating it can't store anywhere or let go of anything: reads and arithmetic only.
+bool Generator::changesNothing(const Node* node) const
+{
+    if (node == nullptr || isTypeNode(node) || model_.compileTimeNodes.count(node->id) != 0) {
+        return true;
+    }
+    const sema::SendInfo* send = model_.sendOf(node);
+    switch (node->kind) {
+    case NodeKind::integerLiteral:
+    case NodeKind::realLiteral:
+    case NodeKind::boolLiteral:
+    case NodeKind::charLiteral:
+    case NodeKind::stringLiteral:
+        return true;
+    case NodeKind::identifier:
+    case NodeKind::selfExpr:
+        return send == nullptr;
+    case NodeKind::fieldAccess:
+    case NodeKind::attributedExpr:
+        break;
+    case NodeKind::unarySend:
+    case NodeKind::binarySend:
+    case NodeKind::keywordSend:
+        if (send == nullptr || send->answers != nullptr || model_.failureOf(node) != nullptr) {
+            return false;
+        }
+        switch (send->kind) {
+        case SendKind::arithmetic:
+        case SendKind::wrapArithmetic:
+        case SendKind::saturateArithmetic:
+        case SendKind::bitwise:
+        case SendKind::shift:
+        case SendKind::comparison:
+        case SendKind::logicalAnd:
+        case SendKind::logicalOr:
+        case SendKind::negate:
+        case SendKind::absolute:
+        case SendKind::conversion:
+        case SendKind::minimum:
+        case SendKind::maximum:
+        case SendKind::constant:
+        case SendKind::constantValue:
+        case SendKind::enumValue:
+        case SendKind::enumOrdinal:
+        case SendKind::charValue:
+        case SendKind::containerCount:
+        case SendKind::containerIsEmpty:
+        case SendKind::containerAt:
+        case SendKind::arrayFirst:
+        case SendKind::arrayLast:
+        case SendKind::sliceCount:
+        case SendKind::sliceIsEmpty:
+        case SendKind::sliceAt:
+            break;
+        default:
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+    const ChildList children = childrenOf(node);
+    return std::all_of(children.begin(), children.end(), [&](const ChildRef& child) { return changesNothing(child.node); });
+}
+
+llvm::Value* Generator::emitReadContainer(const Node* receiver, const Type* type, const std::vector<Node*>& arguments)
+{
+    if (!canBorrow(receiver) || !std::all_of(arguments.begin(), arguments.end(), [&](const Node* argument) { return changesNothing(argument); })) {
+        return emitAs(receiver, type);
+    }
+    borrowedReads_.insert(receiver);
+    llvm::Value* value = emitAs(receiver, type);
+    borrowedReads_.erase(receiver);
+    return value;
+}
+
+void Generator::noteStringCount(llvm::CallInst* call)
+{
+    if (shared_.optimized) {
+        call->setMetadata(stringCountKind, llvm::MDNode::get(context_, {}));
+    }
+}
+
 void Generator::retainValue(llvm::Value* value, const Type* type)
 {
     type = sema::canonical(type);
@@ -98,7 +273,7 @@ void Generator::retainValue(llvm::Value* value, const Type* type)
     if (sema::isString(type) || sema::isStringView(type)) {
         // A literal is inline or immortal; otherwise only a heap buffer is counted.
         if (!llvm::isa<llvm::Constant>(value)) {
-            builder_.CreateCall(retainFunction_, {stringObject(value)});
+            noteStringCount(builder_.CreateCall(retainFunction_, {stringObject(value)}));
         }
         return;
     }
@@ -127,7 +302,7 @@ void Generator::releaseValue(llvm::Value* value, const Type* type)
     }
     if (sema::isString(type) || sema::isStringView(type)) {
         if (!llvm::isa<llvm::Constant>(value)) {
-            builder_.CreateCall(releaseFunction_, {stringObject(value)});
+            noteStringCount(builder_.CreateCall(releaseFunction_, {stringObject(value)}));
         }
         return;
     }
@@ -326,7 +501,8 @@ llvm::Function* Generator::payloadEnumEquals(const Type* type)
     return function;
 }
 
-// Equal values hash alike: strings by contents, reals with -0 as 0, only the live payload.
+// Equal values hash alike, also what `=` widens first: strings by contents, numbers as 64 bits, -0 as 0, an optional as
+// its value, only the live payload.
 llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
 {
     type = sema::decay(sema::canonical(type));
@@ -347,25 +523,25 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
         llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "hash.done", function_);
         builder_.CreateCondBr(present, some, done);
         builder_.SetInsertPoint(some);
-        llvm::Value* inner = builder_.CreateAdd(valueHash(builder_.CreateExtractValue(value, {1}), type->inner), builder_.getInt64(1));
+        llvm::Value* inner = valueHash(builder_.CreateExtractValue(value, {1}), type->inner);
         llvm::BasicBlock* someEnd = builder_.GetInsertBlock();
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
         llvm::PHINode* result = builder_.CreatePHI(i64, 2);
-        result->addIncoming(builder_.getInt64(0), start);
+        result->addIncoming(builder_.getInt64(0xC4CEB9FE1A85EC53ull), start);
         result->addIncoming(inner, someEnd);
         return result;
     }
     if (sema::isReal(type)) {
+        value = builder_.CreateFPExt(value, builder_.getDoubleTy());
         llvm::Value* zero = llvm::ConstantFP::get(value->getType(), 0.0);
         llvm::Value* normal = builder_.CreateSelect(builder_.CreateFCmpOEQ(value, zero), zero, value);
-        llvm::Value* bits = builder_.CreateBitCast(normal, builder_.getIntNTy(value->getType()->getPrimitiveSizeInBits()));
-        return builder_.CreateZExtOrTrunc(bits, i64);
+        return builder_.CreateBitCast(normal, i64);
     }
     if (value->getType()->isPointerTy()) {
         return builder_.CreatePtrToInt(value, i64);
     }
-    return builder_.CreateZExtOrTrunc(value, i64);
+    return sema::isInteger(type) && type->isSigned ? builder_.CreateSExtOrTrunc(value, i64) : builder_.CreateZExtOrTrunc(value, i64);
 }
 
 llvm::Function* Generator::payloadEnumHash(const Type* type)
@@ -578,10 +754,7 @@ llvm::Value* Generator::emitInlinedIfNil(const KeywordSend* send, const sema::Se
                 storeLocal(bound, inner);
             }
             size_t mark = temporaries_.size();
-            result = wantsValue ? emitInlinedBody(literal, resultType) : nullptr;
-            if (!wantsValue) {
-                emitStatements(literal->statements);
-            }
+            result = emitInlinedBlock(literal, wantsValue ? resultType : nullptr);
             flushTemporaries(mark);
         }
         if (!blockTerminated()) {
@@ -604,6 +777,40 @@ llvm::Value* Generator::emitInlinedIfNil(const KeywordSend* send, const sema::Se
     for (const auto& [v, from] : incoming) {
         phi->addIncoming(v, from);
     }
+    return phi;
+}
+
+// `x ifNil: d`: owned, like any send's result; `d` is evaluated only when `x` is nil.
+llvm::Value* Generator::emitOptionalOr(const KeywordSend* send, const sema::SendInfo& info)
+{
+    const Type* optional = sema::canonical(info.operandType);
+    const Type* resultType = info.resultType;
+    llvm::Value* value = emitAs(send->receiver, optional);
+    llvm::Value* present = optionalPresent(value, optional);
+    llvm::BasicBlock* valueBlock = llvm::BasicBlock::Create(context_, "or.value", function_);
+    llvm::BasicBlock* fallbackBlock = llvm::BasicBlock::Create(context_, "or.default", function_);
+    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "or.end", function_);
+    builder_.CreateCondBr(present, valueBlock, fallbackBlock);
+
+    builder_.SetInsertPoint(valueBlock);
+    bool keepsOptional = sema::isOptional(resultType);
+    llvm::Value* kept = keepsOptional ? value : optionalValue(value, optional);
+    retainValue(kept, keepsOptional ? optional : optional->inner);
+    kept = keepsOptional ? coerce(kept, optional, resultType) : coerce(kept, optional->inner, resultType);
+    llvm::BasicBlock* valueEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(merge);
+
+    builder_.SetInsertPoint(fallbackBlock);
+    size_t mark = temporaries_.size();
+    llvm::Value* fallback = emitOwnedAs(send->arguments[0], resultType);
+    flushTemporaries(mark);
+    llvm::BasicBlock* fallbackEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(merge);
+
+    builder_.SetInsertPoint(merge);
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), 2, "or");
+    phi->addIncoming(kept, valueEnd);
+    phi->addIncoming(fallback, fallbackEnd);
     return phi;
 }
 
@@ -662,6 +869,45 @@ llvm::Value* Generator::narrowToSubrange(llvm::Value* value, const Type* from, c
 
 // ---------------------------------------------------------------------------
 // enums
+
+// The next member, or the one before; traps past the ends.
+llvm::Value* Generator::neighbour(llvm::Value* value, const Type* type, const sema::EnumInfo* info, bool next)
+{
+    llvm::Value* ordinal = enumOrdinal(value, info);
+    int64_t low = sema::isSubrange(type) ? type->low : 0;
+    int64_t high = sema::isSubrange(type) ? type->high : static_cast<int64_t>(info->members.size()) - 1;
+    trapIf(builder_.CreateICmpEQ(ordinal, builder_.getInt32(static_cast<uint32_t>(next ? high : low))), abi::TrapReason::ordinalOutOfRange);
+    return enumMember(builder_.CreateAdd(ordinal, builder_.getInt32(next ? 1 : static_cast<uint32_t>(-1))), info);
+}
+
+llvm::Value* Generator::emitStep(const Node* node, const sema::SendInfo& send)
+{
+    const Node* receiver = sema::sendReceiver(node);
+    auto keyword = nodeCast<KeywordSend>(node);
+    const Type* type = sema::canonical(send.operandType);
+    ChangedPlace place = openPlace(receiver);
+    if (send.enumInfo != nullptr) {
+        beginChange(place);
+        llvm::Value* value = builder_.CreateLoad(llvmType(type), place.address);
+        builder_.CreateStore(neighbour(value, type, send.enumInfo, send.op == "+"), place.address);
+        endChange(place, receiver);
+        return nullptr;
+    }
+    const Type* base = sema::isSubrange(type) ? sema::canonical(type->inner) : type;
+    llvm::Value* amount = keyword != nullptr         ? emitAs(keyword->arguments[0], base)
+                          : sema::isFloating(base) ? llvm::ConstantFP::get(llvmType(base), 1.0)
+                                                   : llvm::ConstantInt::get(llvmType(base), 1);
+    beginChange(place);
+    llvm::Value* value = coerce(builder_.CreateLoad(llvmType(type), place.address), type, base);
+    OverflowMode mode = sema::cannotOverflow(node, model_) ? OverflowMode::wrap : send.overflow;
+    value = arithmetic(send.op[0], value, amount, base, mode);
+    if (base != type) {
+        value = narrowToSubrange(value, base, type, true);
+    }
+    builder_.CreateStore(value, place.address);
+    endChange(place, receiver);
+    return nullptr;
+}
 
 llvm::GlobalVariable* Generator::enumValues(const sema::EnumInfo* info)
 {
@@ -739,6 +985,7 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     llvm::BasicBlock* increment = llvm::BasicBlock::Create(context_, "each.inc", function_);
     llvm::BasicBlock* exit = llvm::BasicBlock::Create(context_, "each.end", function_);
     builder_.CreateCondBr(builder_.CreateICmpSLE(low, high), bodyBlock, exit);
+    placeHere({step, increment});
 
     builder_.SetInsertPoint(bodyBlock);
     llvm::Value* position = builder_.CreateLoad(i64, counter);
@@ -759,11 +1006,9 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     builder_.SetInsertPoint(run);
     store(local, widen(element, elementType, local->type));
     pushLoop(exit, step);
-    emitStatements(body);
+    emitLoopBody(body);
     loops_.pop_back();
-    if (!blockTerminated()) {
-        builder_.CreateBr(step);
-    }
+    leaveBody(step, body);
 
     builder_.SetInsertPoint(step);
     llvm::Value* current = builder_.CreateLoad(i64, counter);
@@ -815,12 +1060,7 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
     }
     case SendKind::enumSucc:
     case SendKind::enumPred: {
-        bool succ = send.kind == SendKind::enumSucc;
-        llvm::Value* ordinal = enumOrdinal(emitAs(unary->receiver, type), send.enumInfo);
-        int64_t low = sema::isSubrange(type) ? type->low : 0;
-        int64_t high = sema::isSubrange(type) ? type->high : static_cast<int64_t>(send.enumInfo->members.size()) - 1;
-        trapIf(builder_.CreateICmpEQ(ordinal, builder_.getInt32(static_cast<uint32_t>(succ ? high : low))), abi::TrapReason::ordinalOutOfRange);
-        return enumMember(builder_.CreateAdd(ordinal, builder_.getInt32(succ ? 1 : static_cast<uint32_t>(-1))), send.enumInfo);
+        return neighbour(emitAs(unary->receiver, type), type, send.enumInfo, send.kind == SendKind::enumSucc);
     }
     case SendKind::enumFromValue: {
         llvm::Value* value = emitAs(keyword->arguments[0], send.enumInfo->storage);
@@ -859,8 +1099,10 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
         bool whole = sema::isEnum(type);
         int64_t low = whole ? 0 : type->low;
         int64_t high = whole ? static_cast<int64_t>(type->enumInfo->members.size()) - 1 : type->high;
+        inlinedLoopBodies_.insert(&literal->statements);
         emitOrdinalLoop(model_.blockOf(literal)->params[0], type, builder_.getInt64(static_cast<uint64_t>(low)),
                         builder_.getInt64(static_cast<uint64_t>(high)), literal->statements, nullptr);
+        locateEnd(literal);
         return nullptr;
     }
     default:
@@ -928,10 +1170,12 @@ llvm::Value* Generator::emitBitSetSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::bitSetMutate: {
         auto keyword = static_cast<const KeywordSend*>(node);
-        llvm::Value* address = emitAddress(keyword->receiver);
+        ChangedPlace place = openContainer(keyword->receiver);
         llvm::Value* bit = bitOf(emitAs(keyword->arguments[0], type->inner), type);
-        llvm::Value* set = builder_.CreateLoad(mask, address);
-        builder_.CreateStore(send.op == "add:" ? builder_.CreateOr(set, bit) : builder_.CreateAnd(set, builder_.CreateNot(bit)), address);
+        beginChange(place);
+        llvm::Value* set = builder_.CreateLoad(mask, place.address);
+        builder_.CreateStore(send.op == "add:" ? builder_.CreateOr(set, bit) : builder_.CreateAnd(set, builder_.CreateNot(bit)), place.address);
+        endChange(place, keyword->receiver);
         return nullptr;
     }
     default:

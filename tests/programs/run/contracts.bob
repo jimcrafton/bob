@@ -21,7 +21,7 @@ program contracts, 0.1.0
         # A guard: a false check fails the message with an ordinary error.
         msg pop -> int32 {
             pre {
-                check that: items isEmpty not;
+                check that: items isEmpty isFalse;
                 error { fail StackError empty; }
             }
             return items removeLast;
@@ -30,8 +30,8 @@ program contracts, 0.1.0
         # A guard that answers a stand-in result, with the ContractFailure.
         msg peekOr -> int32 {
             pre {
-                check that: items isEmpty not;
-                error { [e] return (e.part = ContractPart pre) ifTrue: { -1 } ifFalse: { -2 }; }
+                check that: items isEmpty isFalse;
+                error { [e] return if e.part = ContractPart pre { -1 } else { -2 }; }
             }
             return items last;
         }
@@ -67,7 +67,7 @@ program contracts, 0.1.0
     msg where: (n: int32) -> int32 {
         r := 0;
         s: Stack;
-        r := s pop ifFailed { [e] (e = StackError empty) ifTrue: { 7 } ifFalse: { 8 } };
+        r := s pop ifFailed { [e] (if e = StackError empty { 7 } else { 8 }) };
         return r;
     }
 

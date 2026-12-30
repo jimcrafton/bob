@@ -1,0 +1,24 @@
+program seed
+{
+    record Point { x: int32; y: int32; }
+    extends Point { msg wide -> int32 { return x; } msg wide := (n: int32) { x := n; } msg wide := (n: Point) { } }
+    extends int32 { @[mutating] msg up { self := self + 1; } msg low := (n: string) { self low up; } msg low -> int32 { return 1; } }
+    class Box {
+        public { at: Point; list: array of: int64; }
+        msg size -> int32 { self size up; return 1; }
+        msg size := (n: int32) { self size up; super size up; }
+        msg half := (n: int32) { }
+    }
+    msg main: (args: array) -> int32 {
+        b: Box;
+        b at wide up;
+        b at wide := 3;
+        b size up;
+        b half up;
+        b list add: 3;
+        (b at).x up;
+        b list removeLast up;
+        3 low up;
+        return b at x up;
+    }
+}

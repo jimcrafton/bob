@@ -1,6 +1,7 @@
 #pragma once
 
 #include "semanticModel.h"
+#include "target.h"
 
 #include <memory>
 #include <set>
@@ -18,6 +19,8 @@ namespace bob::codegen {
 // image links bobrt.dll and brings its own entry, which registers its classes: `program`
 // defines bobStart, `dll` the DLL entry (abi::sharedDllEntrySymbol).
 struct GenerateOptions {
+    // The object format decides which section lists the classes (abi::classRegistrySection).
+    TargetSystem target = hostSystem;
     enum class SharedEntry { none, program, dll };
     SharedEntry sharedEntry = SharedEntry::none;
     // Imported units whose code is in a DLL: their data (class objects) is reached
@@ -25,6 +28,9 @@ struct GenerateOptions {
     std::set<std::string> dllUnits;
     // A bob DLL: the unit's own symbols are exported.
     bool exportUnit = false;
+    // `bobc -g`: the unit's source, for debug info. Null: none.
+    const SourceFile* debugSource = nullptr;
+    bool optimized = false;
 };
 
 // Lowers an analyzed unit (no semantic errors) to an LLVM module. The module
@@ -47,5 +53,11 @@ uint64_t llvmSizeOf(const sema::Type* type, const sema::SemanticModel& model, co
 // Non-atomic loads, stores and copies claim at most 8-byte alignment (codegenVectors.cpp):
 // after generating, and again after optimizing, which can raise it.
 void capMemoryAlignment(llvm::Module& module);
+
+// Before optimizing: checks once, not for each element written, that an array isn't shared (uniqueArrays.cpp).
+void checkArraysOnce(llvm::Module& module);
+
+// Marks a retain or release of a string's buffer, which runs no code of the program's and is never an array.
+inline constexpr const char* stringCountKind = "bob.string";
 
 }

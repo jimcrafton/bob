@@ -26,8 +26,14 @@ constexpr uint16_t paramOptional = 0x10;
 constexpr uint32_t typeInterface = 0x20;
 constexpr uint32_t typeLayoutMask = 0x18;
 constexpr uint32_t typeExplicitLayout = 0x10;
-// What a wrapper fails with when a method succeeds but hands back no object.
-constexpr const char* pointerError = "-2147467261";
+// What a wrapper fails with when a method succeeds but hands back no object: a constant
+// every module with COM classes gets.
+constexpr const char* pointerError = "E_POINTER";
+constexpr const char* pointerErrorValue = "-2147467261";
+// What an owning function fails with when Windows gives no reason.
+constexpr const char* generalError = "E_FAIL";
+constexpr const char* generalErrorValue = "-2147467259";
+constexpr uint16_t supportsLastError = 0x0040;
 
 // microsoft/winmd has no accessors for the ImplMap and ModuleRef tables.
 struct ModuleRow : ModuleRef {
@@ -44,6 +50,7 @@ struct ImplRow : ImplMap {
         return (value & 1) == 1 ? (value >> 1) - 1 : UINT32_MAX;
     }
     std::string entry() const { return std::string(get_string(2)); }
+    bool setsLastError() const { return (get_value<uint16_t>(0) & supportsLastError) != 0; }
     std::string module() const { return ModuleRow(get_database().ModuleRef[get_value<uint32_t>(3) - 1]).name(); }
 };
 
@@ -289,6 +296,27 @@ struct MethodParam {
     const TypeSig* sig = nullptr;
 };
 
+// A parameter as a wrapper message takes it, and what the wrapper passes to C for it.
+struct WrappedParam {
+    std::string type;
+    std::string argument;
+    std::string prelude;
+};
+
+// The class that owns a COM interface's objects (docs/bobimport.md, "COM interfaces").
+struct OwnerClass {
+    std::string interfaceName;  // as the metadata has it, for the manifest's patterns
+    std::string handle;
+    std::string name;
+    std::string base;
+    std::string root;        // the class at the top of the chain, which holds the pointer
+    std::string rootHandle;
+    bool counted = false;    // reaches IUnknown, so there's a Release to call
+    bool anyThread = false;
+    bool hasIid = false;
+    std::vector<std::string> messages;
+};
+
 class Importer {
 public:
     Importer(const ImportManifest& manifest, const std::string& manifestName, ImportResult& result)
@@ -312,6 +340,15 @@ private:
     void bindRecord(const TypeDef& type, Bound& bound);
     void bindInterface(const TypeDef& type, Bound& bound);
     void bindInterfaceMethods(const TypeDef& type);
+    void addOwnershipMessages(OwnerClass& owner);
+    void checkAnyThread();
+    void bindFactories();
+    void bindFactory(const ImportLibrary& library, const std::string& functionName, const std::string& interfaceName);
+    void addAgileReferences();
+    bool wrapParam(const MethodParam& param, const std::string& label, int convertText, WrappedParam& out, std::string& why);
+    // The end of a wrapper that has C's status in `comStatus` and the object's bits in `comResult`.
+    std::string answerObject(const std::string& handle, const OwnerClass* owner) const;
+    int textEncoding(const std::string& functionName, const std::vector<MethodParam>& params);
     void bindGuid();
 
     bool spell(const TypeSig& sig, const Spot& spot, std::string& out, std::string& why, int* text = nullptr);
@@ -336,7 +373,15 @@ private:
         MethodDef method;
         std::string dll;
         std::string entry;
+        bool setsLastError = false;
     };
+    // `function CreateFontW owned`: the class for its handle, or an empty name after reporting why there's none.
+    std::string bindOwnedHandle(const std::string& functionName, const Function& function, std::vector<int64_t>& invalid);
+    bool isUsableAs(const TypeDef& handle, const TypeDef& wanted) const;
+    void addFreeImports();
+    void addOwningFunction(const ImportLibrary& library, const std::string& name, const std::string& import, const std::string& parameters,
+                           const std::string& arguments, const std::string& result, const std::string& owner, const std::vector<int64_t>& invalid,
+                           bool setsLastError);
     std::map<std::string, Function> functions_;
     std::map<std::string, Field> apisConstants_;
     std::map<std::string, std::string> enumMembers_;  // name -> value, every enum in the metadata
@@ -347,6 +392,19 @@ private:
     std::set<std::string> fullInterfaces_;
     std::set<std::string> mutualHandles_;  // handles whose AlsoUsableFor names one that names them back
     std::map<std::string, std::set<std::string>> slots_;  // interface key -> vtable slot names, inherited ones too
+    std::map<std::string, std::set<std::string>> selectors_;  // the same for its class's selectors
+    std::map<std::string, OwnerClass> owners_;            // interface key -> its class
+    std::vector<std::string> ownerOrder_;                 // bases first
+    std::set<std::string> messageNames_;                  // `library getMessageW`, `library makeX`
+    std::map<std::string, std::string> functionMessages_;  // C function -> its message's first keyword
+    std::vector<std::string> agileMessages_;              // the class AgileReference, when it's written
+    struct OwnedHandle {
+        std::string name;
+        std::vector<std::string> messages;
+    };
+    std::vector<OwnedHandle> ownedHandles_;
+    std::map<std::string, std::vector<std::string>> freeImports_;     // DLL -> functions only a class's destroy calls
+    std::map<std::string, std::vector<std::string>> privateMessages_;  // library -> imports its own messages wrap
     bool guidBound_ = false;
 
     std::vector<std::string> declarations_;
@@ -396,7 +454,7 @@ void Importer::index()
                 for (const MethodDef& method : type.MethodList()) {
                     auto impl = imports.find(method.index());
                     if (impl != imports.end()) {
-                        functions_.emplace(std::string(method.Name()), Function{method, impl->second.module(), impl->second.entry()});
+                        functions_.emplace(std::string(method.Name()), Function{method, impl->second.module(), impl->second.entry(), impl->second.setsLastError()});
                     }
                 }
                 for (const Field& field : type.FieldList()) {
@@ -827,12 +885,23 @@ void Importer::bindRecord(const TypeDef& type, Bound& bound)
 void Importer::bindInterface(const TypeDef& type, Bound& bound)
 {
     bound.kind = Kind::interfaceType;
+    std::string key = typeKey(type);
+    OwnerClass owner;
+    owner.interfaceName = std::string(type.TypeName());
+    owner.handle = bound.name;
+    owner.name = uniqueName(interfaceClassName(bound.name), key + " class");
+    owner.root = owner.name;
+    owner.rootHandle = owner.handle;
+    owner.counted = owner.interfaceName == "IUnknown";
+    owner.anyThread = anyMatch(manifest_.anyThread, owner.interfaceName);
     std::string inherits;
     if (TypeDef base = baseInterface(type)) {
-        const Bound& baseBound = bind(base);
-        if (!baseBound.failed) {
-            inherits = " inherits " + baseBound.name;
-        }
+        inherits = " inherits " + bind(base).name;
+        const OwnerClass& baseOwner = owners_.at(typeKey(base));
+        owner.base = baseOwner.name;
+        owner.root = baseOwner.root;
+        owner.rootHandle = baseOwner.rootHandle;
+        owner.counted = baseOwner.counted;
     }
     declare("type " + bound.name + " := opaque" + inherits + ";", false);
     auto guid = attributeArguments(type.CustomAttribute(), "GuidAttribute");
@@ -841,14 +910,78 @@ void Importer::bindInterface(const TypeDef& type, Bound& bound)
         std::string value = guidText(guid.front());
         if (!value.empty()) {
             bindGuid();
+            owner.hasIid = true;
             messages.push_back("@[static] msg iid -> GUID { return " + value + "; }");
         }
     }
+    // `none at: 0` traps whatever the contracts setting, where a check may be compiled out.
+    messages.push_back("@[static] msg borrowedFrom: (owner: " + owner.name + ") -> " + owner.handle + " {\n        handle := unsafe (" + owner.handle +
+                       " fromValue: owner raw value);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " +
+                       owner.handle + ";\n        return none at: 0;\n    }");
     extensions_.push_back({bound.name, messages});
+    addOwnershipMessages(owner);
+    owners_.emplace(key, owner);
+    ownerOrder_.push_back(key);
     ++result_.interfaceCount;
+    if (owner.counted && owner.base.empty()) {
+        // Every class needs IUnknown's table, for Release.
+        bindInterfaceMethods(type);
+    }
 }
 
-// The interface's own methods as vtable slots after its base's, and a wrapper message for each.
+// How an object gets into its class and out of it: the pointer and its thread (at the root
+// of the chain), `raw`, `destroy`, `owning:`, `sharing:` and `from:`.
+void Importer::addOwnershipMessages(OwnerClass& owner)
+{
+    const std::string table = "        comTarget: pointer to: uint64 := comHandle value asPointer;\n        comTable: pointer to: " + owner.rootHandle +
+                              "Vtbl := comTarget contents asPointer;\n";
+    if (owner.base.empty()) {
+        std::string wrongThread = "because: \"a " + std::string("COM object is used or released on another thread than the one it was wrapped on: see 'Threads' in docs/bobimport.md\"");
+        std::string sameThread = "check that: comThread value = 0 or comThread = Thread current " + wrongThread + ";";
+        owner.messages.push_back("private {\n        comAddress: uint64;\n        comThread: ThreadId;  # the thread it was wrapped on; 0 is any\n"
+                                 "        @[static] msg comWrap: (made: " + owner.name + ") at: (address: uint64) pinned: (bool) {\n            made.comAddress := address;\n"
+                                 "            if pinned {\n                made.comThread := Thread current;\n            }\n        }\n    }");
+        owner.messages.push_back("msg raw -> " + owner.handle + " {\n        " + sameThread + "\n        handle := unsafe (" + owner.handle +
+                                 " fromValue: comAddress);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " +
+                                 owner.handle + ";\n        return none at: 0;\n    }");
+        if (owner.counted) {
+            owner.messages.push_back("msg destroy {\n        comHandle := unsafe (" + owner.handle +
+                                     " fromValue: comAddress);\n        if comHandle <> nil {\n            " + sameThread +
+                                     "\n            unsafe {\n                comTarget: pointer to: uint64 := comHandle value asPointer;\n                comTable: pointer to: " +
+                                     owner.handle + "Vtbl := comTarget contents asPointer;\n                comTable.release run: comHandle;\n            }\n        }\n    }");
+        }
+    }
+    const std::string wrap = "        made: " + owner.name + ";\n        self comWrap: made at: handle value pinned: " +
+                             (owner.anyThread ? "false" : "true") + ";\n        return made;\n    }";
+    std::string head = "(handle: " + owner.handle + ") -> " + owner.name + " {\n";
+    if (!owner.counted) {
+        owner.messages.push_back("@[static] unsafe msg sharing: " + head + wrap);
+        return;
+    }
+    owner.messages.push_back("@[static] unsafe msg owning: " + head + wrap);
+    owner.messages.push_back("@[static] unsafe msg sharing: " + head + "        comHandle: " + owner.rootHandle + " := handle;\n" + table +
+                             "        comTable.addRef run: comHandle;\n        return " + owner.name + " owning: handle;\n    }");
+    if (owner.hasIid) {
+        owner.messages.push_back("@[static] unsafe msg from: (other: " + owner.root + ") -> " + owner.name + " {\n        comHandle := other raw;\n" + table +
+                                 "        comId := " + owner.handle + " iid;\n        comResult: uint64 := 0;\n"
+                                 "        comStatus := comTable.queryInterface run: [comHandle, comId address, comResult address];\n"
+                                 "        if comStatus < 0 {\n            fail comStatus;\n        }\n        made := " + owner.handle +
+                                 " fromValue: comResult;\n        if made <> nil {\n            return " + owner.name +
+                                 " owning: made;\n        }\n        fail " + std::string(pointerError) + ";\n    }");
+    }
+}
+
+void Importer::checkAnyThread()
+{
+    for (const std::string& pattern : manifest_.anyThread) {
+        bool matched = std::any_of(owners_.begin(), owners_.end(), [&](const auto& entry) { return matchesPattern(pattern, entry.second.interfaceName); });
+        if (!matched) {
+            result_.errors.push_back("anyThread: no bound COM interface matches '" + pattern + "'");
+        }
+    }
+}
+
+// The interface's own methods as vtable slots after its base's, and a message of its class for each.
 void Importer::bindInterfaceMethods(const TypeDef& type)
 {
     std::string key = typeKey(type);
@@ -861,14 +994,19 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
     }
     std::string baseTable;
     std::set<std::string> slots;
+    std::set<std::string> selectors;  // whole selectors, inherited ones too: a repeat would be an override
     if (TypeDef base = baseInterface(type)) {
         bindInterfaceMethods(base);
         baseTable = bind(base).name + "Vtbl";
         slots = slots_[typeKey(base)];
+        selectors = selectors_[typeKey(base)];
     }
+    OwnerClass& owner = owners_.at(key);
+    // Reference counting is the class's own business (addOwnershipMessages).
+    bool ownsCounting = owner.counted && owner.base.empty();
     std::string table = self.name + "Vtbl";
     std::string body;
-    std::set<std::string> selectors;
+    std::set<std::string> heads;
     std::vector<std::string> wrappers;
     for (const MethodDef& method : type.MethodList()) {
         std::string methodName(method.Name());
@@ -884,6 +1022,9 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             continue;
         }
         body += " " + slot + ": " + function + "?;";
+        if (ownsCounting) {
+            continue;
+        }
 
         MethodDefSig signature = method.Signature();
         std::vector<MethodParam> params = paramsOf(method, signature);
@@ -901,15 +1042,19 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         bool answers = false;
         std::string answerType;
         bool answerIsHandle = false;
+        const OwnerClass* answerOwner = nullptr;
         if (hresult && !params.empty()) {
             const MethodParam& last = params.back();
             TypeDef target = resolve(last.sig->Type());
             bool isInterface = target && (target.Flags().value & typeInterface) != 0;
             if ((last.flags & paramOut) != 0 && (last.flags & paramOptional) == 0 && last.sig->ptr_count() == 1 && !last.sized &&
-                ((last.comOut && isInterface) || last.retVal)) {
+                ((isInterface && (last.comOut || (last.flags & paramIn) == 0)) || last.retVal)) {
                 const auto& pointee = last.sig->Type();
                 answers = spellElement(pointee, 0, Spot{Use::pointee}, answerType, why, nullptr);
                 answerIsHandle = isInterface || (target && bind(target).kind == Kind::handle);
+                if (answers && isInterface) {
+                    answerOwner = &owners_.at(typeKey(target));
+                }
             }
         }
         size_t taken = answers ? params.size() - 1 : params.size();
@@ -918,68 +1063,76 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             names.push_back(params[i].name);
         }
         std::vector<std::string> labels = parameterLabels(names);
-        std::string selector = bobName(lowerFirst(methodName), 0);
-        static const std::set<std::string> builtin = {"value", "meta", "printString", "address", "iid", "class", "copy"};
-        if (builtin.count(selector) != 0) {
-            selector += "Method";
+        std::string selector = messageName(methodName);
+        std::string otherKeywords;
+        for (size_t i = 1; i < labels.size(); ++i) {
+            otherKeywords += labels[i] + ":";
         }
         std::string head = selector;
-        for (int n = 2; !selectors.insert(head + (taken == 0 ? "" : ":")).second; ++n) {
+        for (int n = 2;; ++n) {
+            std::string first = head + (taken == 0 ? "" : ":");
+            if (heads.count(first) == 0 && selectors.count(first + otherKeywords) == 0) {
+                heads.insert(first);
+                selectors.insert(first + otherKeywords);
+                break;
+            }
             head = selector + std::to_string(n);
         }
         std::string declaration = "unsafe msg " + head;
         std::string prelude;
-        std::vector<std::string> arguments = {"self"};
+        std::vector<std::string> arguments = {"comSelf"};
         bool ok = true;
         for (size_t i = 0; i < taken && ok; ++i) {
-            const MethodParam& param = params[i];
-            TypeDef target = resolve(param.sig->Type());
-            bool byValue = (param.flags & paramIn) != 0 && (param.flags & (paramOut | paramOptional)) == 0 && param.isConst &&
-                           param.sig->ptr_count() == 1 && !param.sized &&
-                           (isGuidRef(param.sig->Type()) || (target && bind(target).kind == Kind::record));
-            std::string spelled;
-            if (byValue) {
-                ok = spellElement(param.sig->Type(), 0, Spot{Use::field}, spelled, why, nullptr);
-                prelude += "        " + labels[i] + "Copy := " + labels[i] + ";\n";
-                arguments.push_back(labels[i] + "Copy address");
-            }
-            else {
-                ok = spell(*param.sig, Spot{Use::param, param.flags, param.isConst, 24}, spelled, why);
-                arguments.push_back(labels[i]);
-            }
-            declaration += (i == 0 ? ": (" + labels[i] + ": " : " " + labels[i] + ": (") + spelled + ")";
+            WrappedParam wrapped;
+            ok = wrapParam(params[i], labels[i], 24, wrapped, why);
+            prelude += wrapped.prelude;
+            arguments.push_back(wrapped.argument);
+            declaration += (i == 0 ? ": (" + labels[i] + ": " : " " + labels[i] + ": (") + wrapped.type + ")";
         }
         if (!ok) {
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' has no wrapper: " + why);
             continue;
         }
-        std::string call = "comTable." + slot;
-        for (size_t i = 0; i < arguments.size(); ++i) {
-            call += " value: " + arguments[i];
-        }
+        std::string slotFunction = "comTable." + slot;
+        auto runWith = [&](const std::vector<std::string>& passed) {
+            if (passed.empty()) {
+                return slotFunction + " run";
+            }
+            if (passed.size() == 1) {
+                return slotFunction + " run: " + passed[0];
+            }
+            std::string list = slotFunction + " run: [";
+            for (size_t i = 0; i < passed.size(); ++i) {
+                list += (i == 0 ? "" : ", ") + passed[i];
+            }
+            return list + "]";
+        };
+        std::vector<std::string> withResult = arguments;
+        withResult.push_back("comResult address");
+        std::string call = runWith(arguments);
+        std::string callWithResult = runWith(withResult);
         std::string text;
         if (answers) {
             std::string answered = answerIsHandle ? answerType.substr(0, answerType.size() - 1) : answerType;
-            declaration += " -> " + answered;
+            declaration += " -> " + (answerOwner != nullptr ? answerOwner->name : answered);
             text += prelude;
             text += answerIsHandle ? "        comResult: uint64 := 0;\n" : "        comResult: " + answerType + ";\n";
-            text += "        comStatus := " + call + " value: comResult address;\n";
-            text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
-            if (answerIsHandle) {
-                text += "        (" + answered + " fromValue: comResult) ifNotNil: { [made] return made; };\n";
-                text += "        fail " + std::string(pointerError) + ";\n";
-            }
-            else {
-                text += "        return comResult;\n";
-            }
+            text += "        comStatus := " + callWithResult + ";\n";
+            text += answerIsHandle ? answerObject(answered, answerOwner)
+                                   : "        if comStatus < 0 {\n            fail comStatus;\n        }\n        return comResult;\n";
         }
         else if (structResult) {
             std::string value = resultType;
             declaration += " -> " + value;
             text += prelude;
             text += "        comResult: " + value + ";\n";
-            text += "        " + call + " value: comResult address;\n";
+            text += "        " + callWithResult + ";\n";
             text += "        return comResult;\n";
+        }
+        else if (hresult) {
+            // A failure can't be dropped by accident; S_FALSE and other successes are still the answer.
+            declaration += " -> " + resultType;
+            text += prelude + "        comStatus := " + call + ";\n        if comStatus < 0 {\n            fail comStatus;\n        }\n        return comStatus;\n";
         }
         else if (!resultType.empty()) {
             declaration += " -> " + resultType;
@@ -988,16 +1141,236 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         else {
             text += prelude + "        " + call + ";\n";
         }
-        wrappers.push_back(declaration + " {\n        comObject: pointer to: uint64 := self value asPointer;\n        comTable: pointer to: " + table +
-                           " := comObject contents asPointer;\n" + text + "    }");
+        wrappers.push_back(declaration + " {\n        comSelf := " + self.name + " borrowedFrom: self;\n        comTarget: pointer to: uint64 := comSelf value asPointer;\n        comTable: pointer to: " +
+                           table + " := comTarget contents asPointer;\n" + text + "    }");
     }
     slots_[key] = slots;
+    selectors_[key] = selectors;
     vtables_.push_back("record " + table + (baseTable.empty() ? "" : " inherits " + baseTable) + " {" + body + " }");
-    for (auto& [name, messages] : extensions_) {
-        if (name == self.name) {
-            messages.insert(messages.end(), wrappers.begin(), wrappers.end());
+    owner.messages.insert(owner.messages.end(), wrappers.begin(), wrappers.end());
+}
+
+// A manifest that binds RoGetAgileReference gets the class AgileReference, which any task may
+// hold, and `resolving:` on each COM class to get the object back on another thread.
+void Importer::addAgileReferences()
+{
+    auto found = functions_.find("RoGetAgileReference");
+    if (found == functions_.end()) {
+        return;
+    }
+    std::string library;
+    for (const ImportLibrary& candidate : manifest_.libraries) {
+        const auto& imported = bound_functions_[candidate.name];
+        if (std::find(imported.begin(), imported.end(), found->second.entry) != imported.end()) {
+            library = capitalized(candidate.name);
         }
     }
+    if (library.empty()) {
+        return;
+    }
+    std::string_view space = found->second.method.Parent().TypeNamespace();
+    TypeDef agile = findShort("IAgileReference", space);
+    TypeDef unknown = findShort("IUnknown", space);
+    MethodDefSig signature = found->second.method.Signature();
+    std::vector<std::string> names;
+    for (const MethodParam& param : paramsOf(found->second.method, signature)) {
+        names.push_back(param.name);
+    }
+    if (!agile || !unknown || names.size() != 4) {
+        result_.notes.push_back("AgileReference isn't written: the metadata doesn't describe RoGetAgileReference as expected");
+        return;
+    }
+    bind(agile);
+    bindInterfaceMethods(agile);
+    bind(unknown);
+    const std::string handle = owners_.at(typeKey(agile)).handle;
+    const OwnerClass& root = owners_.at(typeKey(unknown));
+    std::vector<std::string> labels = parameterLabels(names);
+    const std::string name = uniqueName("AgileReference", "RoGetAgileReference class");
+    const std::string table = "comTarget: pointer to: uint64 := comHandle value asPointer;\n";
+    // Every field atomic makes the class shareable (docs/semantics.md, "Concurrency").
+    agileMessages_ = {
+        "private {\n        @[atomic] comAddress: uint64;\n    }",
+        "@[static] unsafe msg to: (object: " + root.name + ") -> " + name + " {\n        comId := " + root.handle +
+            " iid;\n        comResult: uint64 := 0;\n        comStatus := " + library + " " + functionMessages_["RoGetAgileReference"] + ": AGILEREFERENCE_DEFAULT " + labels[1] +
+            ": comId address " + labels[2] + ": object raw " + labels[3] +
+            ": comResult address;\n        if comStatus < 0 {\n            fail comStatus;\n        }\n        if comResult = 0 {\n            fail " + pointerError +
+            ";\n        }\n        made: " + name + ";\n        made.comAddress := comResult;\n        return made;\n    }",
+        "unsafe msg resolve: (id: GUID) -> uint64 {\n        comHandle := " + handle +
+            " fromValue: comAddress;\n        if comHandle <> nil {\n            idCopy := id;\n            comResult: uint64 := 0;\n            " + table +
+            "            comTable: pointer to: " + handle +
+            "Vtbl := comTarget contents asPointer;\n            comStatus := comTable.resolve run: [comHandle, idCopy address, comResult address];\n"
+            "            if comStatus < 0 {\n                fail comStatus;\n            }\n            return comResult;\n        }\n        fail " +
+            pointerError + ";\n    }",
+        "msg destroy {\n        unsafe {\n            comHandle := " + root.handle + " fromValue: comAddress;\n            if comHandle <> nil {\n                " +
+            table + "                comTable: pointer to: " + root.handle +
+            "Vtbl := comTarget contents asPointer;\n                comTable.release run: comHandle;\n            }\n        }\n    }"};
+    for (auto& [key, owner] : owners_) {
+        if (owner.counted && owner.hasIid) {
+            owner.messages.push_back("@[static] unsafe msg resolving: (reference: " + name + ") -> " + owner.name +
+                                     " {\n        comResult := reference resolve: (" + owner.handle +
+                                     " iid) ifFailed { [e] fail e; };\n        made := " + owner.handle +
+                                     " fromValue: comResult;\n        if made <> nil {\n            return " + owner.name +
+                                     " owning: made;\n        }\n        fail " + pointerError + ";\n    }");
+        }
+    }
+}
+
+bool Importer::wrapParam(const MethodParam& param, const std::string& label, int convertText, WrappedParam& out, std::string& why)
+{
+    TypeDef target = resolve(param.sig->Type());
+    bool byValue = (param.flags & paramIn) != 0 && (param.flags & (paramOut | paramOptional)) == 0 && param.isConst && param.sig->ptr_count() == 1 &&
+                   !param.sized && (isGuidRef(param.sig->Type()) || (target && bind(target).kind == Kind::record));
+    if (byValue) {
+        out.prelude = "        " + label + "Copy := " + label + ";\n";
+        out.argument = label + "Copy address";
+        return spellElement(param.sig->Type(), 0, Spot{Use::field}, out.type, why, nullptr);
+    }
+    out.argument = label;
+    if (!spell(*param.sig, Spot{Use::param, param.flags, param.isConst, convertText}, out.type, why)) {
+        return false;
+    }
+    bool isInterface = target && param.sig->ptr_count() == 0 && !param.sig->is_array() && (target.Flags().value & typeInterface) != 0;
+    if (!isInterface) {
+        return true;
+    }
+    const OwnerClass& taking = owners_.at(typeKey(target));
+    if (out.type.back() == '?') {
+        out.type = taking.name + "?";
+        out.argument = label + "Handle";
+        out.prelude = "        " + label + "Handle: " + taking.handle + "? := if " + label + " <> nil { " + taking.handle + " borrowedFrom: " + label +
+                      " } else { nil };\n";
+    }
+    else {
+        out.type = taking.name;
+        out.argument = "(" + taking.handle + " borrowedFrom: " + label + ")";
+    }
+    return true;
+}
+
+std::string Importer::answerObject(const std::string& handle, const OwnerClass* owner) const
+{
+    std::string value = owner == nullptr ? "made" : owner->name + (owner->counted ? " owning: made" : " sharing: made");
+    return "        if comStatus < 0 {\n            fail comStatus;\n        }\n        made := " + handle +
+           " fromValue: comResult;\n        if made <> nil {\n            return " + value + ";\n        }\n        fail " + pointerError + ";\n";
+}
+
+void Importer::bindFactories()
+{
+    for (const ImportLibrary& library : manifest_.libraries) {
+        for (const ImportFactory& factory : library.factories) {
+            for (const std::string& interfaceName : factory.interfaces) {
+                bindFactory(library, factory.function, interfaceName);
+            }
+        }
+    }
+    addAgileReferences();
+    if (!owners_.empty() && constantNames_.insert(pointerError).second) {
+        constants_.push_back({pointerError, std::string(" := ") + pointerErrorValue});
+    }
+}
+
+// `D2d1 makeD2D1Factory: …` beside the C function: the same parameters without the interface's
+// GUID and the place for the object, which it answers instead.
+void Importer::bindFactory(const ImportLibrary& library, const std::string& functionName, const std::string& interfaceName)
+{
+    auto error = [&](const std::string& why) { result_.errors.push_back("function '" + functionName + "' makes '" + interfaceName + "': " + why); };
+    auto found = functions_.find(functionName);
+    const auto& imported = bound_functions_[library.name];
+    if (found == functions_.end() || std::find(imported.begin(), imported.end(), found->second.entry) == imported.end()) {
+        return error("the function isn't bound");
+    }
+    const Function& function = found->second;
+    TypeDef type = findShort(interfaceName, function.method.Parent().TypeNamespace());
+    if (!type || (type.Flags().value & typeInterface) == 0) {
+        return error("there's no such COM interface in the metadata");
+    }
+    bind(type);
+    bindInterfaceMethods(type);
+    const OwnerClass& owner = owners_.at(typeKey(type));
+
+    MethodDefSig signature = function.method.Signature();
+    TypeDef returned = signature.ReturnType() ? resolve(signature.ReturnType().Type().Type()) : TypeDef{};
+    if (!returned || returned.TypeName() != "HRESULT") {
+        return error("the function doesn't return an HRESULT to fail with");
+    }
+    std::vector<MethodParam> params = paramsOf(function.method, signature);
+    // Where the object goes: a pointer to this very interface, or else to any (`void**`, `IUnknown**`).
+    size_t place = params.size();
+    size_t anyPlace = params.size();
+    size_t idPlace = params.size();
+    for (size_t i = 0; i < params.size(); ++i) {
+        const MethodParam& param = params[i];
+        TypeDef target = resolve(param.sig->Type());
+        auto primitive = std::get_if<ElementType>(&param.sig->Type());
+        bool out = (param.flags & paramOut) != 0 && !param.sized;
+        if (out && param.sig->ptr_count() == 1 && target && typeKey(target) == typeKey(type)) {
+            place = i;
+        }
+        else if (out && ((param.sig->ptr_count() == 2 && primitive != nullptr && *primitive == ElementType::Void) ||
+                         (param.sig->ptr_count() == 1 && target && target.TypeName() == "IUnknown"))) {
+            anyPlace = i;
+        }
+        else if (isGuidRef(param.sig->Type()) && param.sig->ptr_count() == 1 && (param.flags & paramOut) == 0 &&
+                 lowered(param.name).find("iid") != std::string::npos) {
+            idPlace = i;
+        }
+    }
+    if (place != params.size()) {
+        // An ID beside a typed place is about something else: RoGetAgileReference's is its argument's.
+        idPlace = params.size();
+    }
+    else {
+        place = anyPlace;
+        if (place == params.size()) {
+            return error("the function hands back no such object");
+        }
+        if (idPlace == params.size()) {
+            return error("the function takes no interface ID, so what it hands back can't be asked for as this interface");
+        }
+    }
+    if (idPlace != params.size() && !owner.hasIid) {
+        return error("the metadata has no GUID for the interface");
+    }
+
+    int encoding = textEncoding(functionName, params);
+    std::vector<std::string> allNames;
+    std::vector<std::string> takenNames;
+    for (size_t i = 0; i < params.size(); ++i) {
+        allNames.push_back(params[i].name);
+        if (i != place && i != idPlace) {
+            takenNames.push_back(params[i].name);
+        }
+    }
+    std::vector<std::string> cLabels = parameterLabels(allNames);
+    std::vector<std::string> labels = parameterLabels(takenNames);
+    std::string body = idPlace != params.size() ? "        comId := " + owner.handle + " iid;\n" : "";
+    std::string call = capitalized(library.name) + " " + functionMessages_[functionName];
+    std::string head = "make" + owner.name;
+    std::string parameters;
+    size_t next = 0;
+    for (size_t i = 0; i < params.size(); ++i) {
+        std::string argument = i == place ? "comResult address" : "comId address";
+        if (i != place && i != idPlace) {
+            const std::string& label = labels[next];
+            WrappedParam wrapped;
+            std::string why;
+            if (!wrapParam(params[i], label, encoding, wrapped, why)) {
+                return error(why);
+            }
+            body += wrapped.prelude;
+            argument = wrapped.argument;
+            parameters += (next == 0 ? ": (" + label + ": " : " " + label + ": (") + wrapped.type + ")";
+            ++next;
+        }
+        call += (i == 0 ? ": " : " " + cLabels[i] + ": ") + argument;
+    }
+    std::string unique = head;
+    for (int n = 2; !messageNames_.insert(library.name + " " + unique).second; ++n) {
+        unique = head + std::to_string(n);
+    }
+    messages_[library.name].push_back("@[static] unsafe msg " + unique + parameters + " -> " + owner.name + " {\n" + body +
+                                      "        comResult: uint64 := 0;\n        comStatus := " + call + ";\n" + answerObject(owner.handle, &owner) + "    }");
 }
 
 bool Importer::measure(const TypeSig& sig, uint64_t& size, uint64_t& align)
@@ -1160,6 +1533,177 @@ bool Importer::spellElement(const TypeSig::value_type& type, int pointers, const
     }
 }
 
+// A message has one string encoding: UTF-16 when any parameter is wide text, 0 when none is text.
+int Importer::textEncoding(const std::string& functionName, const std::vector<MethodParam>& params)
+{
+    int encoding = 0;
+    if (anyMatch(manifest_.rawStrings, functionName)) {
+        return encoding;
+    }
+    for (const MethodParam& param : params) {
+        std::string ignored;
+        std::string why;
+        int units = 0;
+        if (param.isConst && spell(*param.sig, Spot{Use::param, param.flags, true, 24}, ignored, why, &units) && units != 0) {
+            encoding = encoding == 16 || units == 16 ? 16 : 8;
+        }
+    }
+    return encoding;
+}
+
+// Whether bob converts one handle to the other: itself, or what AlsoUsableFor leads to.
+bool Importer::isUsableAs(const TypeDef& handle, const TypeDef& wanted) const
+{
+    TypeDef type = handle;
+    std::set<std::string> seen;
+    while (type && seen.insert(typeKey(type)).second) {
+        if (typeKey(type) == typeKey(wanted)) {
+            return true;
+        }
+        auto usable = attributeArguments(type.CustomAttribute(), "AlsoUsableForAttribute");
+        if (usable.empty() || usable.front().empty()) {
+            return false;
+        }
+        type = findShort(stringArgument(usable.front().front()), type.TypeNamespace());
+    }
+    return false;
+}
+
+std::string Importer::bindOwnedHandle(const std::string& functionName, const Function& function, std::vector<int64_t>& invalid)
+{
+    auto error = [&](const std::string& why) {
+        result_.errors.push_back("function '" + functionName + "' owned: " + why);
+        return std::string();
+    };
+    MethodDefSig signature = function.method.Signature();
+    TypeDef type = signature.ReturnType() && signature.ReturnType().Type().ptr_count() == 0 ? resolve(signature.ReturnType().Type().Type()) : TypeDef{};
+    if (!type || bind(type).kind != Kind::handle) {
+        return error("the function doesn't answer a handle");
+    }
+    const std::string handle = bind(type).name;
+    auto freeOf = [](const auto& attributes) {
+        auto found = attributeArguments(attributes, "RAIIFreeAttribute");
+        return found.empty() || found.front().empty() ? std::string() : stringArgument(found.front().front());
+    };
+    const std::string usual = freeOf(type.CustomAttribute());
+    std::string freeFunction = usual;
+    for (const Param& row : function.method.ParamList()) {
+        if (row.Sequence() != 0) {
+            continue;
+        }
+        if (hasAttribute(row.CustomAttribute(), "DoNotReleaseAttribute")) {
+            return error("the function only lends its handle, which must not be freed");
+        }
+        std::string own = freeOf(row.CustomAttribute());
+        if (!own.empty()) {
+            freeFunction = own;
+        }
+    }
+    for (const auto& arguments : attributeArguments(type.CustomAttribute(), "InvalidHandleValueAttribute")) {
+        int64_t value = 0;
+        if (!arguments.empty() && integerArgument(arguments.front(), value) && value != 0) {
+            invalid.push_back(value);
+        }
+    }
+    if (freeFunction.empty()) {
+        return error("the metadata names no function that frees '" + handle + "'");
+    }
+    // FindFirstFileW's HANDLE is freed by FindClose, so it can't share a class with CloseHandle's.
+    const std::string wanted = "Owned" + handle + (freeFunction == usual ? "" : "_" + freeFunction);
+    const std::string name = uniqueName(wanted, wanted + " class");
+    for (const OwnedHandle& made : ownedHandles_) {
+        if (made.name == name) {
+            return name;
+        }
+    }
+    auto found = functions_.find(freeFunction);
+    if (found == functions_.end()) {
+        return error("'" + freeFunction + "', which frees the handle, isn't in the metadata");
+    }
+    MethodDefSig freeSignature = found->second.method.Signature();
+    std::vector<MethodParam> params = paramsOf(found->second.method, freeSignature);
+    if (params.size() != 1) {
+        return error("'" + freeFunction + "', which frees the handle, takes more than the handle");
+    }
+    TypeDef taken = params[0].sig->ptr_count() == 0 ? resolve(params[0].sig->Type()) : TypeDef{};
+    if (!taken || !isUsableAs(type, taken)) {
+        return error("'" + freeFunction + "', which the metadata names to free the handle, doesn't take '" + handle + "'");
+    }
+    std::string why;
+    std::string takenType;
+    std::string resultType;
+    if (!spell(*params[0].sig, Spot{Use::param, params[0].flags, params[0].isConst, 0}, takenType, why) ||
+        (freeSignature.ReturnType() && !spell(freeSignature.ReturnType().Type(), Spot{Use::result}, resultType, why))) {
+        return error("'" + freeFunction + "', which frees the handle: " + why);
+    }
+    std::string dll = lowered(found->second.dll);
+    if (dll.size() > 4 && dll.compare(dll.size() - 4, 4, ".dll") == 0) {
+        dll.resize(dll.size() - 4);
+    }
+    auto& imports = freeImports_[dll];
+    if (std::find(imports.begin(), imports.end(), found->second.entry) == imports.end()) {
+        imports.push_back(found->second.entry);
+    }
+
+    OwnedHandle owned;
+    owned.name = name;
+    owned.messages = {
+        "private {\n        winAddress: uint64;\n        @[extern: \"C\", symbol: \"" + found->second.entry + "\"] msg winFree: (handle: " + takenType + ")" +
+            (resultType.empty() ? "" : " -> " + resultType) + ";\n    }",
+        "@[static] unsafe msg owning: (handle: " + handle + ") -> " + name + " {\n        made: " + name +
+            ";\n        made.winAddress := handle value;\n        return made;\n    }",
+        "msg raw -> " + handle + " {\n        handle := unsafe (" + handle +
+            " fromValue: winAddress);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " + handle +
+            ";\n        return none at: 0;\n    }",
+        "unsafe msg detach -> " + handle + " {\n        handle := self raw;\n        winAddress := 0;\n        return handle;\n    }",
+        "msg destroy {\n        handle := unsafe (" + handle + " fromValue: winAddress);\n        if handle <> nil {\n            unsafe {\n                " + name +
+            " winFree: handle;\n            }\n        }\n    }"};
+    ownedHandles_.push_back(owned);
+    return name;
+}
+
+// The function under its own name, answering the owned handle, over a private import of it.
+void Importer::addOwningFunction(const ImportLibrary& library, const std::string& name, const std::string& import, const std::string& parameters,
+                                 const std::string& arguments, const std::string& result, const std::string& owner, const std::vector<int64_t>& invalid,
+                                 bool setsLastError)
+{
+    auto& hidden = privateMessages_[library.name];
+    const std::string className = capitalized(library.name);
+    hidden.push_back(import + "win" + name + parameters + result + ";");
+    if (constantNames_.insert(generalError).second) {
+        constants_.push_back({generalError, std::string(" := ") + generalErrorValue});
+    }
+    std::string test = "winHandle <> nil";
+    std::string body = "        winHandle := " + className + " win" + name + arguments + ";\n        if winHandle <> nil {\n";
+    std::string made = "return " + owner + " owning: winHandle;\n";
+    if (invalid.empty()) {
+        body += "            " + made;
+    }
+    else {
+        std::string valid;
+        for (int64_t value : invalid) {
+            valid += (valid.empty() ? "" : " and ") + std::string("winHandle value <> ") + std::to_string(static_cast<uint64_t>(value));
+        }
+        body += "            if " + valid + " {\n                " + made + "            }\n";
+    }
+    body += "        }\n";
+    if (setsLastError) {
+        const std::string lastError = "@[extern: \"C\", symbol: \"GetLastError\"] msg winLastError -> uint32;";
+        if (std::find(hidden.begin(), hidden.end(), lastError) == hidden.end()) {
+            hidden.push_back(lastError);
+            // HRESULT_FROM_WIN32, so handles and COM fail with the same kind of code.
+            hidden.push_back("@[static] msg winFailure -> int32 {\n            code := unsafe (" + className + " winLastError) asInt64;\n            if code = 0 {\n                return " +
+                             generalError + ";\n            }\n            if code > 2147483647 {\n                return (code - 4294967296) asInt32;\n            }\n"
+                             "            return ((code and 65535) - 2147024896) asInt32;\n        }");
+        }
+        body += "        fail " + className + " winFailure;\n    }";
+    }
+    else {
+        body += std::string("        fail ") + generalError + ";\n    }";
+    }
+    messages_[library.name].push_back("@[static] unsafe msg " + functionMessages_[name] + parameters + " -> " + owner + " {\n" + body);
+}
+
 void Importer::bindFunctions()
 {
     for (const ImportLibrary& library : manifest_.libraries) {
@@ -1190,19 +1734,7 @@ void Importer::bindFunctions()
                     continue;
                 }
                 std::vector<MethodParam> params = paramsOf(function.method, signature);
-                bool keepPointers = anyMatch(manifest_.rawStrings, name);
-                // A message has one string encoding: UTF-16 when any parameter is wide text.
-                int encoding = 0;
-                if (!keepPointers) {
-                    for (const MethodParam& param : params) {
-                        std::string ignored;
-                        std::string why;
-                        int units = 0;
-                        if (param.isConst && spell(*param.sig, Spot{Use::param, param.flags, true, 24}, ignored, why, &units) && units != 0) {
-                            encoding = encoding == 16 || units == 16 ? 16 : 8;
-                        }
-                    }
-                }
+                int encoding = textEncoding(name, params);
                 std::vector<std::string> types;
                 std::vector<std::string> names;
                 std::string why;
@@ -1222,14 +1754,30 @@ void Importer::bindFunctions()
                     continue;
                 }
                 std::vector<std::string> labels = parameterLabels(names);
-                std::string message = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg " + name;
+                std::string head = messageName(name);
+                for (int n = 2; !messageNames_.insert(library.name + " " + head).second; ++n) {
+                    head = messageName(name) + std::to_string(n);
+                }
+                functionMessages_[name] = head;
+                std::string parameters;
+                std::string arguments;
                 for (size_t i = 0; i < types.size(); ++i) {
-                    message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
+                    parameters += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
+                    arguments += (i == 0 ? ": " : " " + labels[i] + ": ") + labels[i];
                 }
-                if (!resultType.empty()) {
-                    message += " -> " + resultType;
+                std::string import = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg ";
+                std::string result = resultType.empty() ? "" : " -> " + resultType;
+                if (std::find(library.owned.begin(), library.owned.end(), name) == library.owned.end()) {
+                    messages_[library.name].push_back(import + head + parameters + result + ";");
                 }
-                messages_[library.name].push_back(message + ";");
+                else {
+                    std::vector<int64_t> invalid;
+                    std::string owner = bindOwnedHandle(name, function, invalid);
+                    if (owner.empty()) {
+                        continue;
+                    }
+                    addOwningFunction(library, name, import, parameters, arguments, result, owner, invalid, function.setsLastError);
+                }
                 bound.push_back(function.entry);
                 ++result_.functionCount;
             }
@@ -1309,9 +1857,49 @@ void Importer::bindConstants()
                 constants_.push_back({name, " := " + value});
             }
         }
+        // COM classes: the metadata has each as an empty struct with a GUID, C as `CLSID_name`.
+        for (const auto& [name, types] : byShortName_) {
+            std::string constant = "CLSID_" + name;
+            if (!matchesPattern(pattern, constant)) {
+                continue;
+            }
+            for (const TypeDef& type : types) {
+                auto fields = type.FieldList();
+                auto guid = attributeArguments(type.CustomAttribute(), "GuidAttribute");
+                bool isClass = extendsName(type) == "System.ValueType" && fields.first == fields.second && !guid.empty();
+                std::string value = isClass ? guidText(guid.front()) : std::string();
+                if (value.empty()) {
+                    continue;
+                }
+                matched = true;
+                bindGuid();
+                if (constantNames_.insert(constant).second) {
+                    constants_.push_back({constant, " := " + value});
+                }
+            }
+        }
         if (!matched) {
             result_.errors.push_back("no constant in the metadata matches '" + pattern + "'");
         }
+    }
+}
+
+// The functions that free owned handles go in their DLL's import library, bound or not. What's
+// left in `freeImports_` is for DLLs the manifest doesn't name.
+void Importer::addFreeImports()
+{
+    for (const ImportLibrary& library : manifest_.libraries) {
+        auto needed = freeImports_.find(lowered(library.name));
+        if (needed == freeImports_.end()) {
+            continue;
+        }
+        auto& bound = bound_functions_[library.name];
+        for (const std::string& function : needed->second) {
+            if (std::find(bound.begin(), bound.end(), function) == bound.end()) {
+                bound.push_back(function);
+            }
+        }
+        freeImports_.erase(needed);
     }
 }
 
@@ -1321,11 +1909,16 @@ void Importer::write()
     std::ostringstream out;
     out << "# Generated by bobimport from " << manifestName_ << " and the Win32 metadata (design §6.9). Don't edit it: change the manifest and run bobimport again.\n";
     std::string links;
+    addFreeImports();
+    std::set<std::string> linked;
     for (const ImportLibrary& library : manifest_.libraries) {
         auto bound = bound_functions_.find(library.name);
-        if (bound != bound_functions_.end() && !bound->second.empty()) {
+        if (bound != bound_functions_.end() && !bound->second.empty() && linked.insert(library.name).second) {
             links += (links.empty() ? "" : ", ") + library.name;
         }
+    }
+    for (const auto& [dll, functions] : freeImports_) {
+        links += (links.empty() ? "" : ", ") + dll;
     }
     if (!links.empty()) {
         out << "@[links: \"" << links << "\"] ";
@@ -1337,36 +1930,13 @@ void Importer::write()
     for (const auto& [name, value] : constants_) {
         out << "        @[constant] " << name << value << ";\n";
     }
-    for (const ImportLibrary& library : manifest_.libraries) {
-        ImportedLibrary imported;
-        imported.name = library.name;
-        imported.className = capitalized(library.name);
-        imported.functions = bound_functions_[library.name];
-        imported.defText = "LIBRARY " + library.name + ".dll\nEXPORTS\n";
-        for (const std::string& function : imported.functions) {
-            imported.defText += "    " + function + "\n";
-        }
-        result_.libraries.push_back(imported);
-        auto messages = messages_.find(library.name);
-        if (messages == messages_.end()) {
-            continue;
-        }
-        out << "        class " << imported.className << " {\n";
-        for (const std::string& message : messages->second) {
-            out << "            " << message << "\n";
-        }
-        out << "        }\n";
-    }
-    for (const auto& [name, messages] : extensions_) {
-        if (messages.empty()) {
-            continue;
-        }
-        out << "        extends " << name << " {\n";
+    auto writeMessages = [&](const std::string& opening, const std::vector<std::string>& messages) {
+        out << "        " << opening << " {\n";
         for (const std::string& message : messages) {
             std::istringstream lines(message);
             std::string line;
             while (std::getline(lines, line)) {
-                // Wrapper bodies are written one level deeper than they print.
+                // Bodies are written one level deeper than they print.
                 if (line.compare(0, 4, "    ") == 0) {
                     line.erase(0, 4);
                 }
@@ -1374,6 +1944,51 @@ void Importer::write()
             }
         }
         out << "        }\n";
+    };
+    auto addLibrary = [&](const std::string& name, const std::vector<std::string>& functions) {
+        ImportedLibrary imported;
+        imported.name = name;
+        imported.className = capitalized(name);
+        imported.functions = functions;
+        imported.defText = "LIBRARY " + name + ".dll\nEXPORTS\n";
+        for (const std::string& function : functions) {
+            imported.defText += "    " + function + "\n";
+        }
+        result_.libraries.push_back(imported);
+    };
+    for (const ImportLibrary& library : manifest_.libraries) {
+        addLibrary(library.name, bound_functions_[library.name]);
+        auto messages = messages_.find(library.name);
+        if (messages == messages_.end()) {
+            continue;
+        }
+        std::vector<std::string> all;
+        auto hidden = privateMessages_.find(library.name);
+        if (hidden != privateMessages_.end()) {
+            std::string block = "private {\n";
+            for (const std::string& message : hidden->second) {
+                block += "        " + message + "\n";
+            }
+            all.push_back(block + "    }");
+        }
+        all.insert(all.end(), messages->second.begin(), messages->second.end());
+        writeMessages("class " + capitalized(library.name), all);
+    }
+    for (const auto& [dll, functions] : freeImports_) {
+        addLibrary(dll, functions);
+    }
+    for (const auto& [name, messages] : extensions_) {
+        writeMessages("extends " + name, messages);
+    }
+    for (const std::string& key : ownerOrder_) {
+        const OwnerClass& owner = owners_.at(key);
+        writeMessages("class " + owner.name + (owner.base.empty() ? "" : " inherits " + owner.base), owner.messages);
+    }
+    for (const OwnedHandle& owned : ownedHandles_) {
+        writeMessages("class " + owned.name, owned.messages);
+    }
+    if (!agileMessages_.empty()) {
+        writeMessages("class AgileReference", agileMessages_);
     }
     out << "    }\n";
     if (!vtables_.empty()) {
@@ -1405,6 +2020,9 @@ void Importer::run()
         bindTypes();
         phase = "binding constants";
         bindConstants();
+        phase = "binding factories";
+        bindFactories();
+        checkAnyThread();
         write();
     }
     catch (const std::exception& e) {

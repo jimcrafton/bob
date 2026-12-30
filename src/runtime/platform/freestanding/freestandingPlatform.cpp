@@ -112,26 +112,44 @@ int64_t platformReadInput(uint8_t*, uint64_t)
 }
 
 // No threads: a started task runs in place, so its event is never waited on.
-bool platformThreadStart(void (*)(void*), void*)
+ThreadStart platformThreadStart(void (*)(void*), void*, const ThreadOptions*, int64_t*)
 {
-    return false;
+    return ThreadStart::none;
 }
 
-int64_t platformEventCreate()
+int64_t platformThreadHandle()
 {
     return 0;
 }
 
-void platformEventSet(int64_t)
+int64_t platformThreadHandleDuplicate(int64_t)
+{
+    return 0;
+}
+
+void platformThreadHandleClose(int64_t)
 {
 }
 
-bool platformEventWait(int64_t, int64_t)
+bool platformApartmentOpen(int32_t)
 {
-    return true;
+    return false;
 }
 
-void platformEventClose(int64_t)
+void platformApartmentClose()
+{
+}
+
+// With no other thread to wake it, a wait would never end; nothing in the runtime reaches one.
+void platformWaitWhile(const volatile uint32_t*, uint32_t, int64_t)
+{
+}
+
+void platformWakeOne(const volatile uint32_t*)
+{
+}
+
+void platformWakeAll(const volatile uint32_t*)
 {
 }
 
@@ -139,23 +157,6 @@ void platformEventClose(int64_t)
 uint32_t platformProcessorCount()
 {
     return 1;
-}
-
-int64_t platformSemaphoreCreate()
-{
-    return 0;
-}
-
-void platformSemaphoreRelease(int64_t)
-{
-}
-
-void platformSemaphoreWait(int64_t)
-{
-}
-
-void platformSemaphoreClose(int64_t)
-{
 }
 
 namespace {
@@ -174,7 +175,24 @@ void platformSetThreadValue(void* value)
     threadValue = value;
 }
 
+bool platformThreadHasValue()
+{
+    return true;
+}
+
+const bool platformHasThreads = false;
+
+void* platformThreadRoom(uint64_t, bool (*)(void*))
+{
+    return nullptr;
+}
+
 uint64_t platformCurrentThread()
+{
+    return 1;
+}
+
+uint64_t platformThreadNumber()
 {
     return 1;
 }

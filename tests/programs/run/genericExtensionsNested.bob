@@ -1,0 +1,77 @@
+# expect-exit: 0
+# Generic extensions that need other copies: of one another, of classes nothing else fills in, and in constants.
+program genericExtensionsNested, 1.0.0
+{
+    class Part {
+        public { n: int32; }
+        msg weigh -> int64 { return n asInt64; }
+    }
+    extends int32 { msg weigh -> int64 { return self asInt64; } }
+    generic [T: type] {
+        requires T { msg weigh -> int64; }
+        # An array of what can be weighed can be weighed.
+        extends array of: T {
+            msg weigh -> int64 { sum := 0 asInt64; for e in self { sum := sum + e weigh; } return sum; }
+            msg heavierThan: (limit: int64) -> array of: T { r: array of: T; self do: { [e] if e weigh > limit { r add: e; } }; return r; }
+        }
+        class Scale { public { load: T?; } msg total: (a: array of: T) -> int64 { return a weigh; } }
+    }
+    generic [T: type] {
+        extends array of: T {
+            msg same -> array of: T { return self; }
+            @[mutating] msg push: (v: T) also: (w: T) { self add: v; self add: w; }
+            @[mutating] msg clear { self := []; }
+            msg later -> block { -> int64 } { return { return self count; }; }
+            @[static] msg pair: (a: T) with: (b: T) -> array of: T { r: array of: T; r add: a; r add: b; return r; }
+            msg box -> Box of: T { b: Box of: T; for e in self { b put: e; } return b; }
+        }
+        class Box {
+            private { items: array of: T := []; tries: int32 := 3; }
+            msg put: (v: T) { items push: v also: v; }
+            msg count -> int64 { return items count; }
+            msg tries -> int32 { return tries; }
+        }
+        class Deep inherits Box { @[override] msg count -> int64 { return 100; } }
+        extends dictionary of: T { msg deep -> Deep of: T { d: Deep of: T; for v in self values { d put: v; } return d; } }
+    }
+    generic [T: type, size: int32] {
+        class Ring { private { items: array of: T; } msg put: (v: T) { items add: v; } msg items -> array of: T { return items; } }
+    }
+    generic [E: type, n: int32] {
+        extends Ring of: [E, n] { msg room -> int64 { return n - self items count; } }
+    }
+    class Small inherits Ring of: [int32, 4] { }
+    @[alias] type Nums := array of: int32;
+    class Held { public { parts: array of: int32 := ([1, 2] same); } }
+    @[constant] TOTAL := [1, 2, 3] weigh;
+    msg main: (args: array) -> int32 {
+        if ([1, 2, 3] weigh) <> 6 { return 1; }
+        nested := [[1, 2], [3]];
+        if nested weigh <> 6 { return 2; }
+        if TOTAL <> 6 { return 3; }
+        parts := [Part n: 5, Part n: 1];
+        if (parts heavierThan: 2) count <> 1 { return 4; }
+        again := parts same;
+        again push: (Part n: 9) also: (Part n: 8);
+        if parts count <> 2 or again count <> 4 { return 5; }
+        f := again later;
+        again clear;
+        if again count <> 0 or (f run) <> 4 { return 6; }
+        p := Nums pair: 3 with: 4;
+        if p weigh <> 7 { return 7; }
+        b := parts box;
+        if b count <> 4 or b tries <> 3 { return 8; }
+        s: Small;
+        s put: 1;
+        if s room <> 3 { return 9; }
+        h: Held;
+        if h parts count <> 2 { return 10; }
+        k: Scale of: Part;
+        if (k total: parts) <> 6 { return 11; }
+        d: dictionary of: string;
+        d at: "x" put: "y";
+        e := d deep;
+        if e count <> 100 or e tries <> 3 { return 12; }
+        return 0;
+    }
+}

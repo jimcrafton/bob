@@ -1,0 +1,86 @@
+# expect-exit: 0
+# A read keeps the value it had, whatever the rest of the statement does to the variable or field.
+program readsKeepTheirValue, 0.1.0
+{
+    class Item {
+        public { name: string; }
+        @[static] msg named: (name: string) -> Item { i: Item; i.name := name; return i; }
+    }
+
+    class Store {
+        public { items: array of: Item; numbers: array of: int64; text: string; }
+
+        msg reset {
+            items := [Item named: "a name too long to be stored inline", Item named: "second"];
+            numbers := [1, 2, 3];
+            text := "some text too long to be stored inline";
+        }
+        # Each lets go of what the field held.
+        msg clearItems -> int64 { items := []; return 0; }
+        msg clearNumbers -> int64 { numbers := []; return 1; }
+        msg clearText -> string { text := ""; return "!"; }
+        @[static] msg join: (a: array of: int64) with: (b: int64) -> int64 { return a count + b; }
+
+        msg run {
+            self reset;
+            first := items at: self clearItems;
+            check that: first name = "a name too long to be stored inline" and items isEmpty;
+            self reset;
+            check that: (numbers at: self clearNumbers) = 2 and numbers isEmpty;
+            self reset;
+            check that: (Store join: numbers with: self clearNumbers) = 4;
+            self reset;
+            check that: numbers count + self clearNumbers + numbers count = 4;
+            self reset;
+            check that: text + self clearText = "some text too long to be stored inline!";
+            self reset;
+            text := text + self clearText + text;
+            check that: text = "some text too long to be stored inline!";
+            self reset;
+            held := text;
+            text := text + "?" + text;
+            check that: text = "some text too long to be stored inline?some text too long to be stored inline";
+            check that: held = "some text too long to be stored inline";
+            self.text := self.text + "." + self clearText;
+            check that: text bytes count = 79;
+            self reset;
+            check that: (items at: 0) name + (self clearItems) printString = "a name too long to be stored inline0";
+            self reset;
+            kept := numbers;
+            numbers at: 0 put: (numbers at: 2);
+            check that: (kept at: 0) = 1 and (numbers at: 0) = 3;
+            self reset;
+            numbers at: self clearSecond put: (numbers at: 1);
+            check that: (numbers at: 0) = 2 and (numbers at: 1) = 2;
+        }
+        msg clearSecond -> int64 { numbers := [9, 2, 3]; return 0; }
+    }
+
+    extends string {
+        @[mutating] msg cut -> string { self := ""; return "!"; }
+        @[mutating] msg grow { self := self + self cut; self := self + self; }
+    }
+
+    generic [T: type] {
+        extends array of: T {
+            @[mutating] msg emptied -> int64 { self := []; return 1; }
+            @[mutating] msg readThenEmpty -> T { return self at: self emptied; }
+            @[mutating] msg both -> int64 { return self count + self emptied + self count; }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        s: Store;
+        s run;
+        some: array of: int64 := [5, 6, 7];
+        check that: some readThenEmpty = 6 and some isEmpty;
+        some := [5, 6, 7];
+        check that: some both = 4;
+        line := "a line too long to be stored inline";
+        line := line + line cut;
+        check that: line = "a line too long to be stored inline!";
+        line grow;
+        check that: line = "a line too long to be stored inline!!a line too long to be stored inline!!";
+        return 0;
+    }
+}

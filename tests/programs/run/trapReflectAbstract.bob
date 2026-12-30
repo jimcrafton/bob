@@ -1,0 +1,15 @@
+# expect-exit: 101
+# expect-stderr: bob: reflection: 'Shape' can't be created by reflection: it needs @[reflect: invoke], a default for every field and no abstract messages
+program trapReflectAbstract, 0.1.0
+{
+    # An abstract class found by name can't be created.
+    @[reflect: invoke] class Shape { msg area -> int32; }
+    @[reflect: invoke] class Circle inherits Shape { msg area -> int32 { return 3; } }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        found := Class named: "trapReflectAbstract.Shape";
+        if found = nil { return 1; }
+        s: Shape := found new;
+        return s area;
+    }
+}

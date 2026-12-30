@@ -4,20 +4,44 @@ if(POLICY CMP0184)
     cmake_policy(SET CMP0184 NEW)
 endif()
 
-project(bob VERSION 0.1.0 LANGUAGES C CXX ASM_MASM)
+# For tools that link bob::tooling (docs/tooling.md): no LLVM, nothing downloaded, and usable with add_subdirectory.
+option(BOB_TOOLING_ONLY "Build only bobSyntax, bobSemantic and bobTooling (no LLVM)" OFF)
 
-if(NOT MSVC)
-    message(FATAL_ERROR "bob currently builds with MSVC (cl) on Windows x64 only")
+if(BOB_TOOLING_ONLY)
+    set(bobLanguages CXX)
+else()
+    set(bobLanguages C CXX ASM_MASM)
 endif()
+project(bob VERSION 0.1.0 LANGUAGES ${bobLanguages})
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(BOB_OUTPUT_DIR "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
+set(BOB_OUTPUT_DIR "${PROJECT_BINARY_DIR}/bin")
+# A tool that builds only the libraries decides itself where its files go.
+if(PROJECT_IS_TOP_LEVEL OR NOT BOB_TOOLING_ONLY)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${BOB_OUTPUT_DIR}")
+endif()
+
+if(BOB_TOOLING_ONLY)
+    add_subdirectory(src/syntax)
+    add_subdirectory(src/semantic)
+    add_subdirectory(src/tooling)
+    option(BOB_BUILD_TESTS "Build the bobToolingTests GoogleTest executable" ${PROJECT_IS_TOP_LEVEL})
+    if(BOB_BUILD_TESTS)
+        add_subdirectory(tests)
+    endif()
+    return()
+endif()
+
+# The compiler, runtime and tests build with MSVC on Windows x64 only for now; the
+# tooling libraries above also build with GCC or Clang (docs/building.md).
+if(NOT MSVC)
+    message(FATAL_ERROR "bob currently builds with MSVC (cl) on Windows x64 only; BOB_TOOLING_ONLY=ON builds the tooling libraries elsewhere")
+endif()
 
 set(BOB_LLVM_ROOT "" CACHE PATH "Root of an LLVM install that contains lib/cmake/llvm (debug LLVM for Debug builds)")
 # A machine's own LLVM location comes from the environment and wins over the presets (docs/building.md).
@@ -45,6 +69,8 @@ include(cmake/checkLlvmAbi.cmake)
 
 find_program(BOB_LLVM_DLLTOOL llvm-dlltool HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 find_program(BOB_LLD_LINK lld-link HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+# The same program under another name, for --target=linux.
+find_program(BOB_LD_LLD ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 if(NOT BOB_LLD_LINK)
     message(WARNING "bob: lld-link not found; bobc will need --linker=<path>")
 endif()
@@ -52,16 +78,24 @@ endif()
 # Microsoft's Win32 metadata for bobimport's `metadata` front end (docs/bobimport.md),
 # fetched from NuGet once: Windows.Win32.winmd, not tracked.
 set(BOB_WIN32_METADATA_VERSION "71.0.45-preview")
+set(BOB_WIN32_METADATA_SHA256 "c26f8ac7190dcd5599d074b534c5e2c1860cca84e107a63090ac22aceb7ad556")   # of the .nupkg: changes with the version
 set(BOB_WIN32_METADATA "${PROJECT_SOURCE_DIR}/3rdparty/win32metadata/Windows.Win32.winmd" CACHE FILEPATH "Windows.Win32.winmd (NuGet Microsoft.Windows.SDK.Win32Metadata)")
 option(BOB_FETCH_WIN32_METADATA "Download Windows.Win32.winmd when it isn't there" ON)
 if(NOT EXISTS "${BOB_WIN32_METADATA}" AND BOB_FETCH_WIN32_METADATA)
-    set(bobMetadataPackage "${CMAKE_BINARY_DIR}/win32metadata.nupkg")
+    set(bobMetadataPackage "${PROJECT_BINARY_DIR}/win32metadata.nupkg")
     message(STATUS "bob: downloading Microsoft.Windows.SDK.Win32Metadata ${BOB_WIN32_METADATA_VERSION}")
     file(DOWNLOAD "https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.Win32Metadata/${BOB_WIN32_METADATA_VERSION}"
          "${bobMetadataPackage}" STATUS bobMetadataStatus)
     list(GET bobMetadataStatus 0 bobMetadataCode)
+    # Not DOWNLOAD's EXPECTED_HASH, which also stops configuring when there's no network.
     if(bobMetadataCode EQUAL 0)
-        set(bobMetadataDir "${CMAKE_BINARY_DIR}/win32metadata")
+        file(SHA256 "${bobMetadataPackage}" bobMetadataHash)
+        if(NOT bobMetadataHash STREQUAL BOB_WIN32_METADATA_SHA256)
+            file(REMOVE "${bobMetadataPackage}")
+            message(FATAL_ERROR "bob: the downloaded Win32 metadata isn't the expected package (SHA-256 ${bobMetadataHash}, not ${BOB_WIN32_METADATA_SHA256}). "
+                "Configure again, or with -DBOB_FETCH_WIN32_METADATA=OFF to go without it.")
+        endif()
+        set(bobMetadataDir "${PROJECT_BINARY_DIR}/win32metadata")
         file(ARCHIVE_EXTRACT INPUT "${bobMetadataPackage}" DESTINATION "${bobMetadataDir}" PATTERNS "Windows.Win32.winmd" "sdk_license.txt")
         get_filename_component(bobMetadataTarget "${BOB_WIN32_METADATA}" DIRECTORY)
         file(COPY "${bobMetadataDir}/Windows.Win32.winmd" "${bobMetadataDir}/sdk_license.txt" DESTINATION "${bobMetadataTarget}")
@@ -73,6 +107,8 @@ endif()
 add_subdirectory(src/runtime)
 add_subdirectory(src/syntax)
 add_subdirectory(src/semantic)
+add_subdirectory(src/tooling)
+add_subdirectory(src/serve)
 add_subdirectory(src/compiler)
 add_subdirectory(src/import)
 add_subdirectory(src/tools/bobc)
@@ -97,7 +133,7 @@ if(BOB_BUILD_BENCHMARKS)
     add_subdirectory(bench)
 endif()
 
-option(BOB_BUILD_TESTS "Build the bobTests GoogleTest executable" ON)
+option(BOB_BUILD_TESTS "Build the bobTests and bobToolingTests GoogleTest executables" ON)
 if(BOB_BUILD_TESTS)
     add_subdirectory(tests)
 endif()

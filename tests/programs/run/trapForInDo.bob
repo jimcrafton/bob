@@ -4,9 +4,9 @@
 program trapForInDo, 0.1.0
 {
     class Careless {
-        msg do: (f: { int32 -> bool }) {
-            f value: 1;
-            f value: 2;
+        msg do: (f: block { int32 -> bool }) {
+            f run: 1;
+            f run: 2;
         }
     }
 

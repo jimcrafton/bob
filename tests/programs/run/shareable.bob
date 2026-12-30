@@ -28,7 +28,7 @@ program shareable, 0.1.0
 
     # A subclass of a shareable class is shareable too.
     @[shareable] class Tally inherits Counter {
-        msg bumpBy: (n: int64) { super bumpBy: n * 10; }
+        @[override] msg bumpBy: (n: int64) { super bumpBy: n * 10; }
     }
 
     @[protocol] class Sink { msg take: (n: int64); }

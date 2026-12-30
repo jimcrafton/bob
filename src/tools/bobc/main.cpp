@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "server.h"
 
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/Path.h>
@@ -24,10 +25,24 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (options.serve) {
+        bob::tooling::Options defaults;
+        defaults.modulePaths = options.modulePaths;
+        defaults.profile = options.profile == bob::driver::Profile::uefi           ? "uefi"
+                           : options.profile == bob::driver::Profile::freestanding ? "freestanding"
+                                                                                    : "hosted";
+        defaults.entry = options.entrySymbol;
+        defaults.reflectMax = options.reflectMax;
+        defaults.contractsOff = options.contractsOff;
+        return bob::serve::runStdio(std::move(defaults));
+    }
+
+    std::string exe = llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&main));
     if (options.runtimeDir.empty()) {
-        std::string exe = llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&main));
         options.runtimeDir = std::string(llvm::sys::path::parent_path(exe));
     }
+    // --make starts this same bobc to compile modules in parallel.
+    options.compilerPath = exe;
 
     bob::driver::Driver driver(llvm::outs(), llvm::errs());
     return driver.run(options);

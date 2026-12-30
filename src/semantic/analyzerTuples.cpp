@@ -185,11 +185,17 @@ void Analyzer::checkDestructuring(const Destructuring* statement)
             }
             requireAssignable(element, type, local->type, "assign");
             noteAssignment(local, type);
+            noteBlockValue(local, nullptr);
             continue;
         }
         if (selfField(element->name) != nullptr) {
             error(element->nameRange, "sema.notAssignable",
                   "a pattern declares or assigns locals; '" + element->name + "' is a field, so take the value into a local and assign it");
+            continue;
+        }
+        if (lookupName(element->name).threadLocal != nullptr) {
+            error(element->nameRange, "sema.notAssignable",
+                  "a pattern declares or assigns locals; '" + element->name + "' is @[threadLocal], so take the value into a local and assign it");
             continue;
         }
         if (lookupName(element->name).constant != nullptr) {
@@ -199,6 +205,7 @@ void Analyzer::checkDestructuring(const Destructuring* statement)
         LocalInfo* local = declareLocal(element->name, type, element, element->nameRange);
         model_.implicitDeclarations.insert(element->id);
         model_.localRefs[element->id] = local;
+        noteBlockValue(local, nullptr);
     }
 }
 

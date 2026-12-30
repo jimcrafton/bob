@@ -39,11 +39,11 @@ import core.collections, 2.0.0;
             return value;
         }
 
-        msg pos -> [int32, int32] {
+        msg pos -> tuple [int32, int32] {
             return x, y;
         }
 
-        msg stats -> [count: int32, label: string] {
+        msg stats -> tuple [count: int32, label: string] {
             return 1, "one";
         }
 
@@ -194,10 +194,10 @@ import core.collections, 2.0.0;
             }
 
             # blocks as values and block messages
-            mx := (a > b) ifTrue: { a } ifFalse: { b };
+            mx := if a > b { a } else { b };
             1 to: 10 do: { [i] z := z + i; };
             items do: { [each] io out println: each; };
-            sq := { [i: int32] i * i };
+            sq := { [i: int32] return i * i; };
 
             # 4.1 overflow attributes
             hh := @[overflow: wrap] (a * 31 + b);

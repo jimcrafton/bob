@@ -1,6 +1,6 @@
 # bob: generics review — 2026-12-23
 
-Written against `fae264e`. Nothing here is built. "Checked" means run through the parser and analyzer (built on Linux). Code generation claims come from reading the source.
+Written against `fae264e`. Generics are built since (2026-12-28), as `semantics.md` § Generics describes. "Checked" means run through the parser and analyzer (built on Linux). Code generation claims come from reading the source.
 
 **The user has decided to build generics. The current design and its decisions are in `bob-proposal-generics.md` (2026-12-26). This document is the background.**
 

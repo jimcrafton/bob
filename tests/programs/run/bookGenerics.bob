@@ -1,0 +1,141 @@
+# expect-exit: 0
+# The examples of The Book of Bob's questions on generics (docs/bob.md, Part 8). Change them together.
+program bookGenerics, 1.0.0
+{
+    generic [T: type] {
+        class Stack {
+            private { items: array of: T; }
+            msg push: (value: T) { items add: value; }
+            msg pop -> T? { if items count = 0 { return nil; } return items removeLast; }
+            msg count -> int64 { return items count; }
+            msg do: (action: block { T -> bool }) {
+                for item in items { if (action run: item) isFalse { return; } }
+            }
+            msg countWhere: (matches: block { T -> bool }) -> int64 {
+                found := 0;
+                for item in items { if matches run: item { found := found + 1; } }
+                return found;
+            }
+        }
+    }
+
+    generic [K: type, V: type] {
+        class Pair { public { key: K; value: V; } }
+    }
+
+    generic [T: type] {
+        class Node { public { value: T; next: Node?; } }
+    }
+
+    generic [T: type] {
+        requires T { msg < (other: T) -> bool; }
+        class SortedList {
+            private { items: array of: T; }
+            msg add: (value: T) {
+                items add: value;
+                i := items count - 1;
+                while i > 0 {
+                    before := items at: i - 1;
+                    if (value < before) isFalse { break; }
+                    items at: i put: before;
+                    i := i - 1;
+                }
+                items at: i put: value;
+            }
+            msg at: (index: int64) -> T { return items at: index; }
+        }
+    }
+
+    generic [T: type, size: int32] {
+        class RingBuffer {
+            private { slots: array of: T? by: [0 to: size - 1]; head: int64; used: int64; }
+            msg push: (value: T) -> bool {
+                if used = size { return false; }
+                slots at: (head + used) % size put: value;
+                used := used + 1;
+                return true;
+            }
+            msg pop -> T? {
+                if used = 0 { return nil; }
+                value := slots at: head % size;
+                head := head + 1;
+                used := used - 1;
+                return value;
+            }
+        }
+    }
+
+    generic [T: type] {
+        requires T { msg rank -> int32; }
+        extends array of: T {
+            msg highest -> T? {
+                best: T? := nil;
+                top: int32 := 0;
+                for each in self {
+                    if best = nil or each rank > top { best := each; top := each rank; }
+                }
+                return best;
+            }
+        }
+    }
+
+    generic [T: type, R: type] {
+        extends array of: T {
+            msg map: (change: block { T -> R }) -> array of: R {
+                result: array of: R;
+                for each in self { result add: (change run: each); }
+                return result;
+            }
+        }
+    }
+
+    class Job {
+        public { title: string; urgency: int32; }
+        msg rank -> int32 { return urgency; }
+    }
+
+    @[alias] type Names := Stack of: string;
+
+    msg main: (args: array) -> int32 {
+        numbers: Stack of: int32;
+        numbers push: 3;
+        numbers push: 40;
+        numbers push: 50;
+        if (numbers countWhere: { [n] return n > 10; }) <> 2 { return 1; }
+        last := numbers pop ifNil: 0;
+        if last <> 50 { return 2; }
+        sum := 0;
+        for n in numbers { sum := sum + n; }
+        if sum <> 43 { return 3; }
+
+        entry: Pair of: [string, int32] := (Entry key: "a" value: 1);
+        same: Pair of: [V: int32, K: string] := entry;
+        if same value <> 1 { return 4; }
+        names: Names;
+        names push: "Ada";
+        if names count <> 1 { return 5; }
+
+        sorted: SortedList of: string;
+        sorted add: "pear";
+        sorted add: "apple";
+        if (sorted at: 0) <> "apple" { return 6; }
+
+        ring: RingBuffer of: [int32, 2];
+        ring push: 1;
+        ring push: 2;
+        if (ring push: 3) { return 7; }
+        if (ring pop ifNil: 0) <> 1 { return 8; }
+
+        jobs := [Job title: "sweep" urgency: 1, Job title: "put out fire" urgency: 9];
+        first := jobs highest;
+        if first = nil { return 9; }
+        if first title <> "put out fire" { return 10; }
+        titles := jobs map: { [job] return job title; };
+        if (titles at: 0) <> "sweep" { return 11; }
+        chain: Chain := Chain value: 1 next: nil;
+        if chain value <> 1 { return 12; }
+        return 0;
+    }
+    @[alias] type Entry := Pair of: [string, int32];
+    @[alias] type Chain := Node of: int32;
+}

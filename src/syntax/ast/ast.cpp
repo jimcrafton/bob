@@ -1,19 +1,34 @@
 #include "ast/ast.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace bob::ast {
 
+const char* visibilityName(Visibility visibility)
+{
+    switch (visibility) {
+    case Visibility::publicScope:
+        return "public";
+    case Visibility::readableScope:
+        return "readable";
+    case Visibility::privateScope:
+        break;
+    }
+    return "private";
+}
+
 namespace {
 
-void addAll(std::vector<ChildRef>& out, const char* role, const std::vector<Node*>& nodes)
+void addAll(ChildList& out, const char* role, const std::vector<Node*>& nodes)
 {
     for (Node* node : nodes) {
         out.push_back({role, node});
     }
 }
 
-void addOne(std::vector<ChildRef>& out, const char* role, Node* node)
+void addOne(ChildList& out, const char* role, Node* node)
 {
     if (node != nullptr) {
         out.push_back({role, node});
@@ -59,12 +74,55 @@ const char* messageKindName(MessageKind kind)
 
 }
 
+AstArena::~AstArena()
+{
+    for (Node* node : nodes_) {
+        if (node != nullptr) {
+            node->~Node();
+        }
+    }
+}
+
+AstArena::AstArena(AstArena&& other)
+    : firstId_(other.firstId_), nodes_(std::exchange(other.nodes_, {})), chunks_(std::exchange(other.chunks_, {})),
+      used_(std::exchange(other.used_, 0)), chunkSize_(std::exchange(other.chunkSize_, 0))
+{
+}
+
+AstArena& AstArena::operator=(AstArena&& other)
+{
+    AstArena taken(std::move(other));
+    std::swap(firstId_, taken.firstId_);
+    nodes_.swap(taken.nodes_);
+    chunks_.swap(taken.chunks_);
+    std::swap(used_, taken.used_);
+    std::swap(chunkSize_, taken.chunkSize_);
+    return *this;
+}
+
+// Chunks grow with the arena, so the many small units (an interface, an editor's snippet) stay small.
+void* AstArena::place(size_t size)
+{
+    constexpr size_t alignment = alignof(std::max_align_t);
+    constexpr size_t smallest = 4096;
+    constexpr size_t largest = 1024 * 1024;
+    size = (size + alignment - 1) / alignment * alignment;
+    if (used_ + size > chunkSize_) {
+        chunkSize_ = std::min(largest, std::max(smallest, chunkSize_ * 2));
+        chunks_.push_back(std::make_unique_for_overwrite<std::byte[]>(chunkSize_));
+        used_ = 0;
+    }
+    void* at = chunks_.back().get() + used_;
+    used_ += size;
+    return at;
+}
+
 Node* AstArena::byId(NodeId id) const
 {
     if (id < firstId_ || id - firstId_ >= nodes_.size()) {
         return nullptr;
     }
-    return nodes_[id - firstId_].get();
+    return nodes_[id - firstId_];
 }
 
 const char* nodeKindName(NodeKind kind)
@@ -86,6 +144,12 @@ const char* nodeKindName(NodeKind kind)
         return "Record";
     case NodeKind::extendsDecl:
         return "Extends";
+    case NodeKind::genericDecl:
+        return "Generic";
+    case NodeKind::genericParam:
+        return "GenericParam";
+    case NodeKind::requiresDecl:
+        return "Requires";
     case NodeKind::enumDecl:
         return "Enum";
     case NodeKind::enumMember:
@@ -178,6 +242,10 @@ const char* nodeKindName(NodeKind kind)
         return "CaseEntry";
     case NodeKind::attributedExpr:
         return "AttributedExpr";
+    case NodeKind::ifExpr:
+        return "IfExpr";
+    case NodeKind::caseExpr:
+        return "CaseExpr";
     case NodeKind::typeName:
         return "Type";
     case NodeKind::optionalType:
@@ -196,9 +264,9 @@ const char* nodeKindName(NodeKind kind)
     return "Unknown";
 }
 
-std::vector<ChildRef> childrenOf(const Node* node)
+ChildList childrenOf(const Node* node)
 {
-    std::vector<ChildRef> out;
+    ChildList out;
     if (node == nullptr) {
         return out;
     }
@@ -243,6 +311,19 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addAll(out, "member", n->members);
         break;
     }
+    case NodeKind::genericDecl: {
+        auto n = static_cast<const GenericDecl*>(node);
+        addAll(out, "param", n->params);
+        addAll(out, "item", n->items);
+        break;
+    }
+    case NodeKind::genericParam:
+        addOne(out, "type", static_cast<const GenericParam*>(node)->valueType);
+        break;
+    case NodeKind::requiresDecl:
+        addOne(out, "base", static_cast<const RequiresDecl*>(node)->base);
+        addAll(out, "message", static_cast<const RequiresDecl*>(node)->messages);
+        break;
     case NodeKind::enumDecl: {
         auto n = static_cast<const EnumDecl*>(node);
         addOne(out, "storage", n->storageType);
@@ -336,7 +417,8 @@ std::vector<ChildRef> childrenOf(const Node* node)
         auto n = static_cast<const ForStmt*>(node);
         addAll(out, "pattern", n->pattern);
         if (n->lowered != nullptr) {
-            // The lowered send holds the type and the body's statements in its block.
+            // The body's statements live in the lowered send's block.
+            addOne(out, "type", n->variableType);
             addOne(out, "iterable", n->iterable);
             addOne(out, "lowered", n->lowered);
             break;
@@ -391,6 +473,10 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::keywordSend: {
         auto n = static_cast<const KeywordSend*>(node);
+        if (n->isType) {
+            addOne(out, "type", n->type);
+            break;
+        }
         addOne(out, "receiver", n->receiver);
         addAll(out, "argument", n->arguments);
         break;
@@ -403,6 +489,16 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::attributedExpr:
         addOne(out, "expression", static_cast<const AttributedExpr*>(node)->expression);
+        break;
+    case NodeKind::ifExpr: {
+        auto n = static_cast<const IfExpr*>(node);
+        addOne(out, "condition", n->condition);
+        addOne(out, "then", n->thenValue);
+        addOne(out, "else", n->elseValue);
+        break;
+    }
+    case NodeKind::caseExpr:
+        addOne(out, "cases", static_cast<const CaseExpr*>(node)->cases);
         break;
     case NodeKind::optionalType:
         addOne(out, "inner", static_cast<const OptionalType*>(node)->inner);
@@ -501,6 +597,15 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::recordDecl:
         out.push_back({"name", static_cast<const RecordDecl*>(node)->name});
         break;
+    case NodeKind::genericParam: {
+        auto n = static_cast<const GenericParam*>(node);
+        out.push_back({"name", n->name});
+        out.push_back({"kind", n->valueType == nullptr ? "type" : "value"});
+        break;
+    }
+    case NodeKind::requiresDecl:
+        out.push_back({"name", static_cast<const RequiresDecl*>(node)->param});
+        break;
     case NodeKind::enumDecl:
         out.push_back({"name", static_cast<const EnumDecl*>(node)->name});
         break;
@@ -511,7 +616,7 @@ std::vector<Property> propertiesOf(const Node* node)
         out.push_back({"name", static_cast<const TypeAliasDecl*>(node)->name});
         break;
     case NodeKind::fieldGroup:
-        out.push_back({"visibility", static_cast<const FieldGroup*>(node)->visibility == Visibility::publicScope ? "public" : "private"});
+        out.push_back({"visibility", visibilityName(static_cast<const FieldGroup*>(node)->visibility)});
         break;
     case NodeKind::fieldDecl:
         out.push_back({"name", static_cast<const FieldDecl*>(node)->name});
@@ -604,11 +709,20 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::typeMessage:
         out.push_back({"selector", static_cast<const TypeMessage*>(node)->selector});
         break;
-    case NodeKind::blockType:
-        if (static_cast<const BlockType*>(node)->cFunction) {
+    case NodeKind::blockType: {
+        auto n = static_cast<const BlockType*>(node);
+        if (n->cFunction) {
             out.push_back({"cFunction", "true"});
         }
+        if (!n->labels.empty()) {
+            std::string labels;
+            for (size_t i = 0; i < n->labels.size(); ++i) {
+                labels += (i == 0 ? "" : ",") + n->labels[i];
+            }
+            out.push_back({"labels", labels});
+        }
         break;
+    }
     case NodeKind::forStmt:
         if (!static_cast<const ForStmt*>(node)->variable.empty()) {
             out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
@@ -650,12 +764,15 @@ std::vector<Property> propertiesOf(const Node* node)
         }
         break;
     case NodeKind::ifStmt:
+    case NodeKind::ifExpr:
+    case NodeKind::caseExpr:
     case NodeKind::whileStmt:
     case NodeKind::loopStmt:
     case NodeKind::breakStmt:
     case NodeKind::continueStmt:
     case NodeKind::caseStmt:
     case NodeKind::extendsDecl:
+    case NodeKind::genericDecl:
     case NodeKind::assignment:
     case NodeKind::returnStmt:
     case NodeKind::failStmt:
@@ -742,9 +859,17 @@ void linkParents(Node* root)
     while (!pending.empty()) {
         Node* node = pending.back();
         pending.pop_back();
-        for (const ChildRef& child : childrenOf(node)) {
-            child.node->parent = node;
-            pending.push_back(child.node);
+        const auto link = [&] {
+            for (const ChildRef& child : childrenOf(node)) {
+                child.node->parent = node;
+                pending.push_back(child.node);
+            }
+        };
+        link();
+        if (auto send = nodeCast<KeywordSend>(node); send != nullptr && send->type != nullptr) {
+            send->isType = !send->isType;   // the other reading, which may turn out to be the right one
+            link();
+            send->isType = !send->isType;
         }
     }
 }

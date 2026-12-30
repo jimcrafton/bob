@@ -58,7 +58,7 @@ struct BobConformance {
 // Introspection metadata (reflection level `introspect` and above). Each class
 // lists only what it declares itself; readers walk the superclass chain.
 // `typeKey` identifies the field's type for `get:of:` (class types are
-// qualified by their unit); `ownership` is 0 strong, 1 weak, 2 unowned.
+// qualified by their unit); `ownership` is 0 strong, 1 weak, 2 unowned; `readOnly` is 1 in `readable { }`.
 struct BobFieldEntry {
     const struct BobString* name;
     const struct BobString* typeName;
@@ -66,7 +66,7 @@ struct BobFieldEntry {
     uint64_t offset;
     uint64_t size;
     uint32_t ownership;
-    uint32_t reserved;
+    uint32_t readOnly;
 };
 
 // `signatureKey` is the argument type keys and the result's, "int64,string>bool"
@@ -98,6 +98,19 @@ struct BobClassMeta {
     uint32_t reserved;
 };
 
+// An entry of the section `bob::abi::classLinkSection`.
+struct BobClassLink {
+    struct BobClass* cls;
+    struct BobClass* const* superclass;
+    // The superclass's vtable slots and class-side message slots. Those null in `cls` are
+    // inherited, and set from the superclass.
+    uint32_t vtableSlots;
+    uint32_t classSlots;
+    // How many superclasses it has: they're linked first.
+    uint32_t depth;
+    uint32_t reserved;
+};
+
 // One per class, emitted by the compiler as a mutable global. The vtable (one
 // implementation pointer per slot) follows the fixed part.
 struct BobClass {
@@ -119,6 +132,9 @@ struct BobClass {
     // linked into several images that share a runtime has a copy of its classes in each;
     // class identity matches the copies up by this.
     const char* identity;
+    // For sends to a class that may be one of several (`self`, `Class of: C`); null without a super- or
+    // subclass. `fields` and `inits`, which construct one, then a slot per class-side message (null unless it's overridden).
+    void* const* classTable;
     // void* vtable[];
 };
 
@@ -135,6 +151,15 @@ struct BobElementType {
     uint32_t reserved;
     bool (*equals)(const void* a, const void* b);
     uint64_t (*hash)(const void* element);
+};
+
+// A `@[threadLocal]` variable, one mutable global in the image that declares it. `slot` is its
+// place in each thread's table, given on first use (0 before); `make` writes a new value (+1).
+struct BobThreadLocal {
+    volatile uint32_t slot;
+    uint32_t reserved;
+    const BobElementType* type;
+    void (*make)(void* value);
 };
 
 // A string's heap buffer. Its bytes are always valid UTF-8. Literals are immortal
@@ -241,9 +266,8 @@ struct BobMutex {
 
 struct BobTask {
     BobObjectHeader header;
-    volatile uint32_t done;
+    uint32_t done;   // a Signal (core/waiting.h)
     uint32_t resultSize;
-    int64_t event;
     void (*run)(void* task);
     void* function;
     void* environment;
@@ -253,7 +277,28 @@ struct BobTask {
     const char* what;
     // The pool it was queued on: null for the default pool and its own thread.
     void* pool;
+    // The native handle of its own thread, open as long as the task; 0 without one.
+    int64_t threadHandle;
+    // The executor it was sent to, and the next task waiting there.
+    struct BobExecutor* executor;
+    void* nextQueued;
     uint8_t result[8];
+};
+
+// `@[executor] ui;` (core/executors.cpp): the compiler makes one with its name, the rest 0.
+struct BobExecutor {
+    const char* name;
+    volatile uint32_t guard;
+    volatile uint32_t state;
+    uint64_t owner;     // the thread in its `run:`
+    volatile uint32_t arrivals;   // goes up with each task and `stop`, for `runUntilStopped`
+    volatile uint32_t sleeping;   // whether that waits for one
+    void* first;        // the tasks waiting (BobTask)
+    void* last;
+    uint64_t count;
+    void (*wakeFunction)(void* environment);   // the `wakeWith:` block
+    void* wakeEnvironment;
+    uint64_t stopped;
 };
 
 extern BobClass bobStringClass;
@@ -266,22 +311,34 @@ extern BobClass bobTaskClass;
 namespace bob::abi {
 
 inline constexpr uint32_t objectHeaderSize = 16;
-inline constexpr uint32_t classVtableOffset = 80;
+inline constexpr uint32_t classTableOffset = 80;
+inline constexpr uint32_t classVtableOffset = 88;
+// Class table slots before those of the class-side messages.
+inline constexpr uint32_t classTableFields = 0;
+inline constexpr uint32_t classTableInits = 1;
+inline constexpr uint32_t classTableFirstMessage = 2;
 // FieldMeta { name, typeName, offset, size } and MessageMeta { selector,
 // argumentTypes, resultType }: the fields of the synthesized classes behind
 // `c fields` / `T meta fields` and `c messages`, after the object header.
 inline constexpr uint32_t metaFirstFieldOffset = 16;
 // Classes at `invoke` are listed for `Class named:`: every module puts a pointer
-// to each in the COFF section `.bobcls$m`; the runtime brackets them with
-// `.bobcls$a` and `.bobcls$z`, so the linker builds the program-wide list.
+// to each in one section, so the linker builds the program-wide list. In COFF the
+// runtime brackets `.bobcls$m` with `.bobcls$a` and `.bobcls$z`; in ELF the linker
+// defines `__start_bobcls` and `__stop_bobcls` (platform/classRegistry.h).
 inline constexpr const char* classRegistrySection = ".bobcls$m";
+inline constexpr const char* elfClassRegistrySection = "bobcls";
+// A class with a superclass in another DLL starts without what it inherits: a constant can't
+// hold an imported address, and another version of the DLL may override more. Each has a
+// BobClassLink here, bracketed the same way, which the image's entry gives to bobLinkClasses.
+inline constexpr const char* classLinkSection = ".bobsup$m";
 inline constexpr uint32_t stringCountOffset = 16;
 inline constexpr uint32_t stringBytesOffset = 24;
 inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
-inline constexpr uint32_t taskFunctionOffset = 40;
-inline constexpr uint32_t taskEnvironmentOffset = 48;
-inline constexpr uint32_t taskResultOffset = 88;
+inline constexpr uint32_t taskFunctionOffset = 32;
+inline constexpr uint32_t taskEnvironmentOffset = 40;
+inline constexpr uint32_t taskResultOffset = 104;
+inline constexpr uint32_t executorSize = 80;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;
 // A @[mutex] field is stored as { BobMutex, value }; a @[spinLock] one as { lock word (8 bytes), value }.
@@ -290,4 +347,5 @@ inline constexpr uint32_t spinLockSize = 8;
 
 }
 
+static_assert(sizeof(BobClass) == bob::abi::classVtableOffset);
 static_assert(sizeof(BobMutex) == bob::abi::mutexSize);

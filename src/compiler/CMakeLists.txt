@@ -3,6 +3,20 @@ llvm_map_components_to_libnames(bobLlvmLibs
     x86codegen x86asmparser x86desc x86info
 )
 
+# compilerId(), as src/tooling/CMakeLists.txt does for frontEndId().
+include("${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake")
+bobCompilerSources(bobCompilerFiles "${PROJECT_SOURCE_DIR}/src" CONFIGURE_DEPENDS)
+string(SHA256 bobCompilerList "${bobCompilerFiles}")
+list(TRANSFORM bobCompilerFiles PREPEND "${PROJECT_SOURCE_DIR}/src/")
+set(bobCompilerIdSource "${CMAKE_CURRENT_BINARY_DIR}/compilerId.cpp")
+add_custom_command(OUTPUT "${bobCompilerIdSource}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}/src" "-DLLVM_VERSION=${LLVM_PACKAGE_VERSION}"
+            "-DOUTPUT=${bobCompilerIdSource}" "-DFILE_LIST=${bobCompilerList}" -P "${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake"
+    DEPENDS ${bobCompilerFiles} "${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake" "${PROJECT_SOURCE_DIR}/cmake/frontEndId.cmake"
+    COMMENT "Hashing bobc's sources"
+    VERBATIM
+)
+
 add_library(bobCompiler STATIC
     codegen/codeGenerator.cpp
     codegen/codegenContainers.cpp
@@ -21,31 +35,44 @@ add_library(bobCompiler STATIC
     codegen/codegenExtern.cpp
     codegen/codegenAggregates.cpp
     codegen/codegenContracts.cpp
+    codegen/codegenDebug.cpp
+    codegen/codegenDebugTypes.cpp
+    codegen/debugInfo.cpp
+    codegen/natvis.cpp
+    codegen/uniqueArrays.cpp
     compiletime/evaluator.cpp
     driver/driver.cpp
     driver/driverOptions.cpp
+    driver/explainGenerics.cpp
     driver/importLibrary.cpp
     driver/linker.cpp
+    driver/natvisFile.cpp
     driver/objectEmitter.cpp
+    driver/phaseTimes.cpp
+    driver/programRecord.cpp
     driver/toolchain.cpp
+    "${bobCompilerIdSource}"
 )
 
 target_include_directories(bobCompiler PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/src/shared"
 )
+# problems.h, for --diagnostics=json.
+target_include_directories(bobCompiler PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
 target_include_directories(bobCompiler SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
 
 separate_arguments(bobLlvmDefinitions NATIVE_COMMAND "${LLVM_DEFINITIONS}")
-target_compile_definitions(bobCompiler
-    PUBLIC ${bobLlvmDefinitions}
-    PRIVATE BOB_VERSION_STRING="${PROJECT_VERSION}"
-)
+target_compile_definitions(bobCompiler PUBLIC ${bobLlvmDefinitions})
 if(BOB_LLD_LINK)
     target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_LINKER="${BOB_LLD_LINK}")
+endif()
+
+if(BOB_LD_LLD)
+    target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_ELF_LINKER="${BOB_LD_LLD}")
 endif()
 
 target_compile_options(bobCompiler PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
 # C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h); /external:W0 doesn't cover backend warnings.
 target_compile_options(bobCompiler PRIVATE /wd4702)
-target_link_libraries(bobCompiler PUBLIC bobSemantic bobrtHosted ${bobLlvmLibs})
+target_link_libraries(bobCompiler PUBLIC bobSemantic bobTooling bobServe bobrtHosted ${bobLlvmLibs})
