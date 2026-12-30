@@ -240,10 +240,10 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | ID | Task | Source |
 |---|---|---|
 | P31-01 ✅ | Both suites run, debug and release, and recorded in the tracker. **Done 2026-12-29** (`308fcba`: bobTests 1031/1031, bobToolingTests 155/155) | RV step 0 |
-| P31-02 | CI, a Windows job: build and both suites | RV step 0; I6 |
-| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. The job exists (`.github/workflows/linux.yml`, LX-02) and runs bobToolingTests; the sanitizers, the corpus and the fuzzing are missing. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
+| P31-02 | CI, a Windows job: build and both suites. Written 2026-12-29 (`.github/workflows/windows.yml`, release only, with an LLVM of its own); done when its first run on GitHub passes | RV step 0; I6 |
+| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. Written 2026-12-29 as two more jobs in `.github/workflows/linux.yml`, and tried in WSL; done when their first run on GitHub passes. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
 | P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang in CI; GCC isn't refused, but isn't tried in CI | RV step 0; I8 |
-| P31-05 | `EXPECTED_HASH` on the metadata download in `CMakeLists.txt` | RV step 0; S9 |
+| P31-05 ✅ | A hash check on the metadata download in `CMakeLists.txt`. **Done 2026-12-29**, with `file(SHA256)`: `EXPECTED_HASH` also stops configuring when there's no network | RV step 0; S9 |
 | P31-06 ✅ | README. **Done 2026-12-28** (`36ef08c`) | RV step 0 |
 | P31-07 | A licence for bob (the user picks which) | RV step 0 |
 

@@ -814,6 +814,27 @@ TEST(ToolingThreads, FourWorkspacesAnswerAsOneDoes)
     }
 }
 
+TEST(Tooling, RunProgramsHaveNoErrors)
+{
+    int programs = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / "run")) {
+        if (entry.path().extension() != ".bob") {
+            continue;
+        }
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::ostringstream text;
+        text << in.rdbuf();
+        const std::string path = entry.path().generic_string();
+        Workspace workspace;
+        workspace.open(path, text.str(), 1);
+        for (const auto& problem : workspace.diagnostics(path)) {
+            EXPECT_NE(problem.severity, bob::tooling::Severity::error) << path << ": " << problem.message;
+        }
+        ++programs;
+    }
+    EXPECT_GT(programs, 150);
+}
+
 TEST(Tooling, ASessionOutlivesItsDocument)
 {
     std::shared_ptr<const bob::query::Session> before;

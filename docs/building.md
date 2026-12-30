@@ -11,7 +11,7 @@
 
 Debug builds of bob must link against the **Debug** LLVM build and Release builds against the **Release** build. MSVC's debug and release C runtimes and STL layouts can't be mixed, which is why the presets point at different LLVM roots.
 
-The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases works as the Release root (it includes `lib/cmake/llvm`; the `LLVM-<version>-win64.exe` installer does not). LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
+The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. `.github/workflows/windows.yml` has the commands to build a small Release LLVM from source. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
 
 ## Presets
 | Preset | Build type | LLVM root |
@@ -113,9 +113,25 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
-`.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if
-anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the
-runtime for Windows and `bobTests` still need MSVC.
+The first two also run in [CI](#ci). The compiler, the runtime for Windows and `bobTests` still need MSVC.
+
+## CI
+GitHub runs these on every push and pull request:
+
+| Job | What it does |
+|---|---|
+| `windows` | `x64-release` and both suites. No debug build: that needs a second LLVM. |
+| `linux`, runtime | the runtime for Linux programs, debug and release, and its tests, also on glibc 2.34. Fails if anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
+| `linux`, tooling | the tooling libraries with clang, and `bobToolingTests` |
+| `linux`, sanitizers | `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer. `Tooling.RunProgramsHaveNoErrors` analyzes every `run` program |
+| `linux`, fuzz | five minutes of [fuzzing](#fuzzing), with four processes. An input that fails is kept as the run's `fuzz-found` artifact |
+
+- **The Windows job builds its own LLVM**, with the runner's MSVC, for the reason under
+  [LLVM and the MSVC version](#llvm-and-the-msvc-version), and caches it. It builds again when the runner gets a new MSVC,
+  when `LLVM_VERSION` in `windows.yml` changes, or when GitHub has dropped the cache (after a week without use).
+- **To change what goes into that LLVM**, also raise the number at the end of the cache's `key`.
+- **Skipped in the Windows job:** what needs WSL, QEMU or the bundled Python, so programs for Linux run only on a
+  developer's machine.
 
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
@@ -222,7 +238,7 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). Both tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
 
-bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
+bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. Configuring stops if the package isn't the one `BOB_WIN32_METADATA_SHA256` names; change both together. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
 
 The `bob` Python module (`bob.cp313-win_amd64.pyd`) is built when `3rdparty/python` holds a Python 3.13 x64 with `include/` and `libs/` (python-build-standalone, not tracked; copy it in, as for curvy). Without it, the module is skipped and so is `Python.ModuleScriptPasses`. See `docs/python.md`.
 
@@ -249,6 +265,8 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
 - A crash is written to `out/fuzz/found`. Run `bobFuzz.exe <file>` to see it, and `-minimize_crash=1` to shrink it. Each one becomes a
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
+- **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
+  `ulimit -s 65536` first, because the sanitizers' stack frames are large. `linux.yml` has the whole command.
 
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:

@@ -1,6 +1,6 @@
 # The Linux port (docs/bob-proposal-linux-port.md): the runtime for Linux programs and the tooling libraries
-# build with clang on Linux, and their tests pass there. The Windows suites run on the developer's machine
-# (docs/building.md).
+# build with clang on Linux, and their tests pass there. The tooling libraries also run under the sanitizers and
+# the fuzzer (docs/building.md, "CI").
 name: linux
 
 on:
@@ -65,3 +65,57 @@ jobs:
         run: cmake --build out/build/linux-tooling
       - name: bobToolingTests
         run: out/build/linux-tooling/bin/bobToolingTests --gtest_brief=1
+
+  sanitizers:
+    name: tooling libraries under ASan and UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+          pip install --user "cmake>=3.30"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: >
+          cmake -S . -B out/build/linux-sanitizers -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all"
+      - name: Build
+        run: cmake --build out/build/linux-sanitizers --target bobToolingTests
+      - name: bobToolingTests, with the run programs
+        run: out/build/linux-sanitizers/bin/bobToolingTests --gtest_brief=1
+
+  fuzz:
+    name: five minutes of fuzzing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+          pip install --user "cmake>=3.30"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: cmake --preset linux-fuzz
+        working-directory: tests/fuzz
+      - name: Build
+        run: cmake --build --preset linux-fuzz
+        working-directory: tests/fuzz
+      - name: Fuzz
+        run: |
+          ulimit -s 65536
+          mkdir -p out/fuzz/corpus out/fuzz/found
+          out/build/linux-fuzz/bobFuzz out/fuzz/corpus tests/fuzz/seeds tests/programs/run -dict=tests/fuzz/bob.dict \
+            -artifact_prefix=out/fuzz/found/ -max_len=20000 -timeout=60 -rss_limit_mb=3000 -max_total_time=300 \
+            -fork=4 -ignore_ooms=0 -ignore_timeouts=0
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-found
+          path: out/fuzz/found
+          if-no-files-found: ignore
