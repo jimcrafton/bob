@@ -1,0 +1,102 @@
+# expect-exit: 0
+# A C library's `pthread_key` destructor may call bob as a thread ends (docs/semantics.md "Threads that C
+# started"), on bob's threads and on C's, before bob's own clean-up and after it.
+program threadEndCallbacks, 1.0.0
+{
+    type Ended := cFunction { uint64 };
+    type Body := cFunction { uint64 -> uint64 };
+    type OnSemaphore := cFunction { uint64 -> int32 };
+    type MakeSemaphore := cFunction { uint64, int32, uint32 -> int32 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "pthread_join"] msg join: (thread: uint64) result: (result: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "pthread_key_create"] msg createKey: (key: pointer to: uint32) ended: (ended: Ended) -> int32;
+    @[extern: "C", symbol: "pthread_setspecific"] msg set: (key: uint32) to: (value: uint64) -> int32;
+
+    # A function of libc's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0 name: name;
+        check that: found <> 0;
+        return found;
+    }
+    # `name` is sem_post, sem_wait or sem_trywait, which answer 0 when it's done.
+    unsafe msg semaphore: (semaphore: uint64) do: (name: string) -> bool {
+        call := OnSemaphore fromValue: (self libc: name);
+        check that: call <> nil;
+        return (call run: semaphore) = 0;
+    }
+    # In `room`, the 32 bytes of a sem_t.
+    unsafe msg makeSemaphore: (room: uint64) {
+        make := MakeSemaphore fromValue: (self libc: "sem_init");
+        check that: make <> nil;
+        check that: (make run: [room, 0, 0]) = 0;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    @[shareable] class Watcher {
+        public { gone: uint64 := 0; }
+        msg destroy { unsafe (threadEndCallbacks semaphore: gone do: "sem_post"); }
+    }
+    @[threadLocal] watcher: Watcher?;
+    record Library { key: uint32; gone: uint64; }
+
+    # What the library's destructor does: ordinary work, and a value of the thread's own.
+    msg cleanUp: (gone: uint64) {
+        watcher := Watcher gone: gone;
+        words: array of: string;
+        for i in 1 to: 200 { words add: "a string that isn't kept inline " + i printString; }
+        check that: words count = 200;
+    }
+
+    msg begin: (at: uint64) {
+        unsafe {
+            library: pointer to: Library := at asPointer;
+            check that: (self set: library.key to: library.gone) = 0;
+        }
+    }
+
+    unsafe msg newKey -> uint32 {
+        key: uint32 := 0;
+        check that: (self createKey: key address ended: { [value] threadEndCallbacks cleanUp: value; }) = 0;
+        return key;
+    }
+
+    # Each thread's value is released: the destructor's own, however late it was made.
+    msg endThreads: (key: uint32) gone: (gone: uint64) {
+        library := Library key: key gone: gone;
+        unsafe {
+            at := library address asUIntPtr asUInt64;
+            for i in 1 to: 20 {
+                t := { self begin: at; return i; } startOnNewThread;
+                check that: t wait = i;
+                check that: (self semaphore: gone do: "sem_wait");
+            }
+            for i in 1 to: 20 {
+                thread := self startThread: { [at] threadEndCallbacks begin: at; return 0; } argument: at;
+                check that: (self join: thread result: 0) = 0;
+                check that: (self semaphore: gone do: "sem_trywait");
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        room: array of: uint64 by: [0 to: 3];
+        unsafe {
+            gone := room address asUIntPtr asUInt64;
+            self makeSemaphore: gone;
+            # glibc goes by key: this one comes before bob's, which it makes for the first C thread, and the next
+            # one after it.
+            before := self newKey;
+            self endThreads: before gone: gone;
+            after := self newKey;
+            check that: after > before;
+            self endThreads: after gone: gone;
+            check that: (self semaphore: gone do: "sem_trywait") isFalse;
+        }
+        return 0;
+    }
+}

@@ -37,22 +37,14 @@ struct ProgramCase {
     int optLevel = 0;
 };
 
-// The programs that don't run on Linux yet, and the task of the Linux port (docs/roadmap.md) that each waits for.
+// The programs of `run` that don't run on Linux yet, and the task of the Linux port (docs/roadmap.md) that each waits for.
 struct NotYet {
     const char* program;
     const char* task;
 };
 
 constexpr NotYet notOnLinuxYet[] = {
-    {"foreignThreadAtExit", "LX-10"},   // calls Windows
-    {"foreignThreads", "LX-10"},
-    {"nativeHandles", "LX-10"},
-    {"threadEndCallbacks", "LX-10"},
-    {"threadIds", "LX-10"},
-    {"threadOptions", "LX-10"},
-    {"trapForeignThread", "LX-10"},
-    {"externC", "LX-12"},   // records by value to C
-    {"payloadEnumsManaged", "LX-12"},
+    {"payloadEnumsManaged", "LX-12"},   // records by value to C
 };
 
 std::string readText(const std::filesystem::path& path)
@@ -88,11 +80,11 @@ std::string readFileOrEmpty(const std::string& path)
     return buffer ? std::string((*buffer)->getBuffer()) : std::string();
 }
 
-std::vector<ProgramCase> programCases()
+std::vector<ProgramCase> programCases(const char* folder = "run")
 {
     std::vector<ProgramCase> cases;
     std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / "run")) {
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / folder)) {
         if (entry.path().extension() == ".bob") {
             files.push_back(entry.path());
         }
@@ -105,12 +97,17 @@ std::vector<ProgramCase> programCases()
     return cases;
 }
 
+// Those of `run`, but a program that calls Windows has its Linux version in `runLinux`, under the same name.
 std::vector<ProgramCase> linuxProgramCases()
 {
+    const std::vector<ProgramCase> versions = programCases("runLinux");
     std::vector<ProgramCase> cases = programCases();
-    std::erase_if(cases, [](const ProgramCase& program) {
-        return std::ranges::any_of(notOnLinuxYet, [&](const NotYet& entry) { return program.path.stem() == entry.program; });
+    std::erase_if(cases, [&](const ProgramCase& program) {
+        const std::filesystem::path name = program.path.stem();
+        return std::ranges::any_of(notOnLinuxYet, [&](const NotYet& entry) { return name == entry.program; }) ||
+               std::ranges::any_of(versions, [&](const ProgramCase& version) { return name == version.path.stem(); });
     });
+    cases.insert(cases.end(), versions.begin(), versions.end());
     return cases;
 }
 

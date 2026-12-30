@@ -64,6 +64,7 @@ GLIBC_2.34 {
         __libc_start_main;
         dlerror;
         dlopen;
+        dlsym;
         pthread_attr_setstacksize;
         pthread_cond_clockwait;
         pthread_create;

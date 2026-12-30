@@ -1,0 +1,62 @@
+# expect-exit: 0
+# expect-stderr: bob->C
+# Records by value, and integers and `bool` smaller than 32 bits, come with LX-12.
+program externC, 0.1.0
+{
+    record Triple { a: int32; b: int32; c: int32; }
+    type Combine := cFunction { int32, int32 -> int32 };
+
+    # Real C: glibc's, and bobrt's C runtime.
+    class LibC {
+        @[extern: "C"] msg write: (file: int32) bytes: (bytes: pointer to: uint8) count: (count: uint64) -> int64;
+        @[extern: "C"] msg memset: (dst: pointer to: uint8) value: (value: int32) count: (count: uint64) -> [pointer to: uint8]?;
+        @[extern: "C"] msg memcmp: (a: pointer to: uint8) b: (b: pointer to: uint8) count: (count: uint64) -> int32;
+    }
+
+    # Exports: bob code that C can call under these names.
+    @[extern: "C"] msg bobSpread: (t: pointer to: Triple) by: (by: int32) { unsafe { t.a := t.a + by; t.b := t.b + by; t.c := t.c + by; } }
+    @[extern: "C"] msg bobApply: (f: Combine) x: (x: int32) y: (y: int32) -> int32 { return unsafe (f run: [x, y]); }
+    # More than the six integers and eight reals that registers hold.
+    @[extern: "C"] msg bobMix: (a: int64) b: (b: real64) c: (c: int32) d: (d: real32) e: (e: uint64) f: (f: int64) g: (g: int64) h: (h: int64) i: (i: int64) j: (j: real64) k: (k: int32) -> real64 {
+        return a asReal64 + b * 2.0 + c asReal64 * 3.0 + d asReal64 * 4.0 + e asReal64 * 5.0 + f asReal64 * 6.0 + g asReal64 * 7.0 + h asReal64 * 8.0 + i asReal64 * 9.0 + j * 10.0 + k asReal64 * 11.0;
+    }
+
+    # The same symbols imported back, so these calls go through the C ABI both ways.
+    @[extern: "C", symbol: "bobSpread"] msg cSpread: (t: pointer to: Triple) by: (by: int32);
+    @[extern: "C", symbol: "bobApply"] msg cApply: (f: Combine) x: (x: int32) y: (y: int32) -> int32;
+    @[extern: "C", symbol: "bobMix"] msg cMix: (a: int64) b: (b: real64) c: (c: int32) d: (d: real32) e: (e: uint64) f: (f: int64) g: (g: int64) h: (h: int64) i: (i: int64) j: (j: real64) k: (k: int32) -> real64;
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            t := Triple a: 1 b: 2 c: 3;
+            self cSpread: t address by: 10;
+            check that: t.a = 11 and t.b = 12 and t.c = 13;
+            check that: (self cApply: { [a, b] return a * b; } x: 6 y: 7) = 42;
+            check that: (self cMix: 1 b: 2.0 c: 3 d: 4.0 e: 5 f: 6 g: 7 h: 8 i: 9 j: 10.0 k: 11) = 506.0;
+
+            buffer: array of: uint8 by: [0 to: 3];
+            other: array of: uint8 by: [0 to: 3];
+            p: pointer to: uint8 := buffer address asPointer;
+            q: pointer to: uint8 := other address asPointer;
+            LibC memset: p value: 7 count: 4;
+            check that: (buffer at: 3) = 7;
+            check that: (LibC memcmp: p b: q count: 4) > 0;
+
+            message := "bob->C";
+            text: array of: uint8 by: [0 to: 15];
+            i := 0;
+            for b in message bytes {
+                text at: i put: b;
+                i := i + 1;
+            }
+            check that: (LibC write: 2 bytes: text address asPointer count: message bytes count asUInt64) = message bytes count;
+        }
+
+        # A C function held in an optional, compared with nil and unwrapped.
+        f: cFunction { int32, int32 -> int32 }? := nil;
+        check that: f = nil;
+        f := { [a, b] return a - b; };
+        f ifNotNil: { [g] check that: unsafe (g run: [9, 4]) = 5; };
+        return 0;
+    }
+}
