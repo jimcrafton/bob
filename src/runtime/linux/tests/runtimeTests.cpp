@@ -161,6 +161,7 @@ int main(int argc, char** argv)
           "bob: '(unnamed class: reflect level 'none')' doesn't understand 'x'\nbob: runtime trap: message not understood\n");
     check("files", runFiles(), 0, end, "");
     check("clocks", run({"clocks"}), 0, end, "");
+    check("threads", run({"threads"}), 0, end, "");
     check("input", run({"input"}, Reader::all, "/proc/version"), 0, contentsOf("/proc/version") + end, "");
     check("no input", run({"input"}), 0, end, "");
     const std::string beside = std::filesystem::path(program).parent_path().string() + "/";

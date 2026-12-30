@@ -1671,6 +1671,13 @@ Tasks run: { [group]
   - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
   - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
 - **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`. In compile-time code the messages are `sema.invalidThread`.
+- **On Linux:**
+  - **`name`** keeps 15 bytes: a longer one is cut, never inside a character.
+  - **`stackSize`** is rounded up to 64 KB. 0 gives what `ulimit -s` says, usually 8 MB.
+  - **`priority`:** `idle` is `SCHED_IDLE`, `low` adds 10 to the nice value, `high` takes 10 off, and `realtime` is `SCHED_FIFO`. One the system refuses traps (`threadNotStarted`): `high` and `realtime` usually need `CAP_SYS_NICE`, or a raised `ulimit -e` or `ulimit -r`.
+  - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
+  - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
+  - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
@@ -1708,6 +1715,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **It's a real handle**, never the pseudo handle of `GetCurrentThread`, so another thread can use it. Threads that C code started have one too.
 - **`NativeThread`** is made on first use, as `File` is. It's shareable, because nothing changes it, and has no `copy`.
 - **Never close or misuse a handle you didn't duplicate yourself:** `CloseHandle` on one, `TerminateThread` and `SuspendThread` break the runtime.
+- **On Linux** the handle is the thread's `pthread_t`. A `NativeThread` holds the same one, and keeps it valid after the thread has ended, as the task does. That's only for threads bob started: a thread of C's (or the main one) has a handle until it ends, even in a `NativeThread`. Never join or detach one.
 - **Hosted only** (`sema.platformHosted`), and not in compile-time code (`sema.invalidThread`).
 - **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
 

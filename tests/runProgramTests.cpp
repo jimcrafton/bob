@@ -44,16 +44,6 @@ struct NotYet {
 };
 
 constexpr NotYet notOnLinuxYet[] = {
-    {"executorClasses", "LX-08"},   // a second thread
-    {"executorGenerics", "LX-08"},
-    {"executors", "LX-08"},
-    {"locks", "LX-08"},
-    {"tasks", "LX-08"},
-    {"threadLocals", "LX-08"},
-    {"trapExecutorAssume", "LX-08"},
-    {"trapExecutorBaseClass", "LX-08"},
-    {"trapThreadNotStarted", "LX-08"},
-    {"trapWaitOnOwnPool", "LX-08"},
     {"foreignThreadAtExit", "LX-10"},   // calls Windows
     {"foreignThreads", "LX-10"},
     {"nativeHandles", "LX-10"},

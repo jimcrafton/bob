@@ -7,32 +7,69 @@ GLIBC_2.2.5 {
         _exit;
         close;
         exit;
+        getpriority;
         lseek;
         madvise;
         mmap;
         mremap;
         munmap;
         open;
+        pthread_attr_destroy;
+        pthread_attr_init;
+        pthread_mutex_destroy;
+        pthread_mutex_init;
+        pthread_mutex_lock;
+        pthread_mutex_unlock;
+        pthread_self;
         read;
+        sched_setscheduler;
+        setpriority;
         signal;
         write;
     local:
         *;
 };
 
+GLIBC_2.3.2 {
+    global:
+        pthread_cond_broadcast;
+        pthread_cond_destroy;
+        pthread_cond_init;
+        pthread_cond_signal;
+        pthread_cond_wait;
+} GLIBC_2.2.5;
+
+GLIBC_2.3.4 {
+    global:
+        sched_getaffinity;
+} GLIBC_2.3.2;
+
 GLIBC_2.17 {
     global:
         clock_gettime;
-} GLIBC_2.2.5;
+} GLIBC_2.3.4;
+
+GLIBC_2.32 {
+    global:
+        pthread_attr_setaffinity_np;
+} GLIBC_2.17;
 
 GLIBC_2.33 {
     global:
         fstat;
-} GLIBC_2.17;
+} GLIBC_2.32;
 
 GLIBC_2.34 {
     global:
         __libc_start_main;
         dlerror;
         dlopen;
+        pthread_attr_setstacksize;
+        pthread_cond_clockwait;
+        pthread_create;
+        pthread_detach;
+        pthread_join;
+        pthread_key_create;
+        pthread_setname_np;
+        pthread_setspecific;
 } GLIBC_2.33;
