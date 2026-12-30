@@ -4,6 +4,22 @@
 > `bob-roadmap-31-onward.md`: core 31 → **37**, 32 → **38**, 33 → **39**, 34 → **41**, 35 → **42**, 36 → **43**, and
 > derived messages (37) → **40**. Task ids move the same way (P31-01 → P37-01, P33-05 → P39-05). P33-03's `=`/`hash`
 > rule now comes from phase **36**, the value protocol.
+>
+> `docs/roadmap.md` has these phases and tasks now. The one exception to the rule above is P33-05: the sort was built
+> under that number before the renumbering, so it kept it.
+>
+> | Here | Roadmap |
+> |---|---|
+> | Phase 31: P31-01 to P31-04 | Phase 37: P37-01 to P37-04 |
+> | P31-05 | P37-05, built 2026-12-29 |
+> | Phase 32: P32-01 to P32-06 | Phase 38: P38-01 to P38-06 |
+> | Phase 33: P33-01 to P33-04 | Phase 39: P39-01 to P39-04; P33-03's rule for `=` and `hash` is P36-02 |
+> | P33-05 | P33-05 and P33-06 (phase 39), built 2026-12-29 |
+> | Phase 34: P34-01 to P34-05 | Phase 41: P41-01 to P41-05 |
+> | Phase 35: P35-01 to P35-03 | Phase 42: P42-01 to P42-03 |
+> | Phase 36: P36-01 to P36-03 | Phase 43: P43-01 to P43-03 |
+> | Phase 37: derived messages | P40-05 |
+> | Phase 37: the rest | The backlog (roadmap §4) |
 
 Written 2026-12-29 against bob `main` at `579f1a5`. The roadmap's phases 1–30 are all done or decided, so this is the
 next block of work. It turns `bob-proposal-compiletime-core.md` (§12's phases 31–35) and `bob-proposal-streams.md` (§7)

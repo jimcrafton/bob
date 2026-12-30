@@ -494,6 +494,11 @@ There's no `new` (design §4.3a).
 - Interfaces (`.bobi`) carry `@[weak]` and `@[unowned]` on exported fields.
 - **Leak report:** at exit, the runtime prints `bob: leak: N object(s), M bytes still allocated at exit` to stderr if anything is still alive. The test harness requires every program to report nothing, except `leakCycle.bob`, which checks that the report works.
 
+**Stored blocks and their targets** **[Proposed]** (roadmap P41-06; nothing is built yet, and no API follows it so far)
+- A core or library API that keeps a block beyond the call (a timer, an observer, a delegate, `connect: target do:`) takes the block's target separately, holds it weakly, and passes it into the block. So ordinary code doesn't write `@[weak]`, and the target and the block don't keep each other alive.
+- The rule arrives with phase 41's timers, the first such API. The newui port's delegates follow it (NB-5).
+- Open: its exact wording, and which existing APIs change.
+
 **Reflection** (phase 8, design §9: 8a levels, 8b introspection, 8c invocation)
 - Every class has a reflection level: `none`, `identity`, `introspect` or `invoke`. It's `introspect` unless the class says `@[reflect: level]` or the unit header does (`@[reflect: none] program p, …`), which sets the default for the unit's classes. A value that isn't a level is `sema.invalidAttribute`.
 - `--reflect-max=level` caps every class the unit compiles. A class that explicitly asked for more is lowered and gets the warning `sema.reflectCapped`. An imported class keeps the level its module was compiled with; the interface writes it on every class (`@[reflect: introspect] class Square …`).

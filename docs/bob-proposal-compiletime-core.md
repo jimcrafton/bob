@@ -1,5 +1,18 @@
 # bob: the compile-time core — detailed design
 
+> **Renumbered 2026-12-29.** §12's phases from 31 on are this document's own numbers. `docs/roadmap.md` has them as:
+>
+> | Here | Roadmap |
+> |---|---|
+> | 29 | Phase 29, built; `roles.bob` is P37-03 |
+> | 31 `core.streams`, `core.text` | Phases 37 (`@[runtime:]`) and 38 |
+> | 32 `core.containers` | Phase 39, with `=` and `hash` from phase 36 |
+> | 33 `core.time`, `core.machine.x64`, `core.console`, `core.tasks`; timers | Phase 41 |
+> | 34 literal and constant hooks | Phase 42 |
+> | 35 the library `io` | Phase 43 |
+> | "later": derived messages | P40-05 |
+> | "later": the rest | The backlog (roadmap §4) |
+
 Written 2026-12-12 against `main` at `73302ee` (P19-05, D7 built). This takes PC Part 4 and roadmap phase 29 further, from the scalars to **every built-in type and core class**. Code uses the D7 parameter syntax and D16 (a send with no declared result answers its receiver).
 
 **Status 2026-12-26 (`4678a92`):** the core itself isn't built; phase 29 hasn't started. What has changed underneath it:

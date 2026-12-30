@@ -1,5 +1,24 @@
 # bob: full review of the language, design and implementation — 2026-12-28 (`34500d7`)
 
+> **In the roadmap since 2026-12-29.** §5's steps are phases of `docs/roadmap.md` now, in the order set by `bob-roadmap-31-onward.md`:
+>
+> | Here | Roadmap |
+> |---|---|
+> | Step 0 | Phase 31 |
+> | Step 1 | Phase 32, mostly built (GN-14 to GN-19) |
+> | Step 2 | Phase 33 |
+> | Step 3 | Phase 34 |
+> | Step 4 | Phase 35 |
+> | Step 5.1, the value protocol | Phase 36 |
+> | Step 5.2, exclusivity | P44-01 |
+> | Step 5.3, allocation, stack, release | P44-02 |
+> | Step 5.4, the block warning | P33-09 |
+> | Step 5.5, words and attributes | P44-03 |
+> | Step 5.6, contract conditions | P44-04 |
+> | Step 6 | Phase 45 |
+> | Step 7 | Phase 48 |
+> | Step 8 | The feature freeze for the newui port, then phase 49 |
+
 A whole-project review, with the weight on language and design quality, then security, then a plan. It doesn't repeat the phase-by-phase reviews; where an item is already known from one, it says so.
 
 **How it was checked.**
