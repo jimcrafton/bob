@@ -89,6 +89,11 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   A libc function the runtime starts to use goes in both `platform/linux/libc.map`, under the glibc version that
   introduced it (at most 2.34), and `libcStub.cpp`.
 
+- **Data races: `tests/threadSanitizer.sh [times] [at once]`**, in WSL. It runs the programs that use threads, and the
+  runtime's own thread tests, under ThreadSanitizer, with the runtime and the code `bobc` generates both checked. It
+  needs a release build of `bobc`, and `opt` from the LLVM that build uses. Run it after changing `core/tasks.cpp`,
+  `locks.cpp`, `executors.cpp`, `threadLocals.cpp`, `pageHeap.cpp` or `linuxThreads.cpp`: once takes about 40 seconds.
+
 - **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
   static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
   x86-64 Linux with glibc 2.34 or later, WSL included:
@@ -103,6 +108,8 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
     `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
     time the target changes.
   - `.o` and `.a` files can be linked in, in place of `.obj` and `.lib`.
+  - `@[extern: "C"]` reaches the libc functions in the stub (`platform/linux/libc.map`), which are those the runtime
+    uses and `dlsym`. That finds the others: `dlsym(0, "sched_getcpu")`, then `fromValue:` of a `cFunction` type.
   - Not supported yet: `-g`, `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
     bit-fields and integers smaller than 32 bits (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
@@ -110,7 +117,8 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 - **Their tests.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them in the default WSL
   distribution, at `-O0` and `-O2` (`RunLinuxProgram`), and `io.bob` (`LinuxProgram`). It uses the release runtime above, or the one in CMake's
   `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
-  is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
+  is older than its sources: build it again. A program that calls Windows has its Linux version in
+  `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
 `.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if

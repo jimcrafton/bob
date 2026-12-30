@@ -704,8 +704,8 @@ int32_t handlesWork()
     for (int i = 0; i < 1000; ++i) {
         platformThreadHandleClose(start());
     }
-    // 1000 stacks of 8 MB would be 2 million pages. The system's libc keeps a few.
-    return before > 0 && pagesMapped() - before < 100000 ? 0 : 33;
+    // 1000 stacks of 8 MB would be 2 million pages. libc keeps a few, and ThreadSanitizer some memory for each.
+    return before > 0 && pagesMapped() - before < 1000000 ? 0 : 33;
 }
 
 int32_t threadsWork()
@@ -762,11 +762,11 @@ bool allReleased(uint32_t count)
 {
     using namespace bob::runtime;
     const int64_t pause = platformEventCreate();
-    for (int i = 0; i < 5000 && valuesReleased < count; ++i) {
+    for (int i = 0; i < 5000 && bob::runtime::atomic::load(&valuesReleased) < count; ++i) {
         platformEventWait(pause, 1000000);
     }
     platformEventClose(pause);
-    return valuesReleased == count && valuesMade == count;
+    return bob::runtime::atomic::load(&valuesReleased) == count && bob::runtime::atomic::load(&valuesMade) == count;
 }
 
 int32_t foreignThreadsWork()
@@ -798,7 +798,7 @@ int32_t foreignThreadsWork()
         }
         expected += count;
         // All of it was done by the time the thread could be joined.
-        if (valuesReleased != expected || valuesMade != expected) {
+        if (bob::runtime::atomic::load(&valuesReleased) != expected || bob::runtime::atomic::load(&valuesMade) != expected) {
             return 4;
         }
     }
@@ -834,11 +834,11 @@ int32_t foreignThreadsWork()
     }
     // Both cleanups run before bob's destructor or after it, so there's one more value or two.
     const int64_t pause = bob::runtime::platformEventCreate();
-    for (int i = 0; i < 5000 && (valuesReleased < expected + 2 * count || valuesReleased != valuesMade || !bobTasksQuiesce()); ++i) {
+    for (int i = 0; i < 5000 && (bob::runtime::atomic::load(&valuesReleased) < expected + 2 * count || bob::runtime::atomic::load(&valuesReleased) != bob::runtime::atomic::load(&valuesMade) || !bobTasksQuiesce()); ++i) {
         bob::runtime::platformEventWait(pause, 1000000);
     }
     bob::runtime::platformEventClose(pause);
-    return valuesReleased >= expected + 2 * count && valuesReleased == valuesMade ? 0 : 8;
+    return bob::runtime::atomic::load(&valuesReleased) >= expected + 2 * count && bob::runtime::atomic::load(&valuesReleased) == bob::runtime::atomic::load(&valuesMade) ? 0 : 8;
 }
 
 // Leaves a thread of C's behind that holds a value and a string.
@@ -931,7 +931,7 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "foreign stays")) {
         leaveThread();
-        return valuesMade == 1 && valuesReleased == 0 ? 0 : 1;
+        return bob::runtime::atomic::load(&valuesMade) == 1 && bob::runtime::atomic::load(&valuesReleased) == 0 ? 0 : 1;
     }
     if (is(args[0], "foreign leaks") || is(args[0], "foreign traps")) {
         pthread_t thread;

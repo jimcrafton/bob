@@ -45,7 +45,7 @@ void writeError(const char* text)
 void lockGuard(volatile uint32_t* guard)
 {
     while (atomic::exchange(guard, 1) != 0) {
-        while (*guard != 0) {
+        while (atomic::peek(guard) != 0) {
             atomic::spinPause();
         }
     }

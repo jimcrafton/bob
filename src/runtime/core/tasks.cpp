@@ -25,11 +25,11 @@ volatile bool multithreaded = false;
 void SpinLock::lock()
 {
     // Hosted, C may call in on a thread of its own while a lock is held.
-    if (!multithreaded && !platformHasThreads) {
+    if (!platformHasThreads && !atomic::load(&multithreaded)) {
         return;
     }
     while (atomic::exchange(&word_, 1) != 0) {
-        while (word_ != 0) {
+        while (atomic::peek(&word_) != 0) {
             atomic::spinPause();
         }
     }
@@ -63,7 +63,7 @@ namespace {
 void destroyTask(void* object)
 {
     auto* task = static_cast<BobTask*>(object);
-    if (task->done != 0 && task->resultType != nullptr && task->resultType->release != nullptr) {
+    if (atomic::load(&task->done) != 0 && task->resultType != nullptr && task->resultType->release != nullptr) {
         task->resultType->release(task->result);
     }
     bobRelease(task->environment);
@@ -158,11 +158,11 @@ bool defaultFailed = false;
 // Before the program's first task or pool, or a thread that C started (attachThread), whichever is first.
 void beginThreads()
 {
-    if (!multithreaded) {
+    if (!atomic::load(&multithreaded)) {
         if (platformThreadValue() == nullptr) {
             platformSetThreadValue(&mainThreadState);
         }
-        multithreaded = true;
+        atomic::store(&multithreaded, true);
     }
 }
 
@@ -263,7 +263,7 @@ void workerLoop(Pool* pool)
         const bool closed = pool->closed;
         pool->lock.unlock();
         if (task == nullptr && !closed) {
-            if (programEnding) {
+            if (atomic::load(&programEnding)) {
                 releaseThreadLocals(currentThreadState());
             }
             continue;
@@ -307,7 +307,7 @@ void addWorker(Pool* pool)
 
 bool ensureDefaultPool()
 {
-    if (defaultReady) {
+    if (atomic::load(&defaultReady)) {
         return true;
     }
     beginThreads();
@@ -320,9 +320,9 @@ bool ensureDefaultPool()
             addWorker(&defaultPool);
         }
         defaultFailed = defaultPool.workers == 0;
-        defaultReady = !defaultFailed;
+        atomic::store(&defaultReady, !defaultFailed);
     }
-    return defaultReady;
+    return atomic::load(&defaultReady);
 }
 
 void enqueue(Pool* pool, BobTask* task)
@@ -413,8 +413,8 @@ ThreadState* attachThread()
         writeError("bob: the system had no room to register a thread that C started\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
     }
-    if (!multithreaded) {
-        multithreaded = true;
+    if (!atomic::load(&multithreaded)) {
+        atomic::store(&multithreaded, true);
         settleMethodCaches();
     }
     state->attached = true;
@@ -427,7 +427,7 @@ ThreadState* attachThread()
 
 uint32_t runningTasks()
 {
-    return tasksRunning;
+    return atomic::load(&tasksRunning);
 }
 
 BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
@@ -448,7 +448,7 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     task->nextQueued = nullptr;
     bobRetain(environment);
     task->event = platformEventCreate();
-    multithreaded = true;
+    atomic::store(&multithreaded, true);
     // The runner's own reference, released when the block has run.
     bobRetain(task);
     atomic::fetchAdd(&tasksRunning, 1);
@@ -526,12 +526,15 @@ void wakeHolders()
 {
     LockScope scope(registryLock);
     for (const ThreadState* state = registry; state != nullptr; state = state->next) {
-        if (state->newestLocal == nullptr || state->pool == nullptr) {
+        if (atomic::load(&state->newestLocal) == nullptr || state->pool == nullptr) {
             continue;
         }
         // Any idle worker may take a wake-up, so there's one for each.
         auto* pool = static_cast<Pool*>(state->pool);
-        for (uint32_t i = 0; i < pool->workers; ++i) {
+        pool->lock.lock();
+        const uint32_t workers = pool->workers;
+        pool->lock.unlock();
+        for (uint32_t i = 0; i < workers; ++i) {
             platformSemaphoreRelease(pool->semaphore);
         }
     }
@@ -579,7 +582,7 @@ void writeError(const char* text)
 void lockGuard(BobTurn* turn)
 {
     while (atomic::exchange(&turn->guard, 1) != 0) {
-        while (turn->guard != 0) {
+        while (atomic::peek(&turn->guard) != 0) {
             atomic::spinPause();
         }
     }
@@ -605,7 +608,7 @@ void append(BobTurn* turn, BobTurnWaiter* waiter)
 void turnClaim(BobTurn* turn, const char* what)
 {
     lockGuard(turn);
-    turn->owner = platformCurrentThread();
+    atomic::store(&turn->owner, platformCurrentThread());
     turn->running = what;
     unlockGuard(turn);
 }
@@ -615,7 +618,7 @@ void turnLeave(BobTurn* turn)
     lockGuard(turn);
     BobTurnWaiter* next = turn->head;
     if (next == nullptr) {
-        turn->owner = 0;
+        atomic::store(&turn->owner, 0);
         turn->running = nullptr;
         unlockGuard(turn);
         return;
@@ -626,12 +629,12 @@ void turnLeave(BobTurn* turn)
     }
     turn->running = next->what;
     if (next->task == nullptr) {
-        turn->owner = next->thread;
+        atomic::store(&turn->owner, next->thread);
         unlockGuard(turn);
         platformEventSet(next->event);
         return;
     }
-    turn->owner = pendingOwner;
+    atomic::store(&turn->owner, pendingOwner);
     unlockGuard(turn);
     BobTask* task = next->task;
     platformFree(next);
@@ -753,11 +756,11 @@ void* bobTaskStartThreadWith(void (*run)(void* task), void* function, void* envi
 bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
 {
     auto* task = static_cast<BobTask*>(object);
-    if (task->done != 0) {
+    if (atomic::load(&task->done) != 0) {
         return true;
     }
     // Queued behind the message that's waiting: it can never start.
-    if (task->turn != nullptr && task->turn->owner == platformCurrentThread() && timeoutNanoseconds != 0) {
+    if (task->turn != nullptr && atomic::load(&task->turn->owner) == platformCurrentThread() && timeoutNanoseconds != 0) {
         writeError("bob: '");
         writeError(task->turn->running != nullptr ? task->turn->running : "?");
         writeError("' is waiting for '");
@@ -781,7 +784,7 @@ bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnPool));
     }
     waitBlocking(task->event, timeoutNanoseconds);
-    return task->done != 0;
+    return atomic::load(&task->done) != 0;
 }
 
 // A plain send from outside a @[shareable] object: wait for the turn (first come,
@@ -807,7 +810,7 @@ void bobTurnEnter(void* object, const char* what)
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::shareableReentry));
     }
     if (turn->owner == 0 && turn->head == nullptr) {
-        turn->owner = me;
+        atomic::store(&turn->owner, me);
         turn->running = what;
         unlockGuard(turn);
         return;
@@ -850,7 +853,7 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     task->what = what;
     lockGuard(turn);
     if (turn->owner == 0 && turn->head == nullptr) {
-        turn->owner = pendingOwner;
+        atomic::store(&turn->owner, pendingOwner);
         turn->running = what;
         unlockGuard(turn);
         dispatch(task);
@@ -937,7 +940,7 @@ uint64_t bobThreadCurrent()
 
 bool bobTaskIsDone(void* object)
 {
-    return static_cast<BobTask*>(object)->done != 0;
+    return atomic::load(&static_cast<BobTask*>(object)->done) != 0;
 }
 
 // Used only by the code that runs the `Tasks run:` block, so it needs no lock.
@@ -998,13 +1001,13 @@ void bobTaskGroupWait(void* object)
 // report mean anything).
 bool bobTasksQuiesce()
 {
-    programEnding = true;
+    atomic::store(&programEnding, true);
     int64_t pause = 0;
     for (;;) {
-        while (tasksFinishing != 0) {
+        while (atomic::load(&tasksFinishing) != 0) {
             atomic::spinPause();
         }
-        if (tasksRunning != 0 || threadLocalHolders() == 0) {
+        if (atomic::load(&tasksRunning) != 0 || threadLocalHolders() == 0) {
             break;
         }
         wakeHolders();
@@ -1017,7 +1020,7 @@ bool bobTasksQuiesce()
         platformEventClose(pause);
     }
     // A thread of C's that's still there may hold values, or be running bob code.
-    return tasksRunning == 0 && attachedThreads == 0;
+    return atomic::load(&tasksRunning) == 0 && atomic::load(&attachedThreads) == 0;
 }
 
 void bobThreadMain()

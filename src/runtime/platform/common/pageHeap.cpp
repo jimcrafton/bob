@@ -164,14 +164,14 @@ Window* volatile lastWindow = nullptr;
 uint32_t* windowFor(uint64_t address, bool create)
 {
     uint64_t key = address >> 32;
-    Window* last = lastWindow;
+    Window* last = atomic::load(&lastWindow);
     if (last != nullptr && last->key == key) {
         return last->entries;
     }
-    uint32_t used = windowsUsed;
+    uint32_t used = atomic::load(&windowsUsed);
     for (uint32_t i = 0; i < used; ++i) {
         if (windows[i].key == key) {
-            lastWindow = &windows[i];
+            atomic::store(&lastWindow, &windows[i]);
             return windows[i].entries;
         }
     }
@@ -183,8 +183,7 @@ uint32_t* windowFor(uint64_t address, bool create)
         return nullptr;
     }
     windows[used] = Window{key, entries};
-    atomic::compilerBarrier();
-    windowsUsed = used + 1;
+    atomic::store(&windowsUsed, used + 1);
     return entries;
 }
 
@@ -383,7 +382,7 @@ void collectClass(ThreadHeap* heap, uint32_t sizeClass)
     atomic::exchange(&heap->remotePending[sizeClass], 0);
     for (Chunk* chunk = heap->chunks[sizeClass]; chunk != nullptr;) {
         Chunk* following = chunk->following;
-        if (chunk->remote != nullptr) {
+        if (atomic::load(&chunk->remote) != nullptr) {
             collectRemote(chunk);
             if (chunk != heap->current[sizeClass]) {
                 if (chunk->live == 0) {
@@ -406,7 +405,7 @@ bool hasRoom(const Chunk* chunk)
 // A chunk to allocate from: one with free blocks, else a new one.
 bool refill(ThreadHeap* heap, uint32_t sizeClass)
 {
-    if (heap->remotePending[sizeClass] != 0) {
+    if (atomic::load(&heap->remotePending[sizeClass]) != 0) {
         collectClass(heap, sizeClass);
     }
     while (Chunk* chunk = heap->available[sizeClass]) {
@@ -472,7 +471,7 @@ void* allocateSmall(uint32_t sizeClass)
                 }
                 return block;
             }
-            if (chunk->remote != nullptr) {
+            if (atomic::load(&chunk->remote) != nullptr) {
                 collectRemote(chunk);
                 continue;
             }
@@ -551,7 +550,7 @@ void freeBlock(void* block)
     }
     // Read first: once the block is pushed the owner may collect it and pool the chunk.
     uint32_t sizeClass = chunk->sizeClass;
-    void* head = chunk->remote;
+    void* head = atomic::load(&chunk->remote);
     for (;;) {
         free->next = static_cast<FreeBlock*>(head);
         void* seen = atomic::compareExchangePointer(&chunk->remote, head, free);
@@ -560,7 +559,7 @@ void freeBlock(void* block)
         }
         head = seen;
     }
-    owner->remotePending[sizeClass] = 1;
+    atomic::store(&owner->remotePending[sizeClass], 1u);
 }
 
 void* reallocateBlock(void* block, uint64_t size)
@@ -624,7 +623,7 @@ void platformReleaseThreadHeap(void* heap)
     auto* ended = static_cast<ThreadHeap*>(heap);
     for (uint32_t sizeClass = 0; sizeClass < classCount; ++sizeClass) {
         ended->current[sizeClass] = nullptr;
-        ended->remotePending[sizeClass] = 0;
+        atomic::store(&ended->remotePending[sizeClass], 0u);
         for (Chunk* chunk = ended->chunks[sizeClass]; chunk != nullptr;) {
             Chunk* following = chunk->following;
             collectRemote(chunk);

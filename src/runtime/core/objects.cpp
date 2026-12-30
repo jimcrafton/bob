@@ -136,8 +136,7 @@ BobMethodCache* cacheOf(BobClass* cls)
         uint64_t size = sizeof(BobMethodCache) + (cacheCapacity - 1) * sizeof(CacheEntry);
         auto* cache = static_cast<BobMethodCache*>(bob::runtime::platformAllocate(size));
         cache->mask = cacheCapacity - 1;
-        atomic::compilerBarrier();
-        cls->cache = cache;
+        atomic::store(&cls->cache, cache);
     }
     return cls->cache;
 }
@@ -202,7 +201,7 @@ void bobPin(void* object)
 // releases `self` can't bring it back or destroy it a second time.
 void bobRetain(void* object)
 {
-    if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & (bobObjectImmortal | bobObjectDestroyed)) == 0) {
+    if (object != nullptr && (atomic::load(flagsOf(static_cast<BobObjectHeader*>(object))) & (bobObjectImmortal | bobObjectDestroyed)) == 0) {
         atomic::fetchAdd(&static_cast<BobObjectHeader*>(object)->refCount, 1);
     }
 }
@@ -213,7 +212,7 @@ void bobRelease(void* object)
         return;
     }
     auto* header = static_cast<BobObjectHeader*>(object);
-    if ((header->flags & (bobObjectImmortal | bobObjectDestroyed)) != 0) {
+    if ((atomic::load(flagsOf(header)) & (bobObjectImmortal | bobObjectDestroyed)) != 0) {
         return;
     }
     if (atomic::fetchAdd(&header->refCount, static_cast<uint32_t>(-1)) != 1) {
@@ -232,7 +231,7 @@ void bobRelease(void* object)
 
 void bobWeakRetain(void* object)
 {
-    if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectImmortal) == 0) {
+    if (object != nullptr && (atomic::load(flagsOf(static_cast<BobObjectHeader*>(object))) & bobObjectImmortal) == 0) {
         atomic::fetchAdd(flagsOf(static_cast<BobObjectHeader*>(object)), bobWeakCountUnit);
     }
 }
@@ -243,7 +242,7 @@ void bobWeakRelease(void* object)
         return;
     }
     auto* header = static_cast<BobObjectHeader*>(object);
-    if ((header->flags & bobObjectImmortal) != 0) {
+    if ((atomic::load(flagsOf(header)) & bobObjectImmortal) != 0) {
         return;
     }
     uint32_t after = atomic::fetchAdd(flagsOf(header), 0u - bobWeakCountUnit) - bobWeakCountUnit;
@@ -258,12 +257,12 @@ void* bobWeakLoad(void* object)
         return nullptr;
     }
     auto* header = static_cast<BobObjectHeader*>(object);
-    if ((header->flags & bobObjectImmortal) != 0) {
+    if ((atomic::load(flagsOf(header)) & bobObjectImmortal) != 0) {
         return object;
     }
     // Retain only while the count is above 0: once it reaches 0 the object is gone for good.
     volatile uint32_t* count = &header->refCount;
-    uint32_t seen = *count;
+    uint32_t seen = atomic::load(count);
     while (seen != 0) {
         uint32_t previous = atomic::compareExchange(count, seen, seen + 1);
         if (previous == seen) {
@@ -285,7 +284,7 @@ void* bobUnownedLoad(void* object)
 
 bool bobObjectIsOnStack(void* object)
 {
-    return object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectStack) != 0;
+    return object != nullptr && (atomic::load(flagsOf(static_cast<BobObjectHeader*>(object))) & bobObjectStack) != 0;
 }
 
 bool bobClassConforms(const BobClass* cls, const void* protocol)
@@ -344,13 +343,12 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                     }
                     else if (entry.selector == nullptr) {
                         entry.imp = imp;
-                        atomic::compilerBarrier();
-                        entry.selector = selector;
+                        atomic::store(&entry.selector, selector);
                         stored = true;
                     }
                 }
                 // Keep at least one empty entry so the probe loop in bob_msgSend terminates.
-                if (!stored && !bob::runtime::multithreaded) {
+                if (!stored && !atomic::load(&bob::runtime::multithreaded)) {
                     for (uint64_t k = 0; k <= cache->mask; ++k) {
                         cache->entries[k].selector = nullptr;
                         cache->entries[k].imp = nullptr;
@@ -651,8 +649,7 @@ void forEachClass(ClassVisitor visit, void* context)
             visit(*entry, nullptr, context);
         }
     }
-    uint32_t count = registryRangeCount;
-    atomic::compilerBarrier();
+    uint32_t count = atomic::load(&registryRangeCount);
     for (uint32_t i = 0; i < count; ++i) {
         for (const BobClass* const* entry = registryRanges[i].first; entry < registryRanges[i].last; ++entry) {
             if (*entry != nullptr) {
