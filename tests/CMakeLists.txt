@@ -137,8 +137,12 @@ find_path(BOB_TEST_DEBUGGERS_DIR dbgeng.dll PATHS "C:/Program Files (x86)/Window
 if(NOT BOB_TEST_DEBUGGERS_DIR)
     set(BOB_TEST_DEBUGGERS_DIR "")
 endif()
+# The runtime for Linux programs, which src/runtime/linux builds in WSL (docs/building.md, "Linux"). The `run` programs
+# for Linux are skipped without it.
+set(BOB_TEST_LINUX_RUNTIME_DIR "${PROJECT_SOURCE_DIR}/out/build/linux-release/lib" CACHE PATH "Folder of libbobrt.a and libc.so.6 for bobTests")
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
+    BOB_TEST_LINUX_RUNTIME_DIR="${BOB_TEST_LINUX_RUNTIME_DIR}"
     ${bobToolingTestDefinitions}
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"

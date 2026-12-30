@@ -95,71 +95,19 @@ A freestanding image has no such entry: it starts at the program's own C export 
 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
-### 3.3 Linux x86-64 (sketch, superseded)
-**Superseded by `bob-proposal-linux-port.md`**, which is being built (roadmap, "Linux port (LX)"): hosted programs link libc as the way into the OS, with a generated `libc.so.6` stub, bob's own `_start` and `-pie`. What's built so far is in `platform/linux/`: `linuxStart.S`, `linuxEntry.cpp`, `linuxConsole.cpp`, `linuxMemory.cpp` (`mmap`, `mremap`, `madvise`), `linuxThreads.cpp` (no threads yet), `msgSend.S`, and `libc.map` with `libcStub.cpp`, the stub. This section is rewritten when step 1 is done. The original sketch follows.
+### 3.3 Linux x86-64 (built in part: no files, clocks or threads yet)
+The plan is `bob-proposal-linux-port.md`; what's done is in the roadmap, "Linux port (LX)". A hosted program links libc, but only as the way into the OS: memory, strings and formatting stay bob's own.
 
-Linux's syscall interface is stable, so the runtime needs no libc at all, as on Windows with kernel32.
+`platform/linux/`:
+- `linuxStart.S`: `_start`, which calls libc's `__libc_start_main` with `bobLinuxMain`. libc then initialises itself and any C libraries.
+- `linuxEntry.cpp`: ignores `SIGPIPE`, makes the arguments (bytes that aren't UTF-8 become U+FFFD), calls `bobMain`, reports leaks, and ends with `exit`, so C libraries clean up.
+- `linuxMemory.cpp`: the page source for `pageHeap.cpp`. `mmap` gives zeroed pages, `mremap` grows a run in place or moves it, `madvise(MADV_DONTNEED)` decommits, and recommitting needs nothing.
+- `linuxConsole.cpp`: `write`, again when a signal interrupts it. A trap ends with `_exit(101)`.
+- `linuxThreads.cpp`: answers "no threads", so a started task runs in place (LX-08 brings `pthread`, into this file only). Files, console input, clocks and `dlopen` come with `linuxIo.cpp` (LX-07); until then a program that uses them doesn't link.
+- `msgSend.S`: `rdi`=self, `rsi`=selector; saves `rdi rsi rdx rcx r8 r9 xmm0–7`, and `rax`, which variadic calls use. `r10` and `r11` are scratch.
+- `libc.map` and `libcStub.cpp`: a stub `libc.so.6` with the names and versions of the functions above, at most glibc 2.34. Programs link against it, so linking needs no Linux SDK, and find the real one when they run.
 
-```cpp
-// platform/linux/linuxSyscalls.h: x86-64 numbers. aarch64: write 64, mmap 222, munmap 215, exit_group 94 (svc #0, x8 = number).
-inline long linuxSyscall(long number, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long f = 0)
-{
-    register long r10 asm("r10") = d;
-    register long r8 asm("r8") = e;
-    register long r9 asm("r9") = f;
-    long result;
-    asm volatile("syscall" : "=a"(result) : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
-    return result;   // -4095..-1 is -errno
-}
-enum : long { sysWrite = 1, sysMmap = 9, sysMunmap = 11, sysExitGroup = 231 };
-```
-
-```cpp
-// platform/linux/linuxMemory.cpp: page source for platform/common/pageHeap.cpp
-void* bob::runtime::platformAllocatePages(uint64_t count)
-{
-    long p = linuxSyscall(sysMmap, 0, long(count * 4096), 3 /* PROT_READ|PROT_WRITE */, 0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, -1, 0);
-    return p < 0 && p > -4096 ? nullptr : reinterpret_cast<void*>(p);
-}
-void bob::runtime::platformFreePages(void* pages, uint64_t count) { linuxSyscall(sysMunmap, long(pages), long(count * 4096)); }
-// mremap (25 on x86-64, 216 on aarch64) with MREMAP_MAYMOVE: grows in place or moves the pages, new ones zeroed.
-void* bob::runtime::platformReallocatePages(void* pages, uint64_t oldCount, uint64_t newCount)
-{
-    long p = linuxSyscall(25, long(pages), long(oldCount * 4096), long(newCount * 4096), 1 /* MREMAP_MAYMOVE */);
-    return p < 0 && p > -4096 ? nullptr : reinterpret_cast<void*>(p);
-}
-```
-Anonymous `mmap` pages are zeroed, as `platform.h` requires.
-
-```cpp
-// platform/linux/linuxConsole.cpp
-extern "C" void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count)
-{
-    while (count > 0) {
-        long n = linuxSyscall(sysWrite, stream, long(bytes), long(count));
-        if (n == -4 /* EINTR */) { continue; }
-        if (n <= 0) { return; }
-        bytes += n;
-        count -= uint64_t(n);
-    }
-}
-void bob::runtime::platformTrapExit(int32_t) { linuxSyscall(sysExitGroup, bob::abi::trapExitCode); __builtin_unreachable(); }
-```
-
-```asm
-# platform/linux/linuxStart.S: the kernel enters with argc, argv[], 0, envp[] on the stack.
-    .globl _start
-_start:
-    xor   %ebp, %ebp
-    mov   %rsp, %rdi           # bobLinuxStart(uint64_t* stack)
-    and   $-16, %rsp           # SysV: 16-byte aligned at the call
-    call  bobLinuxStart        # builds args from argv[1..argc), calls bobMain, reports leaks, exit_group
-    hlt
-```
-
-`msgSend` for System V has the same algorithm with other registers. Self is in `rdi` and the selector in `rsi`. On a miss it saves `rdi rsi rdx rcx r8 r9` and `xmm0–7`, calls `bobMsgSendLookup(isa, selector)` with `rdi`/`rsi`, restores them and does `jmp *%rax`. `r10`/`r11` are free scratch registers. (As built, it also keeps `rax`, which variadic calls use, and jumps through `r11`.)
-
-Build: `-target x86_64-unknown-linux-gnu -ffreestanding -nostdlib -fno-pic`, archived into `libbobrt.a`. Link: `ld.lld -static -nostdlib -e _start prog.o libbobrt.a`, or `-pie` with a self-relocating start, which is more work. Compiler side: §4. The C ABI is the biggest piece.
+Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
 ### 3.4 macOS (sketch)
 Apple doesn't support raw syscalls (their numbers aren't a stable ABI) or fully static executables. Every binary links `libSystem.dylib`, so the platform layer is a thin libSystem client:

@@ -108,6 +108,12 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
     bit-fields and integers smaller than 32 bits (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
 
+- **Their tests.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them in the default WSL
+  distribution, at `-O0` and `-O2` (`RunLinuxProgram`). It uses the release runtime above, or the one in CMake's
+  `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
+  is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
+  `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
+
 `.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if
 anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the
 runtime for Windows and `bobTests` still need MSVC.
