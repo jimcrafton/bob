@@ -482,12 +482,17 @@ struct BinarySend : NodeOf<NodeKind::binarySend> {
 // part range covers `count :=`.
 // With failureHandler, `send ifFailed { [e] … }` (design §5.6 item 4): not a message;
 // the receiver is the failing send, the one argument the handler, the selector "ifFailed".
+// `(Box of: string)` can also be read as a type, `type`, a TypeMessage. What `Box` is decides, so the analyzer sets
+// `isType`, and `type` is then the only child. With `Box of: int32?`, which no message can be, the parser sets it, and
+// there are no arguments.
 struct KeywordSend : NodeOf<NodeKind::keywordSend> {
     Node* receiver = nullptr;
     std::string selector;
     std::vector<SourceRange> partRanges;
     std::vector<Node*> arguments;
     bool failureHandler = false;
+    Node* type = nullptr;
+    mutable bool isType = false;
 };
 
 // The body is a BlockLiteral; entries don't bind values, so it has no parameters.

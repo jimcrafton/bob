@@ -1522,7 +1522,14 @@ same: Pair of: [V: int32, K: string] := entry;      # the same type
 ```
 The brackets are always that list, one item for each blank. To fill a blank with a tuple, say so: `moves: Stack of: tuple [x: int32, y: int32];`.
 
-A type can have a shorter name: `@[alias] type Names := Stack of: string;`. You need one to send to the class itself, because `of:` fills in a class only where a type is written: with `@[alias] type Entry := Pair of: [string, int32];`, you write `Entry key: "a" value: 1`.
+A type can have a shorter name: `@[alias] type Names := Stack of: string;`.
+
+To make an object, or send to the class itself, put the type in parentheses, or use its alias:
+```
+first := (Pair of: [string, int32]) key: "a" value: 1;
+second := Entry key: "a" value: 1;      # with @[alias] type Entry := Pair of: [string, int32];
+```
+Without the parentheses it's an error, and `bobc --fix` adds them. bob's own types work the same way: `(set of: Perm) fromValue: 5`.
 
 You often don't need a generic class at all:
 - **The built-in containers** are generic already, and their element types are inferred.
@@ -1622,7 +1629,7 @@ back := week swapped;                # a Span of: int32
 log: array of: [Span of: int32];
 ```
 Filled in, `Span of: int32` is an ordinary record: a plain value, copied when it's passed.
-- **Give it a name to make values.** `of:` is only for types, so outside the block `Span from: 1 to: 7` doesn't say what `T` is. Name the one you mean with `@[alias]` at unit level, as `Days` does, for a record or an enum. Inside its own block, `Span` alone is enough.
+- **Say which one when you make values.** Outside the block `Span from: 1 to: 7` doesn't say what `T` is. Write `(Span of: int32) from: 1 to: 7`, or name the one you mean with `@[alias]` at unit level, as `Days` does. For an enum it's `(Found of: int32) at: 5`. Inside its own block, `Span` alone is enough.
 - **A record still holds only plain data.** `Span of: string` is an error where you write it. An enum can carry a string or an object, so `Found of: string` is fine.
 - `T` in a record or as an enum's payload needs no `requires`; only code that sends to it does.
 
@@ -2625,7 +2632,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
-| `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out |
+| `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out, or a type in an expression has no parentheses (`bobc --fix` adds them) |
 | `sema.invalidBlankName` | a generic block's blank has a type's name, or something in the block has the blank's |
 | `sema.genericRequirement` | the type lacks a message that the generic block `requires`, or isn't the class it asks for |
 | `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |

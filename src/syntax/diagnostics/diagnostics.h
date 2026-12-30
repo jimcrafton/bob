@@ -47,6 +47,17 @@ public:
         errorCount_ -= mutedErrors_;
         mutedErrors_ = 0;
     }
+    // What was reported so far, to go back to when something was only tried.
+    struct Mark {
+        size_t count = 0;
+        size_t errorCount = 0;
+    };
+    Mark mark() const { return {diagnostics_.size(), errorCount_}; }
+    void rewind(const Mark& mark)
+    {
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark.count), diagnostics_.end());
+        errorCount_ = mark.errorCount;
+    }
     void clear();
     void replace(std::vector<Diagnostic> diagnostics);
 

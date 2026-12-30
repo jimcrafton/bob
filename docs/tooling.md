@@ -294,6 +294,7 @@ The analyzer decides everything: every expression's type, how each send is dispa
   - `ast::childrenOf(node)` gives `{role, node}` pairs in source order (`"receiver"`, `"argument"`, `"body"`…);
   - `ast::propertiesOf(node)` gives `{name, value}` string pairs (`"selector"`, `"name"`…);
   - `ast::nodeKindName(kind)` gives a stable kind name.
+  - One node can change its children: `(Box of: string)` in an expression is a `Keyword` send until the analyzer finds that `Box` is a type; then its only child is the `TypeMessage`, with the role `"type"` (`KeywordSend::isType`, grammar.md).
 
   Both dumps are built only from these, so they're always complete.
 - **Navigable.** Nodes have `parent` links (set by `parseUnit`) and stable `id`s (`arena->byId(id)`). `ast::findInnermostNode(root, offset)` finds the node under a cursor.

@@ -32,6 +32,9 @@ import containers;
         mine: Vector of: int32;
         if (mine class = numbers class) isFalse { return 9; }
         if scores hidden <> 2 { return 10; }
+        # The type written in the expression, qualified or not.
+        if (mine class = (containers.Vector of: int32)) isFalse { return 11; }
+        if (own class = (Vector of: Hidden)) isFalse { return 12; }
         return 0;
     }
 }

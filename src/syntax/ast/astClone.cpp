@@ -331,6 +331,7 @@ Node* Cloner::clone(const Node* node)
         auto n = copy<KeywordSend>(node);
         one(n->receiver);
         all(n->arguments);
+        one(n->type);
         return n;
     }
     case NodeKind::caseEntry: {

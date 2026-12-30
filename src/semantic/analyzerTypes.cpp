@@ -1036,16 +1036,11 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
     if (isString(instance) || (instance != nullptr && instance->kind == TypeKind::character)) {
         return checkStringKeyword(send, meta, expected);
     }
-    // `(set of: Perm) fromValue: reg`: `set of: T` in an expression names the type.
-    if (selector == "of:" && instance != nullptr && instance->kind == TypeKind::set && instance->inner == nullptr) {
-        const Type* elementMeta = check(send->arguments[0], nullptr);
-        if (elementMeta->kind != TypeKind::meta || elementMeta->instance == nullptr || !isEnum(elementMeta->instance)) {
-            if (elementMeta != types_.error()) {
-                error(send->arguments[0], "sema.expectedType", "'set of:' in an expression takes an enum type");
-            }
-            return types_.error();
-        }
-        return types_.metaOf(types_.setOf(elementMeta->instance));
+    const std::string word = dottedName(send->receiver);
+    if (isTypeWord(word) && (selector.rfind("of:", 0) == 0 || selector.rfind("keys:", 0) == 0)) {
+        const std::string example = word == "hashtable" ? "hashtable keys: … values: …" : word + " of: …";
+        error(send->range, "sema.genericArguments", "in an expression, a type such as '" + example + "' goes in parentheses: '(" + example + ")'", parenthesize(send));
+        return types_.error();
     }
     if (isPayloadEnum(instance)) {
         const EnumInfo* info = instance->enumInfo;

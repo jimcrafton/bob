@@ -4348,6 +4348,14 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         type = checkBinary(static_cast<const BinarySend*>(node), expected);
         break;
     case NodeKind::keywordSend:
+        if (isTypeMessage(node)) {
+            type = checkTypeMessage(static_cast<const KeywordSend*>(node));
+            break;
+        }
+        if (isBareGenericSend(static_cast<const KeywordSend*>(node))) {
+            type = check(static_cast<const KeywordSend*>(node)->receiver, nullptr);   // which reports it
+            break;
+        }
         receivers_.insert(static_cast<const KeywordSend*>(node)->receiver);
         type = checkKeyword(static_cast<const KeywordSend*>(node), expected);
         break;
@@ -4407,7 +4415,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
 // `Counter` anywhere but as the receiver of a message is the class itself, a `Class of: Counter`.
 const Type* Analyzer::classNameValue(const Node* node, const Type* type)
 {
-    const bool isName = node->kind == NodeKind::identifier || node->kind == NodeKind::fieldAccess || node->kind == NodeKind::selfExpr;
+    const bool isName = node->kind == NodeKind::identifier || node->kind == NodeKind::fieldAccess || node->kind == NodeKind::selfExpr || isTypeMessage(node);
     if (!isName || type->kind != TypeKind::meta || !isClass(type->instance) || typeNames_.count(node) != 0) {
         return type;
     }

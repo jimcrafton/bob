@@ -531,6 +531,7 @@ h: hashtable keys: int32 values: Part;
     6. No standalone generic messages: a message belongs to a class or an `extends`.
     7. General compile-time code generation (`compiler` synthesising code, §8.1) stays a separate, explicitly invoked tool.
   - **What generics aren't needed for:** built-in containers infer their element types (above); `Foo?` is the optional; protocols give polymorphism over classes; error sections take the place of a `Result<T, E>` type (§5.6).
+- **[Decided 2026-12-29, user; built the same day, P32-01] A type in an expression goes in parentheses:** `(Box of: string) v: "x"`. One rule: a type message in parentheses means exactly what an `@[alias]` for that type means, for generic types and bob's own. Without them, `Box of: string v: "x"` would read as one message `of:v:`, so it stays an error, with a fix-it that adds them.
 
 ### 4.6 Enums
 **[Decided]** Enums are named integer constants with an optional storage type, written like a declaration:

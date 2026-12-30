@@ -150,6 +150,12 @@ void Analyzer::readImportedGeneric(const GenericDecl* decl, GenericItem& generic
     }
 }
 
+bool isTypeWord(const std::string& name)
+{
+    static const std::unordered_set<std::string> words{"array", "dictionary", "hashtable", "set", "slice", "port", "Task", "Class"};
+    return words.count(name) != 0;
+}
+
 void Analyzer::reportBareGeneric(const Node* name, const GenericType& found)
 {
     if (!found.isBuilt) {
@@ -162,14 +168,16 @@ void Analyzer::reportBareGeneric(const Node* name, const GenericType& found)
     }
     auto send = nodeCast<KeywordSend>(name->parent);
     if (send != nullptr && send->receiver == name && send->selector.rfind("of:", 0) == 0) {
-        error(name, "sema.genericArguments",
-              "'" + generic + " of: …' is a type, and an expression can't spell one out; give it a name, as in '@[alias] type Filled := " + generic + " of: …;', and use that");
+        if (send->parenthesized) {
+            error(send->arguments.front(), "sema.genericArguments", "this can't fill in " + blanks + " of '" + generic + "'; write it as where a type is declared, as in '(" + generic + " of: int32)'");
+            return;
+        }
+        error(send->range, "sema.genericArguments",
+              "in an expression, a type such as '" + generic + " of: …' goes in parentheses: '(" + generic + " of: …)'", parenthesize(send));
         return;
     }
     if (name->kind == NodeKind::identifier && found.decl->kind != NodeKind::classDecl) {
-        // Values are made with its name, and that can't have an `of:` there.
-        error(name, "sema.genericArguments",
-              "'" + generic + "' is generic, so give the one you mean a name, as in '@[alias] type Filled := " + generic + " of: …;', and use that");
+        error(name, "sema.genericArguments", "'" + generic + "' is generic, so say what fills in " + blanks + ": '(" + generic + " of: …)'");
         return;
     }
     error(name, "sema.genericArguments", "'" + generic + "' is generic, so say what fills in " + blanks + ": '" + generic + " of: …'");
@@ -385,6 +393,110 @@ void Analyzer::refuseInherited(const ClassInfo* info, const ClassInfo* parent)
     }
 }
 
+bool Analyzer::isTypeMessage(const Node* node)
+{
+    auto send = nodeCast<KeywordSend>(node);
+    if (send == nullptr || send->type == nullptr) {
+        return false;
+    }
+    if (!send->arguments.empty()) {
+        const std::string& name = static_cast<const TypeName*>(static_cast<const TypeMessage*>(send->type)->receiver)->name;
+        const bool isType = (isTypeWord(name) || genericNamed(name) != nullptr) && lookupLocal(name) == nullptr && selfField(name) == nullptr;
+        if (send->isType != isType) {
+            send->isType = isType;
+        }
+    }
+    return send->isType;
+}
+
+const Type* Analyzer::checkTypeMessage(const KeywordSend* send)
+{
+    const std::string& name = static_cast<const TypeName*>(static_cast<const TypeMessage*>(send->type)->receiver)->name;
+    if (!isTypeWord(name) && genericNamed(name) == nullptr) {
+        // Only the parser took it for a type.
+        if (check(send->receiver, nullptr) != types_.error()) {
+            error(send, "sema.expectedType", "'" + name + "' isn't a generic type, so it can't be given one here");
+        }
+        return types_.error();
+    }
+    const Type* named = resolveType(send->type);
+    return named == types_.error() ? named : types_.metaOf(named);
+}
+
+bool Analyzer::isBareGenericSend(const KeywordSend* send)
+{
+    const std::string name = dottedName(send->receiver);
+    return !name.empty() && send->selector.rfind("of:", 0) == 0 && genericNamed(name) != nullptr && lookupLocal(name) == nullptr && selfField(name) == nullptr;
+}
+
+bool Analyzer::namesType(const Node* node)
+{
+    const std::string name = dottedName(node);
+    return name.empty() ? isTypeMessage(node) : isTypeName(name);
+}
+
+bool Analyzer::isFieldName(const Node* node, const std::string& name)
+{
+    const auto declares = [&](const std::vector<Node*>& members) {
+        return std::any_of(members.begin(), members.end(), [&](const Node* member) {
+            auto group = nodeCast<FieldGroup>(member);
+            const std::vector<Node*> fields = group != nullptr ? group->fields : std::vector<Node*>{const_cast<Node*>(member)};
+            return std::any_of(fields.begin(), fields.end(), [&](const Node* each) {
+                auto field = nodeCast<FieldDecl>(each);
+                return field != nullptr && field->name == name;
+            });
+        });
+    };
+    const Node* type = node->parent;
+    while (type != nullptr && type->kind != NodeKind::classDecl && type->kind != NodeKind::extendsDecl) {
+        type = type->parent;
+    }
+    std::unordered_set<const Node*> seen;
+    while (type != nullptr && seen.insert(type).second) {
+        const Node* next = nullptr;
+        if (auto decl = nodeCast<ClassDecl>(type)) {
+            if (declares(decl->members)) {
+                return true;
+            }
+            next = decl->superclass;
+        }
+        else if (auto record = nodeCast<RecordDecl>(type)) {
+            if (declares(record->fields)) {
+                return true;
+            }
+            next = record->base;
+        }
+        else {
+            next = static_cast<const ExtendsDecl*>(type)->target;
+        }
+        if (auto message = nodeCast<TypeMessage>(next)) {
+            next = message->receiver;
+        }
+        auto named = nodeCast<TypeName>(next);
+        const Declaration declared = named != nullptr ? lookupName(named->name) : Declaration{};
+        type = declared.generic != nullptr ? declared.generic->decl
+               : declared.classInfo != nullptr ? static_cast<const Node*>(declared.classInfo->decl)
+               : declared.record != nullptr ? static_cast<const Node*>(declared.record->decl) : nullptr;
+    }
+    return false;
+}
+
+std::vector<FixIt> Analyzer::parenthesize(const KeywordSend* send)
+{
+    // `Found of: int32 nothing` was read as `Found of: (int32 nothing)`.
+    const Node* last = send->selector.rfind("keys:values:", 0) == 0 ? send->arguments[1] : send->arguments.front();
+    while (last->kind == NodeKind::unarySend && !last->parenthesized) {
+        last = static_cast<const UnarySend*>(last)->receiver;
+    }
+    const std::string name = dottedName(last);
+    const bool isList = last->kind == NodeKind::arrayLiteral || last->kind == NodeKind::tupleLiteral;
+    if (last->parenthesized || (!isList && name.empty()) || isTypeWord(name) || (!name.empty() && genericNamed(name) != nullptr)) {
+        return {};
+    }
+    const uint32_t begin = send->receiver->range.begin;
+    return {FixIt{{begin, begin}, "("}, FixIt{{last->range.end, last->range.end}, ")"}};
+}
+
 void Analyzer::fillInUses(const Node* root)
 {
     std::vector<const Node*> pending{root};
@@ -396,6 +508,10 @@ void Analyzer::fillInUses(const Node* root)
         const bool fillsIn = receiver != nullptr && message->selector == "of:" && genericNamed(receiver->name) != nullptr;
         if (fillsIn) {
             resolveType(message);
+        }
+        if (auto send = nodeCast<KeywordSend>(node); send != nullptr && send->type != nullptr && !send->arguments.empty()) {
+            const std::string& name = static_cast<const TypeName*>(static_cast<const TypeMessage*>(send->type)->receiver)->name;
+            send->isType = (isTypeWord(name) || genericNamed(name) != nullptr) && !isFieldName(send, name);
         }
         auto typeName = nodeCast<TypeName>(node);
         auto identifier = nodeCast<Identifier>(node);

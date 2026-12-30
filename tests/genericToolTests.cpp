@@ -295,6 +295,35 @@ TEST(GenericTools, FieldsThatMeetARequirement)
     EXPECT_EQ(two()->definition("own", "return v st"), "own:5");
 }
 
+// P32-01: `(Span of: int32)` in an expression.
+TEST(GenericTools, TypesInExpressions)
+{
+    Two two;
+    two.texts = {{"spans", "module spans, 1.0.0\n{\n    interface {\n        generic [T: type] {\n            record Span { from: T; to: T; }\n"
+                           "            class Box { public { v: T; } }\n        }\n        generic [T: type] {\n"
+                           "            class Maker { public { seed: T; } msg boxed -> Box of: T { return (Box of: T) v: seed; } }\n        }\n    }\n}\n"},
+                 {"app", "program app\nimport spans;\n{\n    record Job { cost: int32; }\n    msg main -> int32 {\n        s := (Span of: Job) from: (Job cost: 1) to: (Job cost: 2);\n"
+                         "        o := (Box of: Job?) v: nil;\n        b := ((spans.Maker of: int32) seed: 3) boxed;\n        return b v;\n    }\n}\n"}};
+    for (const auto& [name, text] : two.texts) {
+        two.workspace.open(at(name), text, 1);
+    }
+    for (const auto& [name, text] : two.texts) {
+        for (const auto& problem : two.workspace.diagnostics(at(name))) {
+            ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.message;
+        }
+    }
+    EXPECT_EQ(two.hover("app", "s := (Sp"), "generic record Span [T: type]\nfrom spans");
+    EXPECT_EQ(two.definition("app", "s := (Sp"), "spans:5");
+    EXPECT_EQ(two.definition("app", "(Span of: J"), "app:4");
+    EXPECT_EQ(two.definition("app", "(Box of: J"), "app:4");
+    EXPECT_EQ(two.references("spans", "record Sp"), (Lines{"app:6", "spans:5"}));
+    EXPECT_EQ(two.references("spans", "class Bo"), (Lines{"app:7", "spans:6", "spans:9", "spans:9"}));
+    EXPECT_EQ(two.references("app", "record Jo"), (Lines{"app:4", "app:6", "app:6", "app:6", "app:7"}));
+    EXPECT_EQ(two.references("spans", "class Mak"), (Lines{"app:8", "spans:9"}));
+    EXPECT_EQ(two.complete("app", "s := (Span of: ").count("Job"), 1u);
+    EXPECT_EQ(two.rename("spans", "class Bo", "Crate"), "4 edits");
+}
+
 TEST(GenericTools, HoverAndDefinitionWhereItsUsed)
 {
     Two two;

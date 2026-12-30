@@ -629,8 +629,7 @@ const LocalInfo* Analyzer::caughtErrorCase(const CaseStmt* statement)
     for (const Node* node : statement->entries) {
         if (auto entry = nodeCast<CaseEntry>(node)) {
             for (const Node* label : entry->labels) {
-                std::string name = dottedName(label);
-                if (!name.empty() && isTypeName(name)) {
+                if (namesType(label)) {
                     return local;
                 }
             }

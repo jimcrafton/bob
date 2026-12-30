@@ -195,16 +195,17 @@ bool Analyzer::reportLooseSupports(const KeywordSend* send)
     while (auto binary = loose(first)) {
         first = binary->receiver;
     }
-    const std::string name = dottedName(first);
-    if ((before == nullptr && after == nullptr) || name.empty() || !isTypeName(name)) {
+    const std::string name = isTypeMessage(first) ? "…" : dottedName(first);
+    if ((before == nullptr && after == nullptr) || !namesType(first)) {
         return false;
     }
     const uint32_t begin = before != nullptr ? before->argument->range.begin : send->range.begin;
     const std::string joining = before != nullptr ? before->selector : after->selector;
+    const uint32_t firstEnd = first->range.end + (isTypeMessage(first) ? 1 : 0);   // its own ')'
     diagnostics_.error(send->range, "sema.supportsNeedsParentheses",
                        "'" + joining + "' binds tighter than a keyword message, so the test needs parentheses: '" +
                            (before != nullptr ? "… " + joining + " (x supports: " + name + ")" : "(x supports: " + name + ") " + joining + " …") + "'",
-                       {FixIt{{begin, begin}, "("}, FixIt{{first->range.end, first->range.end}, ")"}});
+                       {FixIt{{begin, begin}, "("}, FixIt{{firstEnd, firstEnd}, ")"}});
     return true;
 }
 

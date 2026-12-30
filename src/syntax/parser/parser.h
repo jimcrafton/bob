@@ -174,6 +174,10 @@ private:
     ast::Node* parseUnaryExpression();
     ast::Node* parsePostfixExpression();
     ast::Node* parsePrimary();
+    // At a name and `of:`, or `hashtable keys:`, which may be a type.
+    bool atTypeMessage() const;
+    // After the `(`: what it may be read as, a type and a send (KeywordSend::type).
+    ast::Node* parseTypeOrExpression();
     ast::Node* parseNumber(bool negative, uint32_t begin);
     // `allowErrorSection`: a contract section's block, where `error { }` makes a guard.
     ast::Node* parseBlockLiteral(bool allowErrorSection = false);
@@ -226,6 +230,8 @@ private:
     bool ofArgument_ = false;
     // And it's a generic type's `of:`, where bare brackets hold an item for each blank.
     bool listArgument_ = false;
+    // Trying to read a `( … )` as a type, whose constants hold no other types.
+    bool triesType_ = false;
     // Reading an `extends` target or a class's superclass, which the word `implements` ends.
     bool headerType_ = false;
     bool caseLabelMode_ = false;

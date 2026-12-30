@@ -473,6 +473,10 @@ ChildList childrenOf(const Node* node)
     }
     case NodeKind::keywordSend: {
         auto n = static_cast<const KeywordSend*>(node);
+        if (n->isType) {
+            addOne(out, "type", n->type);
+            break;
+        }
         addOne(out, "receiver", n->receiver);
         addAll(out, "argument", n->arguments);
         break;
@@ -855,9 +859,17 @@ void linkParents(Node* root)
     while (!pending.empty()) {
         Node* node = pending.back();
         pending.pop_back();
-        for (const ChildRef& child : childrenOf(node)) {
-            child.node->parent = node;
-            pending.push_back(child.node);
+        const auto link = [&] {
+            for (const ChildRef& child : childrenOf(node)) {
+                child.node->parent = node;
+                pending.push_back(child.node);
+            }
+        };
+        link();
+        if (auto send = nodeCast<KeywordSend>(node); send != nullptr && send->type != nullptr) {
+            send->isType = !send->isType;   // the other reading, which may turn out to be the right one
+            link();
+            send->isType = !send->isType;
         }
     }
 }

@@ -154,6 +154,9 @@ void analyzeEscapes(SemanticModel& model, DiagnosticEngine& diagnostics);
 // `reported` are handlers that already have an interrupt error.
 void analyzeEffects(SemanticModel& model, DiagnosticEngine& diagnostics, const std::unordered_set<const MessageInfo*>& reported);
 
+// `array`, `set` and the like, which `of:` or `keys:values:` fills in.
+bool isTypeWord(const std::string& name);
+
 class Analyzer {
 public:
     Analyzer(SemanticModel& model, DiagnosticEngine& diagnostics, AnalyzeOptions options = {})
@@ -742,6 +745,17 @@ private:
     const FieldInfo* requiredField(const Type* type, const std::string& selector) const;
     // `Vector` without `of:`.
     void reportBareGeneric(const Node* name, const GenericType& generic);
+    // `(Box of: string)`, where `Box` is a type: settles KeywordSend::isType.
+    bool isTypeMessage(const Node* node);
+    const Type* checkTypeMessage(const KeywordSend* send);
+    // `Box of: string v: "x"`, without the parentheses.
+    bool isBareGenericSend(const KeywordSend* send);
+    // Whether a class around the node, or one it inherits, has the field; for before bodies are checked.
+    bool isFieldName(const Node* node, const std::string& name);
+    // A type's name, or a type message in parentheses.
+    bool namesType(const Node* node);
+    // Around the type of `Box of: string v: "x"`; none if it can't tell where that ends.
+    std::vector<FixIt> parenthesize(const KeywordSend* send);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
     Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_, lookupCopy_}; }

@@ -1,0 +1,118 @@
+# expect-exit: 0
+# P32-01: a type message in parentheses means in an expression what an @[alias] for that type means.
+program genericInExpression, 1.0.0
+{
+    enum Perm { read; write; run; }
+
+    class Asked {
+        public { n: int32 := 0; }
+        @[static] msg of: (k: int32) -> int32 { return k + 1; }
+    }
+
+    class Named { msg of: (k: int32) -> int32 { return k * 2; } }
+
+    generic [T: type] {
+        class Box {
+            public { v: T; }
+            msg twin -> Box { return Box v: v; }
+        }
+        class Count { public { n: int32 := 0; } }
+        record Span { from: T; to: T; }
+        enum Found { at: T; nothing; }
+    }
+
+    class Shape { }
+    generic [T: type] { class Tile inherits Shape { public { v: T; } } }
+
+    generic [K: type, V: type] {
+        class Pair { public { left: K; right: V; } }
+    }
+
+    generic [T: type, size: int32] {
+        class Ring { public { first: T; } msg room -> int32 { return size; } }
+    }
+
+    # A generic block's own blanks fill in another generic.
+    generic [E: type] {
+        class Maker {
+            public { seed: E; }
+            msg boxed -> Box of: E { return (Box of: E) v: seed; }
+            msg found -> Found of: E { return (Found of: E) at: seed; }
+        }
+    }
+
+    # A field with a generic's name is still the field.
+    class Holder {
+        private { Count: Named; }
+        msg ask -> int32 { return (Count of: 21); }
+    }
+
+    msg anyShape -> Shape { return (Tile of: int32) v: 6; }
+
+    msg main: (args: array) -> int32
+    {
+        b := (Box of: string) v: "x";
+        if (b v = "x") isFalse { return 1; }
+        if (b twin v = "x") isFalse { return 2; }
+        s := (Span of: int32) from: 1 to: 2;
+        if (s.to = 2) isFalse { return 3; }
+        f := (Found of: int32) nothing;
+        g := (Found of: int32) at: 5;
+        total := 0;
+        case g of {
+            (Found of: int32) at: { [n] total := n; }
+            (Found of: int32) nothing: { total := 100; }
+        }
+        if (total = 5) isFalse { return 4; }
+        case f of {
+            (Found of: int32) at: { [n] total := n; }
+            (Found of: int32) nothing: { total := 100; }
+        }
+        if (total = 100) isFalse { return 5; }
+
+        p := (Pair of: [int32, string]) left: 1 right: "a";
+        q := (Pair of: [V: string, K: int32]) left: 2 right: "b";
+        p := q;
+        if (p left = 2) isFalse { return 6; }
+        if (((Ring of: [int32, 4]) first: 1) room = 4) isFalse { return 7; }
+
+        # Syntax only a type has.
+        o := (Box of: int32?) v: nil;
+        if (o v = nil) isFalse { return 8; }
+        c := (Box of: block { int32 -> int32 }) v: { [x: int32] return x + 1; };
+        if ((c v run: 1) = 2) isFalse { return 9; }
+        n := (Box of: [Box of: int32]) v: ((Box of: int32) v: 7);
+        if (n v v = 7) isFalse { return 10; }
+        a := (Box of: [array of: int32]) v: [1, 2, 3];
+        if (a v count = 3) isFalse { return 11; }
+
+        if (((Maker of: int32) seed: 4) boxed v = 4) isFalse { return 12; }
+
+        # The class itself.
+        k := (Box of: int32);
+        any: Class := k;
+        if (any = (Box of: int32)) isFalse { return 13; }
+
+        # As a class to ask about.
+        shape := self anyShape;
+        if (shape supports: (Tile of: string)) { return 20; }
+        case shape of {
+            (Tile of: string): { return 21; }
+            (Tile of: int32): { [tile] if tile v <> 6 { return 22; } }
+        } else { return 23; }
+        if (shape supports: (Tile of: int32)) isFalse { return 24; }
+
+        # bob's own types.
+        perms := (set of: Perm) fromValue: 5;
+        if (perms <> nil) isFalse { return 14; }
+
+        # Not types: ordinary messages.
+        holder: Holder;
+        if ((Asked of: 3) = 4) isFalse { return 15; }
+        named: Named;
+        if ((named of: 3) = 6) isFalse { return 16; }
+        if (holder ask = 42) isFalse { return 17; }
+
+        return 0;
+    }
+}

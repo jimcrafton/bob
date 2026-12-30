@@ -128,9 +128,8 @@ std::string ClassCoverage::describeKnown() const
 // The type a label names; the error type when it was reported, null when it isn't a type.
 const Type* Analyzer::caseLabelType(const Node* label)
 {
-    const std::string name = dottedName(label);
     typeNames_.insert(label);
-    const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
+    const Type* meta = namesType(label) ? check(label, nullptr) : nullptr;
     if (meta == nullptr || meta == types_.error()) {
         return meta;
     }

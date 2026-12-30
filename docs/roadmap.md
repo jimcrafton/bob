@@ -14,7 +14,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phase 31 is done, with local checks (`tools/check.py`) and no hosted CI. Next is phase 32. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Next is phase 33. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
 
@@ -250,7 +250,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 ### Phase 32 — finish what's decided
 | ID | Task | Source |
 |---|---|---|
-| P32-01 | Construct a generic class in an expression: `b := Box of: string v: "x"`, today `sema.genericArguments` unless there's an `@[alias]` | RV step 1; L3 |
+| P32-01 ✅ | Construct a generic class in an expression, with the type in parentheses: `b := (Box of: string) v: "x"`. It means what an `@[alias]` for the type means, for bob's own types too; without the parentheses it's an error with a fix-it. **Done 2026-12-29** | RV step 1; L3 |
 | P32-02 ✅ | `design.md` §4.5 brought up to date: it opened with "inferred, not written". **Done 2026-12-29**. The header of `semantics.md` is current (2026-12-28) | RV step 1 |
 | P32-03 ✅ | The rest of the review's step 1. **Done 2026-12-28**: blank names (GN-14), `block { … }` types (GN-15), record fields meeting requirements (GN-16), weak blanks (GN-17), `requires` with a class (GN-18), blanks as keys with `hash` (GN-19). `Delegate`, `EditedRuns` and `Cache` run under the leak check (`run/genericTrio.bob`) | RV step 1 |
 

@@ -5911,8 +5911,9 @@ TEST(Semantic, GenericRecordsAndEnums)
         {"record D { f: Found of: string; }", "", "sema.referenceInRecord", "'Found of: string' can hold a reference: its member 'at' carries a 'string'"},
         {"", "s: Span of: [pointer to: int32];", "sema.invalidElementType", "a record's pointer field must be optional"},
         {"", "s: Span;", "sema.genericArguments", "'Span' is generic, so say what fills in T: 'Span of: …'"},
-        {"", "f := Found at: 5;", "sema.genericArguments", "give the one you mean a name, as in '@[alias] type Filled := Found of: …;'"},
-        {"", "f := (Found of: int32) nothing;", "sema.genericArguments", "an expression can't spell one out"},
+        {"", "f := Found at: 5;", "sema.genericArguments", "'Found' is generic, so say what fills in T: '(Found of: …)'"},
+        {"", "f := Found of: int32 nothing;", "sema.genericArguments", "in an expression, a type such as 'Found of: …' goes in parentheses: '(Found of: …)'"},
+        {"", "s := (Span of: string) from: \"a\" to: \"b\";", "sema.referenceInRecord", "'Span of: string' can't be made"},
         {"record Span { x: int32; }", "", "sema.redeclared", "'Span' is already declared"},
         // Found in the block, filled in or not.
         {"generic [T: type] { record R { x: T; r: R of: T; } }", "", "sema.recursiveRecord", "record 'R of: T' contains itself"},
@@ -5943,6 +5944,73 @@ TEST(Semantic, GenericRecordsAndEnums)
     EXPECT_EQ(a->model.genericCopies.size(), 4u);
     EXPECT_EQ(bob::sema::canonical(localNamed(*a, "a")->type), bob::sema::canonical(localNamed(*a, "b")->type));
     EXPECT_EQ(bob::sema::typeName(localNamed(*a, "e")->type), "One of: int32");
+}
+
+// P32-01: `(Box of: string)` in an expression is what an alias for that type is.
+TEST(Semantic, TypeMessagesInExpressions)
+{
+    const std::string items = "enum Perm { r; w; } class Ask { @[static] msg of: (n: int32) -> int32 { return n; } }\n"
+                              "generic [T: type] { class Box { public { v: T; } } class box { public { n: int32 := 0; } } record Span { from: T; to: T; } }\n"
+                              "generic [K: type, V: type] { class Pair { public { left: K; right: V; } } }\n"
+                              "class Own { private { box: Fits; set: Fits; } msg f -> int32 { return (box of: 3) + (set of: 3); } }\n"
+                              "class Below inherits Own { msg g -> int32 { return (box of: 3) + (set of: 3); } }\n"
+                              "class Fits { msg of: (n: int32) -> int32 { return n; } }\n";
+    const std::pair<const char*, const char*> types[] = {
+        {"x := (Box of: string) v: \"a\";", "Box of: string"},
+        {"x := (Span of: int32) from: 1 to: 2;", "Span of: int32"},
+        {"x := (Box of: int32?) v: nil;", "Box of: int32?"},
+        {"x := (Pair of: [int32, string]) left: 1 right: \"a\";", "Pair of: [int32, string]"},
+        {"x := (Pair of: [V: string, K: int32]) left: 1 right: \"a\";", "Pair of: [int32, string]"},
+        {"x := (Box of: [array of: int32]) v: [1];", "Box of: [array of: int32]"},
+        {"x := (Box of: tuple [a: int32, b: int32]) v: [1, 2];", "Box of: tuple [a: int32, b: int32]"},
+        {"x := (Box of: int32);", "Class of: Box of: int32"},
+        {"x := (Ask of: 3);", "int32"},
+        {"x := (set of: Perm) fromValue: 1;", "[set of: Perm]?"},
+    };
+    for (const auto& [body, type] : types) {
+        auto a = analyzeMain(std::string(body) + " return 0;", "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+        EXPECT_EQ(bob::sema::typeName(localNamed(*a, "x")->type), type) << body;
+    }
+
+    const std::pair<const char*, const char*> errors[] = {
+        {"x := (Nope of: int32?) v: 1;", "undeclared identifier 'Nope'"},
+        {"y := 1; x := (y of: int32?);", "'y' isn't a generic type, so it can't be given one here"},
+        {"x := (Box of: Nope) v: 1;", "unknown type 'Nope'"},
+        {"x := (Box of: string) v: 1;", "'int32'"},
+        {"x := (Box of: int32) size;", "'Box of: int32' has no class-side message 'size'"},
+        {"x := (array of: int32);", "can't infer the type of 'x' from a value of type 'array of: int32 class'"},
+    };
+    for (const auto& [body, message] : errors) {
+        auto a = analyzeMain(std::string(body) + " return 0;", "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << body << "\n" << a->text();
+        EXPECT_NE(a->text().find(message), std::string::npos) << a->text();
+    }
+
+    // Without the parentheses: an error whose fix adds them.
+    const std::pair<const char*, const char*> fixes[] = {
+        {"x := Box of: string v: \"a\";", "x := (Box of: string) v: \"a\";"},
+        {"x := Pair of: [int32, string] left: 1 right: \"a\";", "x := (Pair of: [int32, string]) left: 1 right: \"a\";"},
+        {"x := Box of: int32;", "x := (Box of: int32);"},
+        {"x := Box of: int32 class;", "x := (Box of: int32) class;"},
+        {"x := set of: Perm fromValue: 1;", "x := (set of: Perm) fromValue: 1;"},
+        {"x := hashtable keys: string values: int32;", "x := (hashtable keys: string values: int32);"},
+        {"x := Box of: Box of: int32;", ""},   // which of the two ends where isn't clear
+        {"x := Box of: array of: int32;", ""},
+    };
+    for (const auto& [body, fixed] : fixes) {
+        auto a = analyzeMain(std::string(body) + " return 0;", "", items);
+        ASSERT_EQ(a->diagnostics.errorCount(), 1u) << body << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode("sema.genericArguments")) << a->text();
+        std::string text = a->source;
+        std::vector<bob::FixIt> edits = a->diagnostics.diagnostics().front().fixIts;
+        EXPECT_EQ(edits.empty(), std::string(fixed).empty()) << body;
+        std::reverse(edits.begin(), edits.end());
+        for (const bob::FixIt& edit : edits) {
+            text.replace(edit.range.begin, edit.range.end - edit.range.begin, edit.replacement);
+        }
+        EXPECT_NE(text.find(fixed), std::string::npos) << text;
+    }
 }
 
 // Step 9: an argument fills in the blanks the receiver doesn't.
@@ -6033,9 +6101,8 @@ TEST(Semantic, GenericClassesAreCopied)
         {"q: Pair of: [K: int32, K: int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V); 'K' is filled in twice [sema.genericArguments]"},
         {"q: Pair of: [K: int32, int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V): name all of them or none [sema.genericArguments]"},
         {"return 0;", "class Vector { }", "'Vector' is already declared [sema.redeclared]"},
-        {"v := (Vector of: int32) new; return 0;", "",
-         "'Vector of: …' is a type, and an expression can't spell one out; give it a name, as in '@[alias] type Filled := Vector of: …;', and use that "
-         "[sema.genericArguments]"},
+        {"v := (Vector of: int32) new; return 0;", "", "there's no 'new'; declare 'x: Vector of: int32;' to construct one with default fields"},
+        {"v := (Vector of: \"a\") new; return 0;", "", "this can't fill in T of 'Vector'; write it as where a type is declared, as in '(Vector of: int32)' [sema.genericArguments]"},
         // Another block's class has blanks of its own.
         {"q: Other of: int32; return 0;", "generic [T: type] { class Other { public { v: Vector?; } } }",
          "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},

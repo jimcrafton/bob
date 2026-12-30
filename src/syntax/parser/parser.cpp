@@ -2323,7 +2323,7 @@ Node* Parser::parsePrimary()
         ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
         ValueRestorer<bool> condition(conditionMode_, false);
         ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
-        Node* inner = parseExpression();
+        Node* inner = atTypeMessage() && !triesType_ ? parseTypeOrExpression() : parseExpression();
         expect(TokenKind::rightParen, "')'");
         inner->parenthesized = true;
         return inner;
@@ -2521,6 +2521,76 @@ Node* Parser::parseInterpolatedString(uint32_t begin)
     }
     string->range = rangeFrom(begin);
     return string;
+}
+
+bool Parser::atTypeMessage() const
+{
+    size_t next = 0;
+    while (at(TokenKind::identifier, next) && at(TokenKind::dot, next + 1)) {
+        next += 2;
+    }
+    if (!at(TokenKind::identifier, next) || !at(TokenKind::keywordSelector, next + 1)) {
+        return false;
+    }
+    const std::string_view selector = peek(next + 1).text;
+    return selector == "of:" || (selector == "keys:" && atWord("hashtable"));
+}
+
+Node* Parser::parseTypeOrExpression()
+{
+    const DiagnosticEngine::Mark mark = diagnostics_.mark();
+    const size_t start = pos_;
+    const uint32_t startEnd = lastEnd_;
+    const bool wasTooDeep = tooDeepReported_;
+    const uint32_t begin = current().range.begin;
+    const auto goBack = [&] {
+        diagnostics_.rewind(mark);
+        pos_ = start;
+        lastEnd_ = startEnd;
+        tooDeepReported_ = wasTooDeep;
+        pendingPrimary_ = nullptr;
+    };
+    // The whole of `( … )`, without an error; null if it isn't that.
+    const auto attempt = [&](auto parse) -> Node* {
+        try {
+            Node* node = parse();
+            return at(TokenKind::rightParen) && diagnostics_.mark().errorCount == mark.errorCount ? node : nullptr;
+        }
+        catch (const ParseAbort&) {
+            return nullptr;
+        }
+    };
+
+    TypeMessage* type = nullptr;
+    {
+        ValueRestorer<bool> tries(triesType_, true);
+        type = nodeCast<TypeMessage>(attempt([&] { return parseType(true); }));
+    }
+    const size_t typeEnd = pos_;
+    const uint32_t typeLastEnd = lastEnd_;
+    goBack();
+    if (type == nullptr) {
+        return parseExpression();
+    }
+
+    auto send = nodeCast<KeywordSend>(attempt([&] { return parseExpression(); }));
+    if (send == nullptr) {
+        goBack();
+        pos_ = typeEnd;
+        lastEnd_ = typeLastEnd;
+        Identifier* receiver = make<Identifier>(begin);
+        receiver->name = nodeCast<TypeName>(type->receiver)->name;
+        receiver->range = type->receiver->range;
+        send = make<KeywordSend>(begin);
+        send->receiver = receiver;
+        send->selector = type->selector;
+        send->range = type->range;
+        send->isType = true;
+    }
+    send->type = type;
+    measure(type);
+    type->parent = send;
+    return send;
 }
 
 // ---------------------------------------------------------------------------

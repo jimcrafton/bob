@@ -1,3 +1,4 @@
+#include "ast/astClone.h"
 #include "syntaxTestSupport.h"
 
 #include "lint/lint.h"
@@ -581,6 +582,60 @@ TEST(Parser, UnaryBindsTightest)
               "    receiver: Int value=4\n"
               "    argument: Unary selector=toString\n"
               "      receiver: Int value=5\n");
+}
+
+// P32-01: `( … )` that may name a type keeps both readings; one that no message can be is a type at once.
+TEST(Parser, TypeMessagesInParentheses)
+{
+    const auto valueOf = [](const bob::parser::ParsedUnit& unit) {
+        const bob::ast::Node* found = nullptr;
+        std::vector<const bob::ast::Node*> pending{unit.unit};
+        while (!pending.empty()) {
+            const bob::ast::Node* node = pending.back();
+            pending.pop_back();
+            found = found == nullptr && node->kind == bob::ast::NodeKind::keywordSend ? node : found;
+            for (const auto& child : bob::ast::childrenOf(node)) {
+                pending.push_back(child.node);
+            }
+        }
+        return bob::ast::nodeCast<bob::ast::KeywordSend>(found);
+    };
+    struct Case {
+        const char* expression;
+        bool hasType;
+        bool isType;
+    };
+    const Case cases[] = {
+        {"(Box of: int32)", true, false}, {"(a.Box of: [K: int32, V: b.C])", true, false}, {"(hashtable keys: string values: int32)", true, false},
+        {"(Box of: int32?)", true, true}, {"(Box of: [array of: int32])", true, false}, {"(Box of: block { int32 -> bool })", true, true},
+        {"(Box of: tuple [int32, string])", true, true}, {"(a.Box of: array of: int32?)", true, true},
+        {"Box of: int32", false, false}, {"(box of: \"a\")", false, false}, {"(box of: (y foo: 1))", false, false}, {"(box at: int32)", false, false},
+    };
+    for (const Case& c : cases) {
+        auto parsed = parse(std::string("{ x := ") + c.expression + "; }");
+        EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << c.expression << "\n" << (parsed->diagnostics.diagnostics().empty() ? "" : parsed->diagnostics.diagnostics().front().message);
+        const bob::ast::KeywordSend* send = valueOf(parsed->unit);
+        ASSERT_NE(send, nullptr) << c.expression;
+        EXPECT_EQ(send->type != nullptr, c.hasType) << c.expression;
+        EXPECT_EQ(send->isType, c.isType) << c.expression;
+        if (send->type != nullptr) {
+            EXPECT_EQ(send->type->parent, send);
+            EXPECT_EQ(send->type->range.begin, send->range.begin) << c.expression;
+            EXPECT_EQ(send->type->range.end, send->range.end) << c.expression;
+            // A generic block's copy has both readings too.
+            auto copy = static_cast<const bob::ast::KeywordSend*>(bob::ast::cloneTree(*parsed->unit.arena, send, 1));
+            ASSERT_NE(copy->type, send->type);
+            EXPECT_EQ(copy->type->parent, copy);
+            EXPECT_EQ(copy->receiver->parent, copy);
+            EXPECT_EQ(bob::ast::childrenOf(copy->type).front().node->parent, copy->type);
+        }
+    }
+    // Each level is read twice, not each level twice as often as the one around it.
+    std::string deep = "1 + 1";
+    for (int i = 0; i < 120; ++i) {
+        deep = "(box of: " + deep + ")";
+    }
+    EXPECT_EQ(parse("{ x := " + deep + "; }")->diagnostics.errorCount(), 0u);
 }
 
 TEST(Parser, KeywordSendJoinsSelector)
