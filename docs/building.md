@@ -22,17 +22,20 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 | `x64-tooling-release` | RelWithDebInfo | none |
 
 ### Building LLVM
-A Release LLVM with just what bob needs, from an x64 developer prompt. Unpack `llvm-project-23.1.2.src.tar.xz` from LLVM's GitHub releases as `llvmSource`, then:
+This makes a Release LLVM with only what bob's build and tests use. It takes about 15 minutes with 24 processors. From a VS developer prompt, in an
+empty folder:
 ```text
-cmake -S llvmSource/llvm -B llvmBuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=C:/code/LLVM-23.1.2 ^
-  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe ^
-  "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
+curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/llvm-project-23.1.2.src.tar.xz
+mkdir source
+C:\Windows\System32\tar.exe -xf llvm-project-23.1.2.src.tar.xz -C source --strip-components 1 --exclude "*/test/*" --exclude "*/unittests/*" --exclude "*/mlgo-utils/*.py" "*/llvm" "*/lld" "*/clang" "*/libc" "*/cmake" "*/third-party" "*/libunwind"
+cmake -S source/llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:/code/LLVM-23.1.2 ^
+  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
   -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_DIA_SDK=OFF ^
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF ^
   "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-headers;llvm-libraries;cmake-exports;lld;llvm-dlltool;llvm-pdbutil;libclang;libclang-headers"
-cmake --build llvmBuild --target install-distribution
+cmake --build build --target install-distribution
 ```
-These are the commands of the Windows CI job that was [written and then removed](#checks-to-run-by-hand). `BOB_LLVM_ROOT` is then the install prefix.
+The files `tar` leaves out are ones Windows can't unpack, or that nothing here needs. `BOB_LLVM_ROOT` is then the install prefix.
 
 ### LLVM in a different place on this machine
 Set an environment variable to the LLVM root (the folder that holds `lib/cmake/llvm`). It wins over the preset's path, so the presets can stay shared between machines:
@@ -128,18 +131,31 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 
 The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
 
-## Checks to run by hand
-**There's no CI at the moment.** Workflows for GitHub were written on 2026-12-28 and 29 and deleted on 2026-12-29 (`0efd13c`), so nothing runs by itself after a push. They're still in git, for example `git show 678108d:.github/workflows/linux.yml` (and `windows.yml`). This is what they did, and what's worth running before a larger change:
+## Checks before pushing
+bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
+```text
+python tools/check.py              # everything
+python tools/check.py --quick      # no sanitizers, no fuzzing
+python tools/check.py --windows    # only the Windows part; --linux: only the Linux part
+```
+It prints a line for each step, with its time, and exits with 1 if one failed. The whole output of each step is in
+`out/check`. The Windows and Linux parts run at the same time, each with half the processors; the sanitizers and the fuzzing wait for the Windows part.
 
-| Check | How |
+| Part | Steps |
 |---|---|
-| Both suites on Windows | `bobTests` and `bobToolingTests`. `bobTests` can run in parts at once: `GTEST_TOTAL_SHARDS=4` and `GTEST_SHARD_INDEX=0` to `3` |
-| The runtime for Linux, debug and release | [Linux](#linux), with the presets `linux-debug` and `linux-release`, and `ctest` |
-| The same on the oldest glibc, 2.34 | the runtime's tests in an `almalinux:9` container |
-| The tooling libraries with clang | [Linux](#linux) |
-| The same under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer | the same commands with `"-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all"`. `Tooling.RunProgramsHaveNoErrors` then analyzes every `run` program |
-| Five minutes of fuzzing | [Fuzzing](#fuzzing), "On Linux" |
-| `src/runtime/core` stays portable | no file there but `atomics.h` and `intrinsics.h` may test the compiler or the OS (`_WIN32`, `_MSC_VER`, `__linux__`, `__clang__` …) |
+| Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
+| Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
+| | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
+| | the tooling libraries with clang, `bobToolingTests`, and every `run` program through the analyzer (`Tooling.RunProgramsHaveNoErrors`) |
+| | not in quick mode: `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) with four processes. An input that fails is kept in `out/fuzz/found` |
+
+- **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
+- **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
+- **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
+  builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
+  is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.
+- **A pre-push hook** runs quick mode before each `git push`. To install it, once for each clone:
+  `git config core.hooksPath tools/hooks`. `git push --no-verify` goes without it.
 
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
@@ -291,7 +307,7 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
 - **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
-  `ulimit -s 65536` first, because the sanitizers' stack frames are large. The rest of the command is as above; `git show 678108d:.github/workflows/linux.yml` has it whole, with four processes.
+  `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
 
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:

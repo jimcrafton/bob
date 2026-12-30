@@ -46,7 +46,7 @@ flowchart LR
 | `@[links:]`, `--dll`, `Library load:`, `-g` | refused by `bobc`, with the task that brings them |
 | Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
 
-**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 181 of the 201 are meant to pass; the other 20 are listed with the task they wait for in `notOnLinuxYet` (`tests/runProgramTests.cpp`): 12 need threads, 6 call Windows and 2 pass records to C. Without WSL those tests are skipped. Nothing checks the port automatically, since [there's no CI](building.md#checks-to-run-by-hand).
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 181 of the 201 are meant to pass; the other 20 are listed with the task they wait for in `notOnLinuxYet` (`tests/runProgramTests.cpp`): 12 need threads, 6 call Windows and 2 pass records to C. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 
 To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part-no-threads-yet).
 
@@ -67,7 +67,7 @@ A bob executable is three things linked together:
  └─────────────────────────────────────────────┘
 ```
 
-A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` may test the compiler or the OS. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
+A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; `tools/check.py` checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
 
 ## 2. What the platform layer provides
 

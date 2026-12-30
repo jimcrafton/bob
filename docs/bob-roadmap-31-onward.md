@@ -13,7 +13,7 @@ This document merges them into **one numbering**. Every item from each plan has 
 is lost when the roadmap is updated. The other plans keep their detail; this is the order and the index.
 
 ## 1. How the order was chosen
-1. **The review's steps 0–4 first.** They're small to medium, they protect everything after them (CI, sanitizers, the
+1. **The review's steps 0–4 first.** They're small to medium, they protect everything after them (`tools/check.py`, sanitizers, the
    escape-analysis backstop), and the review asks for them before the newui port and before anyone else's code is compiled.
 2. **The value protocol before the containers.** `=`, `hash` and operators on records were asked for by the review (L6),
    the newui port (its P32) and the core (`=`/`hash` hooks for keys). One decision, built once, then the containers use it.
@@ -30,10 +30,10 @@ Sizes: S a day or less, M a few days, L a week or more (at the pace of phases 23
 
 | Phase | Name | Content | Size | Needs | Source ids |
 |---|---|---|---|---|---|
-| **31** | Solid ground | Both suites recorded; CI: a Windows job and a Linux job (front-end libraries under ASan/UBSan, the `run` corpus through the analyzer, five minutes of fuzzing); `<utility>`, GCC/Clang for the tooling-only build; `EXPECTED_HASH` on downloads; README, licence | S | — | review 0; S9; I6, I8 |
+| **31** | Solid ground | Both suites recorded; `tools/check.py`, on this machine: a Windows part and a Linux part (front-end libraries under ASan/UBSan, the `run` corpus through the analyzer, five minutes of fuzzing); `<utility>`, GCC/Clang for the tooling-only build; `EXPECTED_HASH` on downloads; README, licence | S | — | review 0; S9; I6, I8 |
 | **32** | Finish what's decided | Constructing a generic class in an expression (`Box of: string v: "x"`, today `sema.genericArguments`); `semantics.md` header and `design.md` §4.5 brought up to date; check GN10–GN13 against the review's step-1 list (GN-16–19 built them) | S | 31 | review 1; L3 |
 | **33** | Cheap fixes | `sema.unusedLocal` (L1); constant expressions that must trap reported (L4); reference counts saturate near 2^31 (S7); a per-process hash seed (S4); `Library load:` search order (S8); range checks in `--serve` (S10); **the self-capturing block warning (L8, moved from 44):** a block that holds `self` strongly and is stored in a field of `self`, or passed to a parameter that keeps it on an object `self` owns, is a warning with a fix-it to `@[weak] me := self` | S–M | 31 | review 2; L8 |
-| **34** | Check what the compiler trusts | `--check-escapes` in CI; a debug heap (poison, quarantine, double-free traps); `runtime/core` and `pageHeap` under ASan/UBSan/TSan; the two `@[mutating]` cases as tests; **leaks that name their cycle:** in debug builds each class gets a table of its reference fields, and at exit the runtime finds the loops among what's left and prints each by class and field (`Window.button → Button.onClick → block → Window (self)`) with where `@[weak]` would break it; a `Heap leaks` query callable at any time in debug builds | M–L | 31 | review 3; S3, S6, I4, I5, L2 tests; cycles 1, 4 |
+| **34** | Check what the compiler trusts | `--check-escapes` in `tools/check.py`; a debug heap (poison, quarantine, double-free traps); `runtime/core` and `pageHeap` under ASan/UBSan/TSan; the two `@[mutating]` cases as tests; **leaks that name their cycle:** in debug builds each class gets a table of its reference fields, and at exit the runtime finds the loops among what's left and prints each by class and field (`Window.button → Button.onClick → block → Window (self)`) with where `@[weak]` would break it; a `Heap leaks` query callable at any time in debug builds | M–L | 31 | review 3; S3, S6, I4, I5, L2 tests; cycles 1, 4 |
 | **35** | The trust boundary | `docs/security.md`; compile-time code denied `File`, `unsafe` and `Library` by default, with `--compiletime-read=<dir>`; a hash of the `.lib` in the `.bobi` | M | 34 | review 4; S1 (1–2), S2 |
 | **36** | The value protocol | Decide, then build: `=` and `hash` (equal values hash equally), `<`, arithmetic operators on records, `printString` through `printOn:` (the hook arrives in 38), `Enum fromName:` | M | 32 | review 5.1; L6, T3, T4; newui P32; core P33-03 |
 | **37** | Core groundwork | A folder per layer, loaded by profile; `@[runtime:]`; `roles.bob`; measurement scripts; generic `extends` inside the core | S | 29 | core 31 |
@@ -95,7 +95,7 @@ These touch other files and can run beside the main line, with their own ids kep
 | Ids | What | When |
 |---|---|---|
 | TG-01–05 | `Target`, decided conditions, platform module folders, build options, `--cpu=native` recorded properly | TG-01–03 any time; TG-04 before LX step 4 |
-| LX-01, LX-02 | Linux step 0: runtime core compiles for Linux in CI | with phase 31 (its Linux CI job) |
+| LX-01, LX-02 | Linux step 0: runtime core compiles for Linux in `tools/check.py` | with phase 31 (the script's Linux part) |
 | LX-03–22, TG-06–07 | Linux steps 1–7 | after phase 34 (the Linux plan asks for review steps 0–3 first) |
 
 **B. Debugging** (`bob-proposal-debugging.md` §7)
@@ -116,7 +116,7 @@ These touch other files and can run beside the main line, with their own ids kep
 | Id | What | Expected | Size |
 |---|---|---|---|
 | CS-01 | **Measure IR per line.** IR instructions per bob line against clang's for the same classes, by kind: retain/release, making and destroying stack objects, overflow and bounds checks, traps, reflection tables. A script in `tools/bench`, its table in `benchmarks.md` | Says how much of the 2x can go | S |
-| CS-02 | **Check the IR only when asked:** `verifyModule` in debug builds of `bobc` and with `--verify-ir`; CI always passes it | −4% (179 ms of 4.7 s) | S |
+| CS-02 | **Check the IR only when asked:** `verifyModule` in debug builds of `bobc` and with `--verify-ir`; `tools/check.py` always passes it | −4% (179 ms of 4.7 s) | S |
 | CS-03 | **A fairer benchmark.** A C++ variant with one `.cpp` per class and the headers real code includes (`<windows.h>`, `<algorithm>`, `<memory>`, `<functional>`, `<unordered_map>`), with some templates; more generics on the bob side | Honest numbers for both | S |
 | CS-04 | **Emit less IR at -O0**, guided by CS-01: large repeated sequences become runtime calls; reflection names left out of debug builds unless asked; shared trap blocks | Up to ~1.5x at -O0; smaller programs and links | M |
 | CS-05 | **Compile on several threads.** Split each unit into N LLVM modules (`SplitModule`) and run optimization and machine code on N threads, like Rust's codegen units. At -O2, inline hot calls before the split so little is lost. `--jobs=` with the number of processors as default; output identical whatever N is | -O2 on 100,000 lines from ~58 s to under 10 on 8+ cores; -O0 about 2–3x | M |
