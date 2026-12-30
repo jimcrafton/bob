@@ -1,0 +1,78 @@
+#pragma once
+
+#include <cstdint>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+// cli, sti and pushfq are always the instructions, whatever the build's /Oi.
+#pragma intrinsic(_disable, _enable, __readeflags)
+#endif
+
+// The processor instructions the runtime asks for by name, with an MSVC and a
+// GCC/Clang version, as atomics.h does for atomics. x86-64 only, as the rest of
+// the runtime is. Nothing here depends on the operating system.
+namespace bob::runtime::intrinsic {
+
+#if defined(_MSC_VER)
+
+inline uint64_t byteSwap64(uint64_t value)
+{
+    return _byteswap_uint64(value);
+}
+
+// The index of the highest set bit; `value` isn't 0.
+inline uint32_t highestBit64(uint64_t value)
+{
+    unsigned long index = 0;
+    _BitScanReverse64(&index, value);
+    return static_cast<uint32_t>(index);
+}
+
+// The flags register (pushfq), and cli and sti.
+inline uint64_t readFlags()
+{
+    return __readeflags();
+}
+
+inline void disableInterrupts()
+{
+    _disable();
+}
+
+inline void enableInterrupts()
+{
+    _enable();
+}
+
+#else
+
+inline uint64_t byteSwap64(uint64_t value)
+{
+    return __builtin_bswap64(value);
+}
+
+inline uint32_t highestBit64(uint64_t value)
+{
+    return 63u - static_cast<uint32_t>(__builtin_clzll(value));
+}
+
+inline uint64_t readFlags()
+{
+    uint64_t flags;
+    __asm__ __volatile__("pushfq\n\tpopq %0" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+inline void disableInterrupts()
+{
+    __asm__ __volatile__("cli" : : : "memory");
+}
+
+inline void enableInterrupts()
+{
+    __asm__ __volatile__("sti" : : : "memory");
+}
+
+#endif
+
+}

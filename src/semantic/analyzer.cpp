@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <string_view>
+#include <utility>
 
 namespace bob::sema::detail {
 
@@ -2552,6 +2553,13 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
             error(block->result, "sema.notCType", "a C function returns a C type, not '" + typeName(result) + "'" + cTypeHint(result));
             return types_.error();
         }
+        bool refused = refuseLinuxCType(block->result, result);
+        for (size_t i = 0; i < params.size(); ++i) {
+            refused = refuseLinuxCType(block->params[i], params[i]) || refused;
+        }
+        if (refused) {
+            return types_.error();
+        }
         return types_.cFunction(std::move(params), result);
     }
     bool noalloc = false;
@@ -2699,17 +2707,84 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
                   "'" + message->params[i]->name + "' crosses to C, so it needs a C type, not '" + typeName(type) + "'" + cTypeHint(type));
             valid = false;
         }
+        else if (type != types_.error() && !cString) {
+            const bool isVariadic = message->cVariadicFixed >= 0 && i >= static_cast<size_t>(message->cVariadicFixed);
+            valid = !refuseLinuxCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic) && valid;
+        }
     }
     const Type* result = message->returnType;
     if (result != types_.error() && result->kind != TypeKind::voidType && !isCType(result)) {
         error(decl->returnType, "sema.notCType", "a C function returns a C type, not '" + typeName(result) + "'" + cTypeHint(result));
         valid = false;
     }
+    else if (result != types_.error() && result->kind != TypeKind::voidType) {
+        valid = !refuseLinuxCType(decl->returnType, result) && valid;
+    }
     message->externC = true;
     message->cSymbol = symbol;
     message->externImport = decl->body == nullptr;
     message->isInstance = false;
     return valid;
+}
+
+namespace {
+
+// Whether C code given a `type` can reach a record with bit-fields, which Linux lays out in another way.
+bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
+{
+    type = canonical(type);
+    if (type == nullptr) {
+        return false;
+    }
+    if (type->kind == TypeKind::pointer || type->kind == TypeKind::optional || type->kind == TypeKind::fixedArray) {
+        return reachesBitFields(type->inner, seen);
+    }
+    if (type->kind == TypeKind::payloadEnum) {
+        for (const auto& member : type->enumInfo->members) {
+            if (reachesBitFields(member.payload, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (type->kind != TypeKind::record || !seen.insert(type->record).second) {
+        return false;
+    }
+    for (const FieldInfo& field : type->record->fields) {
+        if (field.bitWidth != 0 || reachesBitFields(field.type, seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}
+
+// Until Linux's rules for records and small integers are built and tested, a signature that needs them
+// is an error, not code that passes garbage (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14).
+bool Analyzer::refuseLinuxCType(const Node* node, const Type* type, bool isVariadic)
+{
+    if (options_.target != TargetSystem::linuxGnu || node == nullptr || type == nullptr) {
+        return false;
+    }
+    const Type* passed = canonical(type);
+    std::set<const RecordInfo*> seen;
+    std::string what;
+    if (passed->kind == TypeKind::record || passed->kind == TypeKind::payloadEnum) {
+        what = "a record by value";
+    }
+    else if (reachesBitFields(passed, seen)) {
+        what = "a record with bit-fields";
+    }
+    else if ((passed->kind == TypeKind::integer || passed->kind == TypeKind::enumType || passed->kind == TypeKind::ioPort) && sizeOf(passed) < 4 &&
+             !isVariadic) {
+        what = "an integer smaller than 32 bits";   // C's promotion widens a variadic one
+    }
+    else {
+        return false;
+    }
+    unsupported(node, "'" + typeName(type) + "', " + what + " in a C function's signature on linux,", "step 4 of the Linux port");
+    return true;
 }
 
 bool Analyzer::requireValueType(const Node* node, const Type* type)

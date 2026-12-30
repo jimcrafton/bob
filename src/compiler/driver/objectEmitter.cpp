@@ -54,11 +54,11 @@ llvm::CodeGenOptLevel codeGenLevel(int optLevel)
     }
 }
 
-std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::string& error, const std::string& cpu = "baseline",
-                                                         bool debugInfo = false)
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(TargetSystem system, int optLevel, std::string& error,
+                                                         const std::string& cpu = "baseline", bool debugInfo = false)
 {
     initializeTargets();
-    llvm::Triple triple(windowsTargetTriple);
+    llvm::Triple triple(targetTriple(system));
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
     if (target == nullptr) {
         error = "no LLVM target for " + triple.str() + ": " + error;
@@ -79,6 +79,11 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::stri
     // An instruction after a call that never returns (a trap): its return address is on the call's line, where a
     // debugger's stack looks, and not on the next statement's.
     options.TrapUnreachable = debugInfo && optLevel == 0;
+    if (system == TargetSystem::linuxGnu) {
+        // ld.lld --gc-sections drops whole sections, so each function and variable needs its own.
+        options.FunctionSections = true;
+        options.DataSections = true;
+    }
     std::unique_ptr<llvm::TargetMachine> machine(
         target->createTargetMachine(triple, cpuName, features, options, llvm::Reloc::PIC_, std::nullopt, codeGenLevel(optLevel)));
     if (!machine) {
@@ -108,9 +113,9 @@ void optimize(llvm::Module& module, llvm::TargetMachine& machine, int optLevel)
 
 }
 
-std::string targetDataLayout(std::string& error)
+std::string targetDataLayout(TargetSystem target, std::string& error)
 {
-    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(0, error);
+    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, 0, error);
     if (!machine) {
         return {};
     }
@@ -122,20 +127,20 @@ bool isTargetCpu(const std::string& cpu)
     return cpu == "baseline" || cpu == "v2" || cpu == "v3" || cpu == "v4" || cpu == "native";
 }
 
-std::optional<std::string> prepareModule(llvm::Module& module)
+std::optional<std::string> prepareModule(llvm::Module& module, TargetSystem target)
 {
     std::string error;
-    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(0, error);
+    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, 0, error);
     if (!machine) {
         return error;
     }
-    module.setTargetTriple(llvm::Triple(windowsTargetTriple));
+    module.setTargetTriple(llvm::Triple(targetTriple(target)));
     module.setDataLayout(machine->createDataLayout());
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo,
-                                          PhaseTimes* phases)
+std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem target, const std::string& objectPath, int optLevel, const std::string& cpu,
+                                          bool debugInfo, PhaseTimes* phases)
 {
     auto begin = [&](const char* name) {
         if (phases != nullptr) {
@@ -144,11 +149,11 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     };
     begin("checking the IR");
     std::string error;
-    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error, cpu, debugInfo);
+    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, optLevel, error, cpu, debugInfo);
     if (!machine) {
         return error;
     }
-    module.setTargetTriple(llvm::Triple(windowsTargetTriple));
+    module.setTargetTriple(llvm::Triple(targetTriple(target)));
     module.setDataLayout(machine->createDataLayout());
 
     std::string verifyMessage;
@@ -176,7 +181,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     }
     passes.run(module);
     // By what the module has: IR from a file may have been written with -g.
-    if (module.debug_compile_units_begin() != module.debug_compile_units_end()) {
+    if (target == TargetSystem::windows && module.debug_compile_units_begin() != module.debug_compile_units_end()) {
         if (llvm::Error failed = codegen::detail::hidePrologues(object)) {
             return "can't read the object of '" + objectPath + "': " + llvm::toString(std::move(failed));
         }
@@ -192,7 +197,8 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo)
+std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, TargetSystem target, const std::string& objectPath, int optLevel,
+                                                const std::string& cpu, bool debugInfo)
 {
     llvm::LLVMContext context;
     llvm::SMDiagnostic diagnostic;
@@ -203,7 +209,7 @@ std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const
         diagnostic.print("bobc", stream, false);
         return message;
     }
-    if (std::optional<std::string> error = emitObjectFile(*module, objectPath, optLevel, cpu, debugInfo)) {
+    if (std::optional<std::string> error = emitObjectFile(*module, target, objectPath, optLevel, cpu, debugInfo)) {
         return irPath + ": " + *error;
     }
     return std::nullopt;
@@ -213,7 +219,8 @@ std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const
 
 namespace bob::driver {
 
-std::optional<std::string> writeStaticLibrary(const std::string& libraryPath, const std::vector<std::pair<std::string, std::string>>& objects)
+std::optional<std::string> writeStaticLibrary(TargetSystem target, const std::string& libraryPath,
+                                              const std::vector<std::pair<std::string, std::string>>& objects)
 {
     std::vector<llvm::NewArchiveMember> members;
     for (const auto& [objectPath, memberName] : objects) {
@@ -224,7 +231,8 @@ std::optional<std::string> writeStaticLibrary(const std::string& libraryPath, co
         member->MemberName = memberName;
         members.push_back(std::move(*member));
     }
-    if (llvm::Error error = llvm::writeArchive(libraryPath, members, llvm::SymtabWritingMode::NormalSymtab, llvm::object::Archive::K_COFF, true, false)) {
+    const llvm::object::Archive::Kind kind = target == TargetSystem::windows ? llvm::object::Archive::K_COFF : llvm::object::Archive::K_GNU;
+    if (llvm::Error error = llvm::writeArchive(libraryPath, members, llvm::SymtabWritingMode::NormalSymtab, kind, true, false)) {
         return "cannot write '" + libraryPath + "': " + llvm::toString(std::move(error));
     }
     return std::nullopt;

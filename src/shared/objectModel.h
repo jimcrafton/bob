@@ -322,9 +322,11 @@ inline constexpr uint32_t classTableFirstMessage = 2;
 // `c fields` / `T meta fields` and `c messages`, after the object header.
 inline constexpr uint32_t metaFirstFieldOffset = 16;
 // Classes at `invoke` are listed for `Class named:`: every module puts a pointer
-// to each in the COFF section `.bobcls$m`; the runtime brackets them with
-// `.bobcls$a` and `.bobcls$z`, so the linker builds the program-wide list.
+// to each in one section, so the linker builds the program-wide list. In COFF the
+// runtime brackets `.bobcls$m` with `.bobcls$a` and `.bobcls$z`; in ELF the linker
+// defines `__start_bobcls` and `__stop_bobcls` (platform/classRegistry.h).
 inline constexpr const char* classRegistrySection = ".bobcls$m";
+inline constexpr const char* elfClassRegistrySection = "bobcls";
 // A class with a superclass in another DLL starts without what it inherits: a constant can't
 // hold an imported address, and another version of the DLL may override more. Each has a
 // BobClassLink here, bracketed the same way, which the image's entry gives to bobLinkClasses.

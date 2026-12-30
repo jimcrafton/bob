@@ -52,17 +52,17 @@ bob generates its own small import library from a list, as `kernel32.def` does t
 
 Behaviour to settle in code and document:
 - **Broken pipes:** ignore `SIGPIPE` at start-up, so a failed write is an `IoError` instead of ending the program silently.
-- **Events and timeouts:** a mutex and condition variable on the monotonic clock, so changing the system time can't affect `wait:`.
+- **Sleeping and timeouts** *(changed on main in P12-54)*: tasks, locks and pools sleep on a 32-bit word through `platformWaitWhile`, `platformWakeOne` and `platformWakeAll` (`platform.h`), so there are no events or semaphores to provide. `futex` does this, with timeouts on the monotonic clock, so changing the system time can't affect `wait:`.
 - **Opening files:** Linux doesn't lock files opened for writing. The Windows `accessDenied` on a second open won't happen.
 - **Arguments** that aren't valid UTF-8 are converted lossily.
 - **Stack overflow** ends the program with `SIGSEGV` instead of `0xC00000FD`.
 
 ### 3.3 The class registry
 Put entries in a section named `bobcls`. ELF linkers then define `__start_bobcls` and `__stop_bobcls` around it. The prototype did this and counted its classes correctly.
-- Entries must still disappear with unused classes, as they do now. LLVM's `!associated` metadata is meant for this; **not tested yet**.
+- Every class at `invoke` keeps its entry, used or not, as on Windows: `Class named:` must find it. The entries stay in `llvm.used`, which on ELF marks them for the linker to keep. *(Corrected in LX-05. This draft said unused classes disappear on Windows; they don't, generic ones included. `!associated` does drop them with `ld.lld`, so it would have made `Class named:` answer nil only on Linux.)*
 - Declare the two symbols weak, or a program with no classes won't link.
 - Each program and `.so` needs its own range, so the symbols must be hidden.
-- Three places change together: `objectModel.h`, `objects.cpp`, and `codeGenerator.cpp` (which has its own brackets for shared images).
+- Three places change together: `objectModel.h` (the section's name), `platform/classRegistry.h` (the range, which `objects.cpp` walks) and `codegenReflection.cpp`. `codeGenerator.cpp` has its own brackets for shared images, which come with LX-21.
 
 ### 3.4 The target in the compiler
 - `--target=windows|linux`, defaulting to the system `bobc` runs on. One `Target` value replaces the hardcoded triple, library format and linker choice.
@@ -180,8 +180,7 @@ hosted Linux; where the two disagree, the proposal wins.
 What's known and what isn't
 - §2 and the prototype in §3.1 were checked with clang on Linux. No bob program has been compiled
   for Linux yet. Confirm each claim before building on it, and tell me if one is wrong.
-- Marked "not tested": dropping unused classes from the ELF registry (§3.3). Try that early in
-  LX-05, because the fallback changes the design.
+- Tested in LX-05: the ELF registry keeps unused classes, as Windows does (§3.3).
 
 How to work
 1. Add the steps to docs/roadmap.md and docs/project-tracker.xlsx with their LX ids. Show me the

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "target.h"
+
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +11,7 @@ namespace bob::driver {
 struct ToolchainPaths;
 
 struct LinkJob {
+    TargetSystem target = TargetSystem::windows;
     std::vector<std::string> objects;
     std::string outputPath;
     // Empty: a hosted console program entered at the runtime's bobStart.
@@ -31,6 +34,10 @@ struct LinkJob {
     std::string natvisPath;
 
     std::vector<std::string> buildArguments(const ToolchainPaths& paths) const;
+
+private:
+    // ld.lld's, for a hosted Linux program; the options above for Windows images don't apply.
+    std::vector<std::string> buildElfArguments(const ToolchainPaths& paths) const;
 };
 
 std::optional<std::string> runLink(const LinkJob& job, const ToolchainPaths& paths, std::string* commandLine);

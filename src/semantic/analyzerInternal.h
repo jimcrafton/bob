@@ -322,6 +322,8 @@ private:
     std::string cTypeHint(const Type* type) const;
     bool applyExtern(MessageInfo* message, const MessageDecl* decl);
     // A capture-free block literal where a C function is expected (design §6.6).
+    // Reports a type that crosses to C on Linux in a way bob doesn't generate yet (LP §3.5).
+    bool refuseLinuxCType(const Node* node, const Type* type, bool isVariadic = false);
     const Type* checkCFunctionLiteral(const BlockLiteral* block, const Type* cFunction);
     const Type* checkCFunctionInvoke(const Node* send, const Type* cFunction, const std::vector<Node*>& arguments);
     bool requireValueType(const Node* node, const Type* type);

@@ -2,6 +2,7 @@
 #include "bobRuntime.h"
 #include "objectModel.h"
 #include "atomics.h"
+#include "classRegistry.h"
 #include "platform.h"
 #include "runtimeInternal.h"
 
@@ -339,7 +340,7 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                     writeError("' by reflection; declare it @[reflect: invoke]\n");
                     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::doesNotUnderstand));
                 }
-                // msgSend.asm reads the cache without a lock. Entries go from empty to
+                // bob_msgSend reads the cache without a lock. Entries go from empty to
                 // filled, imp first, so a reader that sees the selector sees its imp; a
                 // full cache is only flushed while the program has one thread.
                 bob::runtime::LockScope scope(cacheLock);
@@ -358,7 +359,7 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                         stored = true;
                     }
                 }
-                // Keep at least one empty entry so the probe loop in msgSend.asm terminates.
+                // Keep at least one empty entry so the probe loop in bob_msgSend terminates.
                 if (!stored && !bob::runtime::multithreaded) {
                     for (uint64_t k = 0; k <= cache->mask; ++k) {
                         cache->entries[k].selector = nullptr;
@@ -633,15 +634,8 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
     return cls->meta->create();
 }
 
-// The registry's brackets (see bob::abi::classRegistrySection). The linker sorts
-// `.bobcls$…` contributions by suffix and may pad between them with zeros.
-#pragma section(".bobcls$a", read)
-#pragma section(".bobcls$z", read)
-extern "C" __declspec(allocate(".bobcls$a")) const BobClass* const bobClassRegistryStart[] = {nullptr};
-extern "C" __declspec(allocate(".bobcls$z")) const BobClass* const bobClassRegistryEnd[] = {nullptr};
-
 // Each image that shares this runtime (a program and its bob DLLs, design §6.9) registers
-// its own registry range when it starts; the runtime's own brackets cover a statically
+// its own registry range when it starts; the runtime's own (platform/classRegistry.h) covers a statically
 // linked program. Images are never unloaded, so a range stays valid.
 namespace {
 
@@ -662,7 +656,7 @@ using ClassVisitor = void (*)(const BobClass* cls, const void* image, void* cont
 
 void forEachClass(ClassVisitor visit, void* context)
 {
-    for (const BobClass* const* entry = bobClassRegistryStart + 1; entry < bobClassRegistryEnd; ++entry) {
+    for (const BobClass* const* entry = bob::runtime::classRegistry::first(); entry < bob::runtime::classRegistry::last(); ++entry) {
         if (*entry != nullptr) {
             visit(*entry, nullptr, context);
         }

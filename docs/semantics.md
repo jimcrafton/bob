@@ -16,6 +16,7 @@ These keep every analysis inside an 8 MB stack, in Debug and Release alike (`doc
 - An executable is a `program name, version { … }` unit. A `msg` written at unit level (in a module, also inside its `interface { }` or `implementation { }`) is the unit's own message, **class-side** by nature, with no `@[static]` (design §3.6, D6). Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call. In a namespace a message is `sema.invalidNamespace`.
 - The old spellings, `extends name { … }` around them and `@[static]` on each, are migration errors (`parse.unitExtends`, `parse.unitMessageStatic`) whose fix-its `bobc --fix` applies (grammar.md, "Unit messages: the old spellings").
 - The entry point is `msg main: (args: array) -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: (r: Reflector)` or `main: (args: array) reflector: (r: Reflector)` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
+  - **On Linux** (`--target=linux`): an exit code is one byte, so whoever started the program sees the result modulo 256 (-1 is 255). Arguments that aren't UTF-8 get U+FFFD for each invalid byte. Writing to a pipe nobody reads doesn't end the program (`SIGPIPE` is ignored). `main:`'s return ends with libc's `exit`, so C libraries clean up; a trap ends at once, without that.
 - Messages are compiled to internal LLVM functions named `bob.<program>.<selector>`. The runtime calls `bobMain`, which the compiler generates.
 - **Parameters and `for` loop variables are read-only.** Assigning to them is `sema.assignToReadOnly`.
 - A message with a return type must return on every path (`sema.missingReturn`). `loop { }` without a `break` counts as returning.
@@ -460,7 +461,7 @@ There's no `new` (design §4.3a).
 - The class info (`BobClass` in `src/shared/objectModel.h`) holds the superclass, the name (an immortal string, null below `identity`), instance size, `destroy` function, method table `{selector, implementation}`, the conformance count, the method cache, the conformance list `{protocol, witness table}`, the introspection table (`BobClassMeta`, null below `introspect`) and the identity (`"unit.Class#fingerprint"` for a class of a module or lib, else null) and the class table (see "Class-side messages"), followed by the vtable (at offset 88).
 - A protocol descriptor (`BobProtocol`: name and slot count) is emitted link-once by every module that uses the protocol, so its address identifies it program-wide, like a selector. `bobWitness` scans the class's conformance list for it. It only reads immutable tables, so nothing in protocol dispatch is written at run time.
 - Selectors are unique strings, compared by address.
-- `bob_msgSend` (MASM) probes a per-class cache and falls back to `bobMsgSendLookup`, which walks the superclass chain. An unknown selector traps, and so does one listed without an implementation (a class below `invoke`). No generated code uses it any more; it stays for reflection (`perform:`).
+- `bob_msgSend` (assembly, one per calling convention) probes a per-class cache and falls back to `bobMsgSendLookup`, which walks the superclass chain. An unknown selector traps, and so does one listed without an implementation (a class below `invoke`). No generated code uses it any more; it stays for reflection (`perform:`).
 
 **Reference counting (ARC)** (atomic counts)
 - Variables and fields own one reference. Parameters and `self` are borrowed.
@@ -527,7 +528,8 @@ There's no `new` (design §4.3a).
 - `c set: "name" of: obj to: value` writes a public, strongly held field (released old value, retained new). The value's own type must be the field's type exactly. The declaring class must be at `invoke`, checked at runtime by `bobClassFieldOffset` and at compile time on a named class (where the value converts to the field type). The value counts as escaping.
 - `c new` makes a default-constructed object (the class's `new` function: field initializers, then `init`). The context gives the type, a class, protocol or optional of one (`sema.reflectNeedsType` otherwise). At runtime (`bobClassNew`) it traps unless `c` is at `invoke`, every field has a default, and the class is (or conforms to) the expected type. On a named class all three are checked at compile time.
 - `Class named: "unit.Button"` is a `Class?`. It searches the program-wide registry of `invoke` classes, first by qualified name, then by bare name when exactly one class has it. Ambiguous or unknown names give nil, and so do classes below `invoke`.
-  - The registry is built by the linker. Each module puts a pointer to each of its `invoke` classes, including private ones, in the COFF section `.bobcls$m`. The runtime brackets the section with `.bobcls$a` and `.bobcls$z` and skips the zero padding the linker may insert.
+  - The registry is built by the linker. Each module puts a pointer to each of its `invoke` classes, including private ones, in the COFF section `.bobcls$m`. The runtime brackets the section with `.bobcls$a` and `.bobcls$z` and skips the zero padding the linker may insert. For Linux the section is `bobcls`, and the linker defines the symbols around it.
+  - A class stays in the registry when nothing else refers to it, generic ones included, so its name always finds it.
 - `obj isOnStack` is true when escape analysis put the object in a stack frame (a test of the header's stack flag). Asking doesn't make the object escape.
 - `class`, `supports:`, `=`, `<>` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
 
@@ -845,6 +847,8 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 - `compiler error: "…"` fails the compilation with that message, reported at the line that sent it (`compiletime.error`). In an imported module's message, it's reported at the importing program's constant, expression or block.
 - `warning:` and `note:` report without failing.
 
+**Imported modules for another system** (design §11.7, LD5): compile-time code runs where `bobc` does, so with `--target=` naming another system it can't run code of an imported module. Constants the module exports still work, as their values are in its interface. A constant, expression or block that reaches the module's code is `compiletime.otherTarget`.
+
 **Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected.
 
 **`meta`** is a reserved unary message on any value or type. It's always answered from static types, and never evaluates its receiver.
@@ -900,6 +904,7 @@ The model is Object Pascal's units (design §11.5).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
+- **`sema.otherTarget`** (LX-03): the module was compiled for another system than this unit (`bobc --target=`), as its interface records. Compile it again for this one.
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
@@ -1277,6 +1282,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
+- For `--target=linux`, what C there passes in another way is refused until bob does it too (`sema.unsupported`, LX-12 to LX-14): records by value, pointers to records with bit-fields, and integers smaller than 32 bits, which C's variadic promotion makes fine as variadic arguments. The rest of this list is Windows only.
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
 - A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
 - An import is an internal always-inline wrapper with the message's bob symbol that converts and calls the C symbol, so every unit that sees the import (also through a module interface) has its own. An export is a C-named thunk that converts and calls the bob function. An import and an export of the same symbol in one unit are the same function.
@@ -1430,7 +1436,7 @@ msg load: (path: string) -> int64 {
 | `Console readLine` | `string?` | One line of stdin without `\n`/`\r\n`; nil at the end. Invalid UTF-8 becomes U+FFFD. A console's input is converted from UTF-16 |
 | `Console writeTrace` | — | The current error-return trace to stderr; allocates nothing (see "Error-return traces") |
 | `Console trace` | `array of: TraceStep` | The same steps as values, oldest first; empty when traces are off |
-| `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter) |
+| `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter; on Linux `CLOCK_MONOTONIC`, which stops while the machine sleeps) |
 | `Clock wallNanoseconds` | `int64` | Since 1970-01-01 UTC |
 | `Clock nanosecondsToRun: { … }` | `int64` | The block is inlined |
 | `File readText: path` | `string`, fails | The whole file; not valid UTF-8 → `invalidUtf8` |
@@ -1449,6 +1455,11 @@ msg load: (path: string) -> int64 {
 - **Closing.** A `File` is an object (it can sit in fields and containers, and `File?` is nil-able). It has one private field, its handle. Its last release closes the handle, so files close deterministically, like RAII. `close` does it early.
   - After `close`, and on a default-constructed `File`, every operation fails with `closed`.
   - Windows opens files shared for reading, so a second open for writing while one is held fails with `accessDenied`.
+- **On Linux** (`--target=linux`):
+  - Nothing locks an open file: a second open for writing succeeds, and both write.
+  - Failures give the same `IoError` as on Windows. `accessDenied` is also a folder, a read-only file system, a program that's running, or reading a file opened for writing (and the other way round). A full disk is `other`.
+  - The folder separator is `/`, which Windows takes too. Names are case-sensitive on most file systems.
+  - `File readText:` and `readBytes:` read as many bytes as the file's size says. Files in `/proc` and `/sys`, pipes and devices say 0 or a wrong size, so read those with `File open:` and `readInto:` until it answers 0.
 - **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
 - **Freestanding** (`--profile=freestanding|uefi`):
   - `Console` writes through the `write:` hook, and `readLine` is always nil.

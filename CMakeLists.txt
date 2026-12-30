@@ -14,10 +14,6 @@ else()
 endif()
 project(bob VERSION 0.1.0 LANGUAGES ${bobLanguages})
 
-if(NOT MSVC)
-    message(FATAL_ERROR "bob currently builds with MSVC (cl) on Windows x64 only")
-endif()
-
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -39,6 +35,12 @@ if(BOB_TOOLING_ONLY)
         add_subdirectory(tests)
     endif()
     return()
+endif()
+
+# The compiler, runtime and tests build with MSVC on Windows x64 only for now; the
+# tooling libraries above also build with GCC or Clang (docs/building.md).
+if(NOT MSVC)
+    message(FATAL_ERROR "bob currently builds with MSVC (cl) on Windows x64 only; BOB_TOOLING_ONLY=ON builds the tooling libraries elsewhere")
 endif()
 
 set(BOB_LLVM_ROOT "" CACHE PATH "Root of an LLVM install that contains lib/cmake/llvm (debug LLVM for Debug builds)")
@@ -67,6 +69,8 @@ include(cmake/checkLlvmAbi.cmake)
 
 find_program(BOB_LLVM_DLLTOOL llvm-dlltool HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 find_program(BOB_LLD_LINK lld-link HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+# The same program under another name, for --target=linux.
+find_program(BOB_LD_LLD ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 if(NOT BOB_LLD_LINK)
     message(WARNING "bob: lld-link not found; bobc will need --linker=<path>")
 endif()

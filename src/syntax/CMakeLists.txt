@@ -18,5 +18,10 @@ add_library(bobSyntax STATIC
 target_include_directories(bobSyntax PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # bob/tooling/internalError.h (header only): BOB_INVARIANT, for this library and bobSemantic too.
 target_include_directories(bobSyntax PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../tooling/include")
-target_compile_options(bobSyntax PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
+if(MSVC)
+    target_compile_options(bobSyntax PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
+else()
+    # MSVC has no warning for a brace list that leaves later fields to their defaults.
+    target_compile_options(bobSyntax PUBLIC -Wall -Wextra -Wno-missing-field-initializers)
+endif()
 add_library(bob::syntax ALIAS bobSyntax)

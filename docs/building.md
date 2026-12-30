@@ -66,6 +66,57 @@ written to bob's folder.
 the sources of the three libraries (and `src/shared/abi.h`), and `bobc --version` prints it as `front end <id>`. The build
 makes it (`cmake/frontEndId.cmake`), again whenever one of those files changes. Line endings don't count; comments do.
 
+## Linux
+bob is being ported to hosted Linux x86-64 (`bob-proposal-linux-port.md`, roadmap "Linux port (LX)"). So far, on Linux with
+clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: `pip install cmake`):
+
+- **The tooling libraries and `bobToolingTests`.** Module scanning is turned off, as bob has no C++ modules and Ubuntu's
+  clang has no `clang-scan-deps` beside it:
+  ```
+  cmake -S . -B out/build/linux-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ \
+        -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON
+  cmake --build out/build/linux-tooling && out/build/linux-tooling/bin/bobToolingTests
+  ```
+  With GCC or Clang, warnings are `-Wall -Wextra` (less `-Wmissing-field-initializers`) and the checked copies use
+  `_GLIBCXX_ASSERTIONS`.
+- **The runtime for Linux programs**, a project of its own in `src/runtime/linux`. It makes `libbobrt.a` and `libc.so.6`
+  (a stub that only stands in for the system's libc in a link) in `out/build/linux-release/lib`, which is what
+  `bobc --runtime-dir=` wants. Its tests link a small program as `bobc` does and check how it starts, prints and ends:
+  ```
+  cd src/runtime/linux && cmake --preset linux-release && cmake --build --preset linux-release
+  ctest --test-dir ../../../out/build/linux-release --output-on-failure
+  ```
+  A libc function the runtime starts to use goes in both `platform/linux/libc.map`, under the glibc version that
+  introduced it (at most 2.34), and `libcStub.cpp`.
+
+- **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
+  static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
+  x86-64 Linux with glibc 2.34 or later, WSL included:
+  ```
+  bobc --target=linux -c app.bob          # → app.o
+  bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
+  bobc --target=linux --runtime-dir=out/build/linux-release/lib app.bob    # → app
+  ```
+  - The runtime isn't complete. There are no threads yet (LX-08): a started task runs in place, so a program that
+    needs a second thread traps, or waits for ever.
+  - A module is compiled for one system, which its interface's `built:` records. Importing it for the other is
+    `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
+    time the target changes.
+  - `.o` and `.a` files can be linked in, in place of `.obj` and `.lib`.
+  - Not supported yet: `-g`, `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
+    bit-fields and integers smaller than 32 bits (`sema.unsupported`).
+  - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
+
+- **Their tests.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them in the default WSL
+  distribution, at `-O0` and `-O2` (`RunLinuxProgram`), and `io.bob` (`LinuxProgram`). It uses the release runtime above, or the one in CMake's
+  `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
+  is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
+  `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
+
+`.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if
+anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the
+runtime for Windows and `bobTests` still need MSVC.
+
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
 |---|---|
@@ -90,6 +141,7 @@ bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
 bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
 bobc -g prog.bob                   # → prog.exe + prog.pdb (+ prog.natvis), for a debugger (docs/debugging.md)
 bobc -c prog.bob                   # object file only
+bobc --target=linux -c prog.bob    # → prog.o, for Linux ("Linux" above)
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --explain-effects prog.bob    # also report which messages may allocate, and why

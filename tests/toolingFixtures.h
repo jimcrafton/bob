@@ -6,7 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#if defined(_WIN32)
 #include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -48,7 +52,12 @@ inline bob::tooling::Position positionOf(const std::string& text, const std::str
 // One per process: bobTests and bobToolingTests hold the same tests and may run at the same time.
 inline std::filesystem::path temporaryFolder(const std::string& name)
 {
-    return std::filesystem::temp_directory_path() / (name + std::to_string(_getpid()));
+#if defined(_WIN32)
+    const auto process = _getpid();
+#else
+    const auto process = getpid();
+#endif
+    return std::filesystem::temp_directory_path() / (name + std::to_string(process));
 }
 
 // tiles.bob on disk and its interface in bin/, written as bobc writes it (with the source it came from).

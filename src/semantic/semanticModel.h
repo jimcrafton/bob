@@ -512,6 +512,8 @@ struct ProgramInfo {
 };
 
 // A value computed at compile time and embedded in the program (design §8).
+struct ConstEntry;
+
 struct ConstValue {
     const Type* type = nullptr;
     // Integers, bool, enums, characters, enum sets: two's-complement bits.
@@ -519,8 +521,15 @@ struct ConstValue {
     double real = 0.0;
     std::string text;                // string
     std::vector<ConstValue> elements; // array, fixed array, set, record fields, the value of an optional
-    std::vector<std::pair<ConstValue, ConstValue>> entries; // dictionary, hashtable
+    std::vector<ConstEntry> entries; // dictionary, hashtable
     bool present = true;             // optional
+};
+
+// A dictionary's or hashtable's key and value. A struct rather than a std::pair,
+// which libstdc++ won't instantiate while ConstValue is still incomplete.
+struct ConstEntry {
+    ConstValue key;
+    ConstValue value;
 };
 
 // Something evaluated during compilation: a unit-level constant, a

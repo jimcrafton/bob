@@ -68,6 +68,10 @@ if(BOB_LLD_LINK)
     target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_LINKER="${BOB_LLD_LINK}")
 endif()
 
+if(BOB_LD_LLD)
+    target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_ELF_LINKER="${BOB_LD_LLD}")
+endif()
+
 target_compile_options(bobCompiler PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
 # C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h); /external:W0 doesn't cover backend warnings.
 target_compile_options(bobCompiler PRIVATE /wd4702)

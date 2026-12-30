@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "semanticModel.h"
+#include "target.h"
 
 #include <map>
 #include <memory>
@@ -76,6 +77,10 @@ struct AnalyzeOptions {
     // The compiler's id (driver::compilerId): an import whose code another one made is
     // `sema.otherCompiler`. Empty, as in tools: not checked.
     std::string compilerId;
+    // The system the unit is compiled for (`bobc --target=`): an import compiled for another one is
+    // `sema.otherTarget`, and Linux C signatures that bob can't pass yet are refused. Empty, as in
+    // tools: neither is checked.
+    std::optional<TargetSystem> target;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
     // Shared with other analyses; optional.

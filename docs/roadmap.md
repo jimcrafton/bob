@@ -66,7 +66,7 @@ Tracks beside the phases, each with its own section in §2:
 | Track | What | When |
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
-| LX | Linux x86-64 | Under way on the branch `linux-port` |
+| LX | Linux x86-64 | Under way: steps 0 to 2 are done, LX-08 is next |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -241,8 +241,8 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 |---|---|---|
 | P31-01 ✅ | Both suites run, debug and release, and recorded in the tracker. **Done 2026-12-29** (`308fcba`: bobTests 1031/1031, bobToolingTests 155/155) | RV step 0 |
 | P31-02 | CI, a Windows job: build and both suites | RV step 0; I6 |
-| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. The branch `linux-port` has the job (`.github/workflows/linux.yml`, LX-02) and runs bobToolingTests in it; the sanitizers, the corpus and the fuzzing are missing. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
-| P31-04 | `<utility>` in `analyzer.cpp`; GCC and Clang accepted for the tooling-only build. Built with Clang on the branch `linux-port` (LX-01, LX-02), so it comes with the merge; GCC isn't tried there | RV step 0; I8 |
+| P31-03 | CI, a Linux job: the three front-end libraries under ASan and UBSan, the `run` corpus through the analyzer, five minutes of fuzzing. The job exists (`.github/workflows/linux.yml`, LX-02) and runs bobToolingTests; the sanitizers, the corpus and the fuzzing are missing. **Done when:** a push that breaks the analyzer, or leaks memory in it, fails without anyone running anything | RV step 0; I6 |
+| P31-04 ✅ | `<utility>` in `analyzer.cpp`; compilers other than MSVC accepted for the tooling-only build. **Done 2026-12-29** with the Linux port's step 0 (LX-01, LX-02), with Clang in CI; GCC isn't refused, but isn't tried in CI | RV step 0; I8 |
 | P31-05 | `EXPECTED_HASH` on the metadata download in `CMakeLists.txt` | RV step 0; S9 |
 | P31-06 ✅ | README. **Done 2026-12-28** (`36ef08c`) | RV step 0 |
 | P31-07 | A licence for bob (the user picks which) | RV step 0 |
@@ -381,7 +381,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 | P45-01 | `semantics.md` is the only normative text, arranged by topic and not by phase, with every `sema.*` code in it once | RV step 6 |
 | P45-02 | `design.md` as the log of decisions; what was replaced goes to an archive | RV step 6 |
 | P45-03 | Each rule names the test that pins it | RV step 6 |
-| P45-04 | The tracker as a text file, so branches can merge it. It could go first: `main` and `linux-port` have both changed the `.xlsx` | RV step 6; I7 |
+| P45-04 | The tracker as a text file, so branches can merge it. It could go first: merging `linux-port` meant putting the `.xlsx` together by script | RV step 6; I7 |
 
 ### Phases 46 to 49 — with and after the newui port
 | ID | Task | Source |
@@ -398,7 +398,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main:** nothing of this yet. LX-01 to LX-06 (steps 0 and 1) are built on the branch `linux-port` (`1960ee8`), and LX-07 is under way there. The rows below are that branch's, so "Done" means done there, and what they cite is in that branch's documents. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main since 2026-12-29:** steps 0 to 2, LX-01 to LX-07, merged from the branch `linux-port` (`8b2505e`). Next is step 3. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
@@ -407,9 +407,9 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 1 (M) ✅ | LX-03 | **Done 2026-12-29** (building.md "Linux"). `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4). The built-in name `Target`'s Linux values and `sema.notOnTarget` are TG-06, which waits for TG-01 and TG-02 on main: until then `apartment:` and other Windows-only features aren't refused for Linux |
 | 1 ✅ | LX-04 | **Done 2026-12-29** (building.md "Linux", `src/runtime/platform/linux`). The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2). 160 of the 185 `run` programs already pass at `-O0` and `-O2`; the rest need the registry (6), files (1), threads (10), Linux versions (6) or records to C (2) |
 | 1 ✅ | LX-05 | **Done 2026-12-29** (`platform/classRegistry.h`, `platform/linux/msgSend.S`). The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. Classes nothing refers to stay in the registry, as on Windows, where the plan had them drop out (LP §3.3). 168 of the 187 `run` programs pass at `-O0` and `-O2`; the rest need files (1), threads (10), Linux versions (6) or records to C (2) |
-| 1 ✅ | LX-06 | **Done 2026-12-29** (`tests/runProgramTests.cpp`, building.md "Linux"). A test runner that sends Linux programs through WSL; the runtime as its own CMake project built with clang, found with `--runtime-dir`. The programs that don't run yet are listed there with their task: 1 for LX-07, 10 for LX-08, 6 for LX-10, 2 for LX-12. **Done when:** the `run` programs without tasks, files or C functions pass at `-O0` and `-O2`, with the leak check and the same trap exit codes; freestanding and UEFI output unchanged. **Met, so step 1 is done**: 168 programs pass, and the reference images from step 0 differ only in their timestamps |
-| 2 (S) | LX-07 | `linuxIo.cpp`: files, console input, clocks, `dlopen`, with every `IoError` mapped and tested. **Done when:** the `io` programs pass |
-| 3 (M) | LX-08 | Threads, events, semaphores, thread values, names, stack size and processors (`linuxThreads.cpp` only) |
+| 1 ✅ | LX-06 | **Done 2026-12-29** (`tests/runProgramTests.cpp`, building.md "Linux"). A test runner that sends Linux programs through WSL; the runtime as its own CMake project built with clang, found with `--runtime-dir`. The programs that don't run yet are listed there with their task: 1 for LX-07 (which now passes), 10 for LX-08, 6 for LX-10, 2 for LX-12. **Done when:** the `run` programs without tasks, files or C functions pass at `-O0` and `-O2`, with the leak check and the same trap exit codes; freestanding and UEFI output unchanged. **Met, so step 1 is done**: 168 programs pass, and the reference images from step 0 differ only in their timestamps |
+| 2 (S) ✅ | LX-07 | **Done 2026-12-29** (`platform/linux/linuxIo.cpp`, semantics.md "Console, File and Clock"). Files, console input, clocks, `dlopen`, with every `IoError` mapped, and tested but for `alreadyExists`, which no `FileMode` can give. `Library load:` itself is LX-22. Open: `File readText:` and `readBytes:` of a `/proc` file are empty, as its size says 0 (`core/io.cpp`). **Done when:** the `io` programs pass. **Met** |
+| 3 (M) | LX-08 | Threads, sleeping on a word (`platformWaitWhile`, which replaced events and semaphores), thread values, names, stack size and processors (`linuxThreads.cpp` only) |
 | 3 | LX-09 | Threads that C started: a `pthread_key` destructor cleans up as each one ends |
 | 3 | LX-10 | Linux versions of the seven Windows-only `run` programs |
 | 3 | LX-11 | The runtime's task and cross-thread tests under ThreadSanitizer. **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports |
@@ -514,6 +514,12 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
+| LD1 | libc for hosted Linux? | LX | **Decided 2026-12-28** (user): yes, only as the way into the OS; bob keeps its own allocator, strings, containers, formatting and `memcpy` |
+| LD2 | Oldest glibc | LX-04 | **Decided 2026-12-28** (user): 2.34 (threads and `dlopen` inside `libc.so.6`, one stub); a 2.34 container in CI |
+| LD3 | One program for both systems | LX-12 | **Decided 2026-12-28** (user, revised): a module per system in `platform/windows/` and `platform/linux/`; for a few lines an ordinary `if` or `case` on the built-in `Target`; no `#if`. `Target`, the folder search and build options come from main (`bob-proposal-target-and-build-options.md`, TG-01 to TG-05), not this branch |
+| LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user, revised): a Windows-only feature such as `apartment:` is `sema.notOnTarget` on Linux, later only in code the target keeps, with every "not on this target" error sent through one function (TG-02, TG-06); `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
+| LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
+| LD6 | Finding C libraries | LX-12 | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
 
 **From phase 31 on**, all open:
 
@@ -530,7 +536,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | TG | TD2 to TD6 | `bob-proposal-target-and-build-options.md` |
 | CS | What `--jobs=` means with threads in one unit; the everyday pipeline | R31 §3 C |
 
-The Linux port's LD1 to LD5 were decided 2026-12-28 on the branch `linux-port`, whose copy of this file has them. LD6 is open.
+The Linux port's decisions, LD1 to LD6, are in the table above; only LD6 is open.
 
 ## 4. Not scheduled (backlog)
 - **A back end of bob's own for `-O0`** (R31 §3 C, "Parked"), as Zig, Go and Jai have. It would translate from phase 48's representation and might make `-O0` 5 to 10 times faster, but it's a large project. Look again after phase 48, if CS-04 and CS-05 aren't enough.
@@ -542,6 +548,7 @@ The Linux port's LD1 to LD5 were decided 2026-12-28 on the branch `linux-port`, 
 - Nested patterns and guards in `case`.
 - `super(Protocol)`, warnings for overrides reached during `init`, covariant results (PC 1.7, 1.8, 1.10). Interface diffing (1.11) is built (P28-03).
 - PC Part 6: explanations (6.4) and reproducible builds (6.6 item 1) first; capabilities, proving no traps, record/replay, units of measure, signed modules later. Live editing isn't planned.
+- Linux port, after LD5: `--make` also builds an imported module for the host, so compile-time code can use it when cross-compiling.
 - Atomics as values and cells (SR §3); lossless integer widening where it's still missing (SR §2, check against P12-18 first).
 
 ## 5. Source coverage

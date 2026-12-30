@@ -20,6 +20,8 @@ struct RunResult {
     bool completed = false;
     bool timedOut = false;
     int32_t trapReason = 0;
+    // With TrapReason::linkedLater: the symbol whose code the compiler doesn't have.
+    std::string unavailable;
     std::string output;
     std::vector<Diagnostic> diagnostics;
 };

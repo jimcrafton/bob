@@ -12,6 +12,8 @@ struct ToolchainPaths {
     std::string runtimeLibrary;
     std::string kernel32Library;
     bool kernel32FromSdk = false;
+    // Linux: what a program is linked against in place of the system's libc.
+    std::string libcStub;
     // Images that share the runtime (design §6.9): bobrt.dll's import library, the
     // static pieces each image needs, and the DLL itself (copied next to the output).
     std::string sharedRuntimeLibrary;

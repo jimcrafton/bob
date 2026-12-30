@@ -113,6 +113,19 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     std::string outputDirectory = directoryOf(outputPath);
     std::string sourceDirectory = directoryOf(options.inputPath);
     std::map<std::string, std::string> made;  // library name -> the .lib made this run
+    if (options.target == TargetSystem::linuxGnu) {
+        // Only what gets linked matters: a module records its names for the program that imports it.
+        const std::string* linked = nullptr;
+        if (needs != nullptr && !isModule) {
+            linked = needs->links.empty() ? nullptr : &needs->links.front();
+            for (const LinkNeeds::Module& module : needs->modules) {
+                linked = linked == nullptr && !module.links.empty() ? &module.links.front() : linked;
+            }
+        }
+        return linked == nullptr ? std::nullopt
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=linux yet (roadmap LX-12); " +
+                                                              "pass the library's .a file");
+    }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
         std::string lib = joined(outputDirectory, name + ".lib");
         if (std::optional<std::string> error = writeImportLibrary(def, lib)) {
@@ -328,7 +341,7 @@ std::optional<std::string> Driver::staleProgram(const DriverOptions& options, co
         }
     }
     for (const std::string& name : record->runs) {
-        if (std::optional<llvm::sys::TimePoint<>> built = modifiedTime(replaceExtension(interfaces[name], ".lib")); !built || *built > *compiled) {
+        if (std::optional<llvm::sys::TimePoint<>> built = modifiedTime(joined(directoryOf(interfaces[name]), staticLibraryName(options.target, name))); !built || *built > *compiled) {
             return "its compile-time code runs '" + name + "', which was built again";
         }
     }
@@ -346,9 +359,9 @@ int Driver::linkKeptProgram(const DriverOptions& options, const ProgramRecord& r
     for (const ProgramRecord::Module& module : record.modules) {
         const std::string& interfacePath = interfaces[module.name];
         needs.modules.push_back({module.name, interfacePath, module.dll, readInterfaceHeader(interfacePath).links});
-        std::string library = replaceExtension(interfacePath, ".lib");
+        std::string library = joined(directoryOf(interfacePath), staticLibraryName(options.target, module.name));
         if (!llvm::sys::fs::exists(library)) {
-            library = replaceExtension(interfacePath, ".obj");
+            library = replaceExtension(interfacePath, objectExtension(options.target));
         }
         if (!llvm::sys::fs::exists(library)) {
             return fail("module '" + module.name + "' has an interface (" + interfacePath + ") but no compiled code next to it; rebuild it with 'bobc'");
@@ -426,7 +439,7 @@ int Driver::runIrInput(const DriverOptions& options)
         }
     }
     return produceOutput(
-        options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, objectPath, options.optLevel, options.cpu, options.debugInfo); }, libraries);
+        options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, options.target, objectPath, options.optLevel, options.cpu, options.debugInfo); }, libraries);
 }
 
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
@@ -548,6 +561,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.source = &file;
     analyzeOptions.bobDll = options.bobDll;
     analyzeOptions.compilerId = compilerId();
+    analyzeOptions.target = options.target;
     analyzeOptions.cache = interfaces_.get();
     phases_.begin("analysis");
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
@@ -578,8 +592,8 @@ int Driver::runBobSource(const DriverOptions& options)
     // now, so the code generator can embed its results.
     phases_.begin("compile-time code");
     DiagnosticEngine compileTime;
-    bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime);
-    if (!options.interfaceReady.empty() && compiletime::needsMissingLibrary(model)) {
+    bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime, options.target);
+    if (!options.interfaceReady.empty() && compiletime::needsMissingLibrary(model, options.target)) {
         return missingLibraryExit;
     }
     if (reportDiagnostics(compileTime, file) != 0 || !evaluated) {
@@ -600,9 +614,7 @@ int Driver::runBobSource(const DriverOptions& options)
     for (const auto& imported : model.modules) {
         needs.modules.push_back({imported->name, imported->interfacePath, imported->dll, imported->links});
     }
-    std::string outputPath = linksLikeProgram             ? defaultOutputPath(options)
-                             : !options.outputPath.empty() ? options.outputPath
-                                                           : replaceExtension(options.inputPath, options.compileOnly ? ".obj" : ".lib");
+    std::string outputPath = linksLikeProgram ? defaultOutputPath(options) : defaultModulePath(options);
     if (!options.dumpLlvm) {
         primaryOutput_ = outputPath;
     }
@@ -622,7 +634,7 @@ int Driver::runBobSource(const DriverOptions& options)
     }
 
     std::string layoutError;
-    std::string dataLayout = targetDataLayout(layoutError);
+    std::string dataLayout = targetDataLayout(options.target, layoutError);
     if (dataLayout.empty()) {
         return fail(layoutError);
     }
@@ -631,6 +643,7 @@ int Driver::runBobSource(const DriverOptions& options)
     // or loads DLLs at run time (`Library load:`). A freestanding image that loads DLLs
     // (`Library loadImage:`) is the runtime they share.
     codegen::GenerateOptions generate;
+    generate.target = options.target;
     generate.debugSource = options.debugInfo ? &file : nullptr;
     generate.optimized = options.optLevel > 0;
     for (const auto& imported : model.modules) {
@@ -646,20 +659,23 @@ int Driver::runBobSource(const DriverOptions& options)
     else if (sharesRuntime && !isModule) {
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::program;
     }
+    if (sharesRuntime && options.target == TargetSystem::linuxGnu) {
+        return fail("sharing the runtime with bob libraries ('Library load:', bob DLLs) isn't supported for --target=linux yet (roadmap LX-21)");
+    }
     if (sharesRuntime && isFreestanding(options)) {
         return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs; it loads them itself with 'Library loadImage:'");
     }
     phases_.begin("code generation");
     std::unique_ptr<llvm::Module> module = codegen::generateModule(parsed.unit, model, context, dataLayout, generate);
     if (options.dumpLlvm) {
-        if (std::optional<std::string> error = prepareModule(*module)) {
+        if (std::optional<std::string> error = prepareModule(*module, options.target)) {
             return fail(*error);
         }
         module->print(out_, nullptr);
         return 0;
     }
     auto emit = [&](const std::string& objectPath) -> std::optional<std::string> {
-        std::optional<std::string> error = emitObjectFile(*module, objectPath, options.optLevel, options.cpu, options.debugInfo, &phases_);
+        std::optional<std::string> error = emitObjectFile(*module, options.target, objectPath, options.optLevel, options.cpu, options.debugInfo, &phases_);
         phases_.end();
         if (!error && options.explainGenerics) {
             std::string report;
@@ -842,7 +858,7 @@ std::optional<std::string> Driver::writeInterfaceFirst(const DriverOptions& opti
     }
     std::string fingerprint;
     if (std::optional<std::string> error =
-            writeIfChanged(replaceExtension(libraryPath, ".bobi"), sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath)))) {
+            writeIfChanged(interfacePathFor(options, libraryPath, unit->name), sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath)))) {
         return error;
     }
     if (options.interfaceReady.empty()) {
@@ -858,11 +874,11 @@ std::optional<std::string> Driver::writeInterfaceFirst(const DriverOptions& opti
 int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
                         const std::function<std::optional<std::string>(const std::string&)>& emitObject)
 {
-    std::string outputPath = options.outputPath.empty() ? replaceExtension(options.inputPath, options.compileOnly ? ".obj" : ".lib") : options.outputPath;
+    std::string outputPath = defaultModulePath(options);
     std::vector<std::pair<std::string, std::string>> members;
     for (const std::string& input : options.linkInputs) {
-        if (hasExtension(input, ".lib")) {
-            return fail("a module's static library takes .obj files only; link '" + input + "' into the program that imports '" + unit->name + "'");
+        if (hasExtension(input, libraryExtension(options.target))) {
+            return fail("a module's static library takes " + std::string(objectExtension(options.target)) + " files only; link '" + input + "' into the program that imports '" + unit->name + "'");
         }
         members.emplace_back(input, std::string(llvm::sys::path::filename(input)));
     }
@@ -882,8 +898,8 @@ int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, con
         std::string object = std::string(objectPath);
         std::optional<std::string> error = emitObject(object);
         if (!error) {
-            members.insert(members.begin(), {object, unit->name + ".obj"});
-            error = writeStaticLibrary(outputPath, members);
+            members.insert(members.begin(), {object, unit->name + objectExtension(options.target)});
+            error = writeStaticLibrary(options.target, outputPath, members);
         }
         llvm::sys::fs::remove(object);
         if (error) {
@@ -891,7 +907,7 @@ int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, con
         }
     }
 
-    std::string interfacePath = replaceExtension(outputPath, ".bobi");
+    std::string interfacePath = interfacePathFor(options, outputPath, unit->name);
     if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
         return fail(*error);
     }
@@ -936,6 +952,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
     }
     else {
         LinkJob job;
+        job.target = options.target;
         job.objects.push_back(object);
         job.objects.insert(job.objects.end(), options.linkInputs.begin(), options.linkInputs.end());
         job.objects.insert(job.objects.end(), libraries.begin(), libraries.end());
@@ -1051,6 +1068,7 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
     module.inputPath = source;
     module.outputPath = library;
     module.profile = options.profile;
+    module.target = options.target;
     module.entrySymbol = options.entrySymbol;
     module.optLevel = options.optLevel;
     module.debugInfo = options.debugInfo;
@@ -1078,6 +1096,9 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
         if (!module.entrySymbol.empty()) {
             arguments.push_back("--entry=" + module.entrySymbol);
         }
+    }
+    if (module.target != hostSystem && module.profile == Profile::hosted) {
+        arguments.push_back("--target=" + std::string(targetName(module.target)));
     }
     if (module.debugInfo) {
         arguments.push_back("-g");
@@ -1283,7 +1304,7 @@ private:
             return notFound;
         }
         if (module.source.empty()) {
-            module.libraryPath = replaceExtension(module.interfacePath, ".lib");
+            module.libraryPath = joined(directoryOf(module.interfacePath), staticLibraryName(options_.target, name));
             module.state = State::done;
             module.hasInterface = true;
             module.fingerprint = readInterfaceHeader(module.interfacePath).fingerprint;
@@ -1294,7 +1315,7 @@ private:
         }
         else {
             std::string output = options_.unitOutputDir.empty() ? directoryOf(module.source) : options_.unitOutputDir;
-            module.libraryPath = joined(output, name + ".lib");
+            module.libraryPath = joined(output, staticLibraryName(options_.target, name));
             module.interfacePath = joined(output, name + ".bobi");
             if (InterfaceHeader header = readInterfaceHeader(module.interfacePath); !header.dll.empty()) {
                 module.dllPath = joined(output, header.dll);

@@ -216,12 +216,12 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 |---|---|---|
 | Generating code | IR, built in memory with `IRBuilder` and checked by its verifier | `src/compiler/codegen` |
 | Optimizing | the standard `-O1` to `-O3` pipelines: inlining, loops, vectorizing | `driver/objectEmitter.cpp` |
-| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), and COFF object files | `driver/objectEmitter.cpp` |
+| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), and COFF or ELF object files (`--target=`) | `driver/objectEmitter.cpp` |
 | Overflow checks, atomics, vectors | intrinsics and vector types, which become the best instructions the processor has | `src/compiler/codegen` |
 | Processor instructions, ports, interrupts | inline assembly and naked functions | `codegen/codegenHardware.cpp` |
 | Running code while compiling | ORC, LLVM's JIT compiler | `compiletime/evaluator.cpp` |
 | Debugging | debug information, written as CodeView, from which `lld-link` makes a PDB | `codegen/debugInfo.cpp` |
-| Libraries | writers for `.lib` archives and import libraries | `driver/objectEmitter.cpp`, `driver/importLibrary.cpp` |
+| Libraries | writers for `.lib` and `.a` archives and import libraries | `driver/objectEmitter.cpp`, `driver/importLibrary.cpp` |
 | Linking | `lld-link`, run as a separate program | `driver/linker.cpp` |
 
 ### What bob doesn't leave to it
@@ -283,7 +283,7 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 
 ### The assembly
-Two files in `platform/win64`, for what C++ can't express: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order.
+For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order. For Linux programs, `platform/linux` has its own `msgSend.S`, and `linuxStart.S`, where they start.
 
 ## What's written in bob
 **The core** (`src/core/scalar.bob`) declares the messages of the integers, reals, `bool` and `char`:

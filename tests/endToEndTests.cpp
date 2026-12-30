@@ -1,5 +1,7 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "driver/linker.h"
+#include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 
 #include <gtest/gtest.h>
@@ -16,6 +18,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 
 #include <cstdint>
@@ -787,6 +790,255 @@ TEST_F(Modules, MakeBuildsImportedModulesInOrder)
         << output;
     EXPECT_NE(output.find("compiling 'geometry' (--build-all)"), std::string::npos) << output;
     EXPECT_NE(output.find("compiling 'shapes' (--build-all)"), std::string::npos) << output;
+}
+
+// `--target=linux` (docs/bob-proposal-linux-port.md §3.4), from whichever system bobc runs on.
+class LinuxTarget : public Modules {
+protected:
+    int buildFor(bob::TargetSystem target, const std::string& name, std::string& output,
+                 const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        return make(name, output, [&](bob::driver::DriverOptions& options) {
+            options.target = target;
+            options.make = false;
+            options.verbose = false;
+            if (configure) {
+                configure(options);
+            }
+        });
+    }
+    int buildLinux(const std::string& name, std::string& output, const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        return buildFor(bob::TargetSystem::linuxGnu, name, output, configure);
+    }
+};
+
+TEST_F(LinuxTarget, ObjectsAndArchivesAreElf)
+{
+    writeModuleProgram();
+    std::string output;
+    for (int level : {0, 2}) {
+        ASSERT_EQ(buildLinux("app.bob", output,
+                             [&](bob::driver::DriverOptions& options) {
+                                 options.make = true;
+                                 options.compileOnly = true;
+                                 options.optLevel = level;
+                             }),
+                  0)
+            << output;
+        const std::string object = readWork("app.o");
+        // 64-bit, little-endian, relocatable, x86-64.
+        EXPECT_EQ(object.substr(0, 6), "\x7F" "ELF\x02\x01");
+        EXPECT_EQ(object.substr(16, 4), std::string("\x01\0\x3E\0", 4));
+        const std::string library = readWork("libgeometry.a");
+        EXPECT_EQ(library.substr(0, 8), "!<arch>\n");
+        EXPECT_NE(library.find("geometry.o/"), std::string::npos);
+        EXPECT_NE(library.find("\x7F" "ELF"), std::string::npos);
+        EXPECT_NE(readWork("geometry.bobi").find(" target=linux "), std::string::npos);
+        EXPECT_FALSE(llvm::sys::fs::exists(workPath("geometry.lib")));
+        EXPECT_FALSE(llvm::sys::fs::exists(workPath("libgeometry.bobi")));
+    }
+
+    std::string ir;
+    ASSERT_EQ(buildLinux("app.bob", ir, [](bob::driver::DriverOptions& options) { options.dumpLlvm = true; }), 0) << ir;
+    EXPECT_NE(ir.find("target triple = \"x86_64-unknown-linux-gnu\""), std::string::npos);
+
+    // The same folder for the other system: --make sees that the modules don't fit.
+    ASSERT_EQ(buildFor(bob::TargetSystem::windows, "app.bob", output,
+                       [](bob::driver::DriverOptions& options) {
+                           options.make = true;
+                           options.verbose = true;
+                           options.compileOnly = true;
+                       }),
+              0)
+        << output;
+    EXPECT_NE(output.find("compiling 'geometry'"), std::string::npos) << output;
+}
+
+// ld.lld makes a position-independent executable from a program, the runtime's archive and libc's stub.
+// The runtime here is a stand-in with only what the program calls; the stub is an empty linker script.
+TEST_F(LinuxTarget, LinksWithLdLld)
+{
+    write("rt.ll", "target triple = \"x86_64-unknown-linux-gnu\"\n"
+                   "declare i32 @bobMain()\n"
+                   "define void @bobRuntimeWrite(i32 %stream, ptr %bytes, i64 %count) {\n"
+                   "  %fd = zext i32 %stream to i64\n"
+                   "  %r = call i64 asm sideeffect \"syscall\", \"={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}\"(i64 1, i64 %fd, ptr %bytes, i64 %count)\n"
+                   "  ret void\n}\n"
+                   "define void @bobRuntimeTrap(i32 %reason) noreturn {\n  unreachable\n}\n"
+                   "define void @_start() noreturn {\n"
+                   "  call void asm sideeffect \"andq $$-16, %rsp\", \"~{memory}\"()\n"
+                   "  %code = call i32 @bobMain()\n"
+                   "  %exit = zext i32 %code to i64\n"
+                   "  call void asm sideeffect \"syscall\", \"{rax},{rdi},~{rcx},~{r11}\"(i64 231, i64 %exit)\n"
+                   "  unreachable\n}\n");
+    ASSERT_FALSE(llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/hello.ll", workPath("hello.ll")));
+    std::string output;
+    auto withRuntimeHere = [&](bob::driver::DriverOptions& options) { options.runtimeDir = workPath(""); };
+
+    EXPECT_NE(buildLinux("hello.ll", output, withRuntimeHere), 0);
+    EXPECT_NE(output.find("no bob runtime for linux: '"), std::string::npos) << output;
+    EXPECT_NE(output.find("libbobrt.a' not found"), std::string::npos) << output;
+
+    ASSERT_EQ(buildLinux("rt.ll", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }), 0) << output;
+    ASSERT_FALSE(bob::driver::writeStaticLibrary(bob::TargetSystem::linuxGnu, workPath("libbobrt.a"), {{workPath("rt.o"), "rt.o"}}));
+    write("libc.so.6", "/* nothing */\n");
+    ASSERT_EQ(buildLinux("hello.ll", output, withRuntimeHere), 0) << output;
+    const std::string image = readWork("hello");
+    EXPECT_EQ(image.substr(0, 6), "\x7F" "ELF\x02\x01");
+    EXPECT_EQ(image.substr(16, 4), std::string("\x03\0\x3E\0", 4));   // ET_DYN: position-independent
+    EXPECT_NE(image.find("/lib64/ld-linux-x86-64.so.2"), std::string::npos);
+
+    // The runtime is built with debug info, which only a program with -g wants.
+    bob::driver::LinkJob job;
+    job.target = bob::TargetSystem::linuxGnu;
+    for (bool debugInfo : {false, true}) {
+        job.debugInfo = debugInfo;
+        const std::vector<std::string> args = job.buildArguments({});
+        EXPECT_EQ(std::count(args.begin(), args.end(), "--strip-debug"), debugInfo ? 0 : 1);
+    }
+}
+
+// `Class named:` finds a class nothing else refers to, so its entry is in llvm.used, which the linker keeps,
+// in the section the target's runtime looks in. The entry of a module's generic class merges with the class.
+TEST_F(LinuxTarget, InvokeClassesAreInTheTargetsRegistry)
+{
+    write("kit.bob", "module kit, 1.0.0\n{\n    interface {\n"
+                     "        generic [T: type] { @[reflect: invoke] class Box { public { value: T?; } } }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport kit;\n{\n    @[reflect: invoke] class Unused { public { n: int32 := 1; } }\n"
+                     "    msg never { b: kit.Box of: int32; }\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    for (bob::TargetSystem target : {bob::TargetSystem::windows, bob::TargetSystem::linuxGnu}) {
+        const std::string section = target == bob::TargetSystem::windows ? "section \".bobcls$m\"" : "section \"bobcls\"";
+        std::string ir;
+        ASSERT_EQ(buildFor(target, "kit.bob", ir), 0) << ir;
+        ASSERT_EQ(buildFor(target, "app.bob", ir, [](bob::driver::DriverOptions& options) { options.dumpLlvm = true; }), 0) << ir;
+        const auto lineOf = [&](const std::string& start) {
+            const size_t at = ir.find("\n" + start);
+            return at == std::string::npos ? std::string() : ir.substr(at + 1, ir.find('\n', at + 1) - at - 1);
+        };
+        EXPECT_NE(lineOf("@registry.app.Unused = ").find(section), std::string::npos) << ir;
+        const std::string shared = lineOf("@\"registry.kit.Box of: int32\" = ");
+        EXPECT_NE(shared.find(section), std::string::npos) << ir;
+        EXPECT_NE(shared.find("comdat($\"class.kit.Box of: int32\")"), std::string::npos) << shared;
+        const std::string used = lineOf("@llvm.used = ");
+        EXPECT_NE(used.find("@registry.app.Unused"), std::string::npos) << used;
+        EXPECT_NE(used.find("@\"registry.kit.Box of: int32\""), std::string::npos) << used;
+    }
+}
+
+TEST_F(LinuxTarget, ImportsForTheOtherSystemAreErrors)
+{
+    write("size.bob", "module size, 1.0.0\n{\n    interface { msg size -> int32 { return 4; } }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport size;\n{\n    msg main: (args: array) -> int32 { return size size; }\n}\n");
+    const auto compileOnly = [](bob::driver::DriverOptions& options) { options.compileOnly = true; };
+    std::string output;
+    for (bob::TargetSystem target : {bob::TargetSystem::linuxGnu, bob::TargetSystem::windows}) {
+        const bob::TargetSystem other = target == bob::TargetSystem::windows ? bob::TargetSystem::linuxGnu : bob::TargetSystem::windows;
+        ASSERT_EQ(buildFor(target, "size.bob", output), 0) << output;
+        EXPECT_EQ(buildFor(target, "app.bob", output, compileOnly), 0) << output;
+        EXPECT_NE(buildFor(other, "app.bob", output, compileOnly), 0);
+        EXPECT_NE(output.find(std::string("was compiled for ") + bob::targetName(target) + ", and this unit is for " + bob::targetName(other)),
+                  std::string::npos)
+            << output;
+        EXPECT_NE(output.find("[sema.otherTarget]"), std::string::npos) << output;
+    }
+}
+
+// LD5: compile-time code runs where bobc does, so it can't run code of a module compiled for the other
+// system. Importing that module is fine until a constant needs its code.
+TEST_F(LinuxTarget, CompileTimeCodeCantRunTheOtherSystemsModules)
+{
+    write("kit.bob", "module kit, 1.0.0\n{\n    interface {\n        @[constant] BASE: int32 := 40;\n        msg answer -> int32 { return 42; }\n"
+                     "        @[open] class Shape { msg sides -> int32 { return 3; } }\n    }\n}\n");
+    const bob::TargetSystem other = bob::hostSystem == bob::TargetSystem::windows ? bob::TargetSystem::linuxGnu : bob::TargetSystem::windows;
+    std::string output;
+    auto compiles = [&](bob::TargetSystem target, const std::string& declarations) {
+        write("app.bob", "program app, 1.0.0\nimport kit;\n{\n" + declarations +
+                             "    msg main: (args: array) -> int32 { s: kit.Shape; return kit answer + s sides; }\n}\n");
+        return buildFor(target, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }) == 0;
+    };
+    const std::string own = "    @[constant] SUM: int32 := self twice: kit.BASE;\n    msg twice: (n: int32) -> int32 { return n * 2; }\n";
+    const std::string message = "    @[constant] ANSWER: int32 := kit answer;\n";
+    const std::string object = "    @[constant] SIDES: int32 := self count;\n    msg count -> int32 { s: kit.Shape; return s sides; }\n";
+
+    ASSERT_EQ(buildFor(bob::hostSystem, "kit.bob", output), 0) << output;
+    for (const std::string& declarations : {own, message, object}) {
+        EXPECT_TRUE(compiles(bob::hostSystem, declarations)) << output;
+    }
+    ASSERT_EQ(buildFor(other, "kit.bob", output), 0) << output;
+    EXPECT_TRUE(compiles(other, own)) << output;
+    for (const auto& [declarations, name] : {std::pair(message, "ANSWER"), std::pair(object, "SIDES")}) {
+        EXPECT_FALSE(compiles(other, declarations));
+        EXPECT_NE(output.find(std::string("couldn't run constant '") + name + "': it needs code from module 'kit', which is compiled for " +
+                              bob::targetName(other)),
+                  std::string::npos)
+            << output;
+        EXPECT_NE(output.find("[compiletime.otherTarget]"), std::string::npos) << output;
+    }
+}
+
+// --make writes a module's interface before its code, keeps the program's object, and links it again with the
+// modules' archives, under the names they have on Linux.
+TEST_F(LinuxTarget, MakeKeepsTheProgramsObject)
+{
+    if (!llvm::sys::fs::exists(std::string(BOB_TEST_LINUX_RUNTIME_DIR) + "/libbobrt.a")) {
+        GTEST_SKIP() << "no build of the runtime for Linux";
+    }
+    for (const bool parallel : {false, true}) {
+        writeModuleProgram();
+        const std::string folder = parallel ? "together" : "apart";
+        std::string output;
+        auto build = [&] {
+            return buildLinux("app.bob", output, [&](bob::driver::DriverOptions& options) {
+                options.make = true;
+                options.verbose = true;
+                options.runtimeDir = BOB_TEST_LINUX_RUNTIME_DIR;
+                options.unitOutputDir = workPath(folder.c_str());
+                if (parallel) {
+                    options.jobs = 4;
+                    options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+                }
+            });
+        };
+        ASSERT_EQ(build(), 0) << output;
+        const std::string first = readWork("app");
+        EXPECT_EQ(first.substr(0, 4), "\x7F" "ELF");
+        EXPECT_TRUE(llvm::sys::fs::exists(workPath((folder + "/libgeometry.a").c_str())));
+        EXPECT_TRUE(llvm::sys::fs::exists(workPath((folder + "/geometry.bobi").c_str())));
+        EXPECT_FALSE(llvm::sys::fs::exists(workPath((folder + "/libgeometry.bobi").c_str())));
+
+        std::string geometry = readProgramFile("geometry.bob");
+        const std::string body = "(a.x - b.x) abs";
+        geometry.replace(geometry.find(body), body.size(), "((a.x - b.x) abs + 1)");
+        write("geometry.bob", geometry);
+        ASSERT_EQ(build(), 0) << output;
+        EXPECT_NE(output.find("compiling 'geometry'"), std::string::npos) << output;
+        EXPECT_NE(output.find("'app' is up to date"), std::string::npos) << output;
+        EXPECT_NE(readWork("app"), first);
+    }
+}
+
+// Linux passes these differently, and until bob does too they're refused (LX-12 to LX-14).
+TEST_F(LinuxTarget, UnfinishedCSignaturesAreRefused)
+{
+    auto compiles = [&](bob::TargetSystem target, const std::string& signature, std::string& output) {
+        write("app.bob", "program app, 1.0.0\n{\n    record Pair { a: int64; b: int64; }\n"
+                         "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
+                         "    class C { @[extern: \"C\"" + signature + " }\n"
+                         "    msg main: (args: array) -> int32 { return 0; }\n}\n");
+        return buildFor(target, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }) == 0;
+    };
+    std::string output;
+    for (const char* signature : {"] msg f: (p: Pair);", "] msg f -> Pair;", "] msg f: (n: int8);", "] msg f -> uint16;",
+                                  "] msg f: (p: pointer to: Flags);", "] msg f: (g: cFunction { Pair -> int32 });"}) {
+        EXPECT_TRUE(compiles(bob::TargetSystem::windows, signature, output)) << signature << output;
+        EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output)) << signature;
+        EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+    }
+    for (const char* signature : {"] msg f: (n: int32) -> int64;", "] msg f: (b: bool) -> bool;", "] msg f: (p: pointer to: Pair);", "] msg f: (s: string);",
+                                  ", variadic: 1] msg f: (s: string) n: (n: int16);"}) {
+        EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output)) << signature << output;
+    }
 }
 
 // A module another bobc built may not fit this one's classes and runtime, whatever its interface says.
@@ -4615,7 +4867,7 @@ TEST_F(EndToEnd, ConsoleFileAndClock)
         std::string errPath = workPath("io.err");
         std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(input), llvm::StringRef(outPath), llvm::StringRef(errPath)};
         std::string directory(workDir_);
-        llvm::StringRef args[] = {options.outputPath, directory};
+        llvm::StringRef args[] = {options.outputPath, directory, "exclusive"};
         std::string error;
         int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
         auto read = [](const std::string& path) {

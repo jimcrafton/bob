@@ -77,6 +77,18 @@ std::optional<std::string> Toolchain::findLinker() const
         }
         return std::nullopt;
     }
+    if (options_.target == TargetSystem::linuxGnu) {
+#ifdef BOB_DEFAULT_ELF_LINKER
+        if (isFile(BOB_DEFAULT_ELF_LINKER)) {
+            return std::string(BOB_DEFAULT_ELF_LINKER);
+        }
+#endif
+        if (llvm::ErrorOr<std::string> found = llvm::sys::findProgramByName("ld.lld")) {
+            return *found;
+        }
+        const std::string programFiles = "C:/Program Files/LLVM/bin/ld.lld.exe";
+        return isFile(programFiles) ? std::optional<std::string>(programFiles) : std::nullopt;
+    }
 #ifdef BOB_DEFAULT_LINKER
     if (isFile(BOB_DEFAULT_LINKER)) {
         return std::string(BOB_DEFAULT_LINKER);
@@ -133,9 +145,20 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
         if (!options_.linkerPath.empty()) {
             return "linker not found at '" + options_.linkerPath + "'";
         }
-        return std::string("lld-link not found; install LLVM or pass --linker=<path>");
+        return std::string(options_.target == TargetSystem::linuxGnu ? "ld.lld" : "lld-link") + " not found; install LLVM or pass --linker=<path>";
     }
     paths.linker = *linker;
+
+    if (options_.target == TargetSystem::linuxGnu) {
+        paths.runtimeLibrary = joinPath(options_.runtimeDir, abi::linuxRuntimeLibraryName);
+        paths.libcStub = joinPath(options_.runtimeDir, abi::linuxLibcStubName);
+        for (const std::string& path : {paths.runtimeLibrary, paths.libcStub}) {
+            if (!isFile(path)) {
+                return "no bob runtime for linux: '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
+            }
+        }
+        return std::nullopt;
+    }
 
     bool freestanding = isFreestanding(options_);
     paths.runtimeLibrary = joinPath(options_.runtimeDir, freestanding ? abi::freestandingRuntimeLibraryName : abi::runtimeLibraryName);

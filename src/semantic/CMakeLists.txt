@@ -55,7 +55,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp"
 )
 
 target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-# abi.h: the IoError/FileMode member lists shared with the runtime (header only).
-target_include_directories(bobSemantic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
+# abi.h: the IoError/FileMode member lists shared with the runtime; target.h, which analyzer.h includes (headers only).
+target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 target_link_libraries(bobSemantic PUBLIC bobSyntax)
 add_library(bob::semantic ALIAS bobSemantic)

@@ -15,7 +15,9 @@ FetchContent_MakeAvailable(googletest)
 function(bobAddToolingClient name tooling)
     add_library(${name} STATIC toolingClient17.cpp)
     set_target_properties(${name} PROPERTIES CXX_STANDARD 17)
-    target_compile_options(${name} PRIVATE /W4 /permissive-)
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /W4 /permissive-)
+    endif()
     target_link_libraries(${name} PRIVATE ${tooling})
 endfunction()
 
@@ -71,8 +73,14 @@ target_include_directories(bobToolingTests PRIVATE "${PROJECT_SOURCE_DIR}/src/to
 target_compile_definitions(bobToolingTests PRIVATE ${bobToolingTestDefinitions})
 target_link_libraries(bobToolingTests PRIVATE bobToolingClient17Checked bobToolingChecked bobSemanticChecked bobGtestChecked)
 
+# libstdc++'s checks abort the same way.
+if(MSVC)
+    set(bobCheckedStl _MSVC_STL_HARDENING=1)
+else()
+    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1)
+endif()
 foreach(target bobSyntaxChecked bobSemanticChecked bobToolingChecked bobToolingClient17Checked bobGtestChecked bobToolingTests)
-    target_compile_definitions(${target} PRIVATE _MSVC_STL_HARDENING=1)
+    target_compile_definitions(${target} PRIVATE ${bobCheckedStl})
 endforeach()
 
 if(BOB_TOOLING_ONLY)
@@ -129,8 +137,12 @@ find_path(BOB_TEST_DEBUGGERS_DIR dbgeng.dll PATHS "C:/Program Files (x86)/Window
 if(NOT BOB_TEST_DEBUGGERS_DIR)
     set(BOB_TEST_DEBUGGERS_DIR "")
 endif()
+# The runtime for Linux programs, which src/runtime/linux builds in WSL (docs/building.md, "Linux"). The `run` programs
+# for Linux are skipped without it.
+set(BOB_TEST_LINUX_RUNTIME_DIR "${PROJECT_SOURCE_DIR}/out/build/linux-release/lib" CACHE PATH "Folder of libbobrt.a and libc.so.6 for bobTests")
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
+    BOB_TEST_LINUX_RUNTIME_DIR="${BOB_TEST_LINUX_RUNTIME_DIR}"
     ${bobToolingTestDefinitions}
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
