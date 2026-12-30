@@ -1,5 +1,10 @@
 # bob: plan for the rest of the core (phases 31–37)
 
+> **Renumbered 2026-12-29.** The phase numbers below are this plan's own. The roadmap's numbers are in
+> `bob-roadmap-31-onward.md`: core 31 → **37**, 32 → **38**, 33 → **39**, 34 → **41**, 35 → **42**, 36 → **43**, and
+> derived messages (37) → **40**. Task ids move the same way (P31-01 → P37-01, P33-05 → P39-05). P33-03's `=`/`hash`
+> rule now comes from phase **36**, the value protocol.
+
 Written 2026-12-29 against bob `main` at `579f1a5`. The roadmap's phases 1–30 are all done or decided, so this is the
 next block of work. It turns `bob-proposal-compiletime-core.md` (§12's phases 31–35) and `bob-proposal-streams.md` (§7)
 into phases, updated for what was built since they were written.
@@ -156,8 +161,31 @@ compile-time budget (N1) may add a cache step between them.
   that go-to-definition, hover, completion and semantic tokens still work for moved messages, and that `frontEndId()`
   changes (it will), so codetools warns until its bob checkout catches up.
 
-## 6. First prompt (phase 31)
-To give local Claude in the bob repo once the decisions in §2 are settled:
+## 5a. Numbering clash with the newui port plan (found 2026-12-29)
+
+**Settled in `bob-roadmap-31-onward.md`**, which merges this plan, the newui plan's P31–P40 and the full review's steps
+into one numbering. The table below is kept as the record of what clashed.
+
+bob's `docs/bob-newui-port-plan.md` §3.2 also proposes "P31–P40", for different things:
+
+| newui plan | What | Where it goes in this plan |
+|---|---|---|
+| P31 | Generic classes | Done (generics, 2026-12-28) |
+| P32 | Records: generated `=`/hash, user `=`; `Enum fromName:` | `=`/`hash` hooks are P33-03 here; `fromName:` is a small addition there |
+| P33 | `core.text`: byte-range substring, search, mutable byte and UTF-16 buffers, UTF-16 ⇄ string | Phase 32 here (P32-06 is the substring); add the UTF-16 buffer to P32-03 |
+| P34 | `test` module | A library (`lib/test`), by the core-or-library rule; any time |
+| P35 | JSON5 reader/writer | A library (`lib/json5`), after phase 32 (needs `core.text`) |
+| P36 | Dynamic-value reflection **or** compile-time splicing | Not in this plan: its own phase, see the reflection note below |
+| P37 | COM server classes | Not in this plan: its own phase |
+| P38 | Destructible value records (conditional) | Not in this plan |
+| P39 | Selectors as values, cheap `respondsTo:` | Not in this plan: small, its own phase |
+| P40 | `@[observable]` fields | Not in this plan; falls out of splicing if P36 is splicing |
+
+Suggested single order: core 31 → 32 (text) → 33 (containers) → reflection/splicing → 34 (console, time, tasks) → 35
+(hooks) → 36 (`io`), with the newui items (test, JSON5, selectors, observable, COM) slotted in when the port needs them.
+
+## 6. First prompt (phase 31, now roadmap phase 37)
+To give local Claude in the bob repo once the decisions in §2 are settled. Use the roadmap's ids (P37-01…) when giving it:
 
 ```
 Phase 31 of claude/bob-plan-core-layers.md (in the scratchlang project; the relevant text follows). Read
