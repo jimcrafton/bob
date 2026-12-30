@@ -1723,6 +1723,12 @@ Tasks run: { [group]
   - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
   - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
   - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
+- **On macOS** (the runtime only, so far):
+  - **`name`** keeps 63 bytes, and is cut as on Linux.
+  - **`stackSize`** is rounded up to 64 KB. 0 gives 8 MB.
+  - **`priority`:** `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest priority. None needs special rights, and a thread that such a thread starts is normal (MD6, open).
+  - **`processors`:** macOS can't keep a thread on some of them. Naming all of them works, naming some traps (`threadNotStarted`), and one that doesn't exist traps as elsewhere (MD5, open).
+  - **`apartment`** traps, as on Linux.
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.

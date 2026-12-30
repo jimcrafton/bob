@@ -108,7 +108,7 @@ struct BobSemaphore {
     BobLockWaiter* tail;
 };
 
-// Interrupts off, answering whether they were on (the flags' IF bit).
+// Interrupts off, answering the flags from before, which say whether they were on.
 uint64_t maskInterrupts()
 {
     uint64_t flags = bob::runtime::intrinsic::readFlags();
@@ -118,7 +118,7 @@ uint64_t maskInterrupts()
 
 void restoreInterrupts(uint64_t flags)
 {
-    if ((flags & 0x200) != 0) {
+    if (bob::runtime::intrinsic::interruptsOn(flags)) {
         bob::runtime::intrinsic::enableInterrupts();
     }
 }

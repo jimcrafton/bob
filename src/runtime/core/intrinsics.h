@@ -9,8 +9,8 @@
 #endif
 
 // The processor instructions the runtime asks for by name, with an MSVC and a
-// GCC/Clang version, as atomics.h does for atomics. x86-64 only, as the rest of
-// the runtime is. Nothing here depends on the operating system.
+// GCC/Clang version, as atomics.h does for atomics. x86-64, and arm64 with
+// GCC/Clang. Nothing here depends on the operating system.
 namespace bob::runtime::intrinsic {
 
 #if defined(_MSC_VER)
@@ -28,10 +28,15 @@ inline uint32_t highestBit64(uint64_t value)
     return static_cast<uint32_t>(index);
 }
 
-// The flags register (pushfq), and cli and sti.
+// The flags register (pushfq), whether interrupts are on in it, and cli and sti.
 inline uint64_t readFlags()
 {
     return __readeflags();
+}
+
+inline bool interruptsOn(uint64_t flags)
+{
+    return (flags & 0x200) != 0;
 }
 
 inline void disableInterrupts()
@@ -56,11 +61,43 @@ inline uint32_t highestBit64(uint64_t value)
     return 63u - static_cast<uint32_t>(__builtin_clzll(value));
 }
 
+#if defined(__aarch64__)
+
+// The interrupt masks (DAIF), where a set I bit means off. Only a kernel may touch them, as with cli and sti.
+inline uint64_t readFlags()
+{
+    uint64_t flags;
+    __asm__ __volatile__("mrs %0, daif" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+inline bool interruptsOn(uint64_t flags)
+{
+    return (flags & 0x80) == 0;
+}
+
+inline void disableInterrupts()
+{
+    __asm__ __volatile__("msr daifset, #2" : : : "memory");
+}
+
+inline void enableInterrupts()
+{
+    __asm__ __volatile__("msr daifclr, #2" : : : "memory");
+}
+
+#else
+
 inline uint64_t readFlags()
 {
     uint64_t flags;
     __asm__ __volatile__("pushfq\n\tpopq %0" : "=r"(flags) : : "memory");
     return flags;
+}
+
+inline bool interruptsOn(uint64_t flags)
+{
+    return (flags & 0x200) != 0;
 }
 
 inline void disableInterrupts()
@@ -72,6 +109,8 @@ inline void enableInterrupts()
 {
     __asm__ __volatile__("sti" : : : "memory");
 }
+
+#endif
 
 #endif
 

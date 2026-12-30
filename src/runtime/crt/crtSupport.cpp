@@ -13,20 +13,29 @@
 namespace {
 
 // rep movsb and rep stosb: written as the instructions, so the compiler can't
-// turn them back into calls to the functions they implement.
-inline void copyForward(unsigned char* dest, const unsigned char* src, size_t count)
+// turn them back into calls to the functions they implement. arm64 has loops, which
+// BOB_NO_BUILTIN keeps as loops.
+BOB_NO_BUILTIN inline void copyForward(unsigned char* dest, const unsigned char* src, size_t count)
 {
 #if defined(_MSC_VER)
     __movsb(dest, src, count);
+#elif defined(__aarch64__)
+    for (size_t i = 0; i < count; ++i) {
+        dest[i] = src[i];
+    }
 #else
     __asm__ __volatile__("rep movsb" : "+D"(dest), "+S"(src), "+c"(count) : : "memory");
 #endif
 }
 
-inline void fill(unsigned char* dest, unsigned char value, size_t count)
+BOB_NO_BUILTIN inline void fill(unsigned char* dest, unsigned char value, size_t count)
 {
 #if defined(_MSC_VER)
     __stosb(dest, value, count);
+#elif defined(__aarch64__)
+    for (size_t i = 0; i < count; ++i) {
+        dest[i] = value;
+    }
 #else
     __asm__ __volatile__("rep stosb" : "+D"(dest), "+c"(count) : "a"(value) : "memory");
 #endif

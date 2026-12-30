@@ -1,6 +1,6 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); its runtime also runs on [macOS arm64](#34-macos-arm64-the-runtime-is-built). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
@@ -163,29 +163,22 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
-### 3.4 macOS (sketch)
-Apple doesn't support raw syscalls (their numbers aren't a stable ABI) or fully static executables. Every binary links `libSystem.dylib`, so the platform layer is a thin libSystem client:
+### 3.4 macOS arm64 (the runtime is built)
+The runtime is done and tested; `bobc` can't make macOS programs yet (`bob-proposal-macos-port.md`, step 2). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
-```cpp
-// platform/darwin/darwinPlatform.cpp: libSystem, no other library.
-extern "C" void* mmap(void*, size_t, int, int, int, long long);
-extern "C" int munmap(void*, size_t);
-extern "C" long write(int, const void*, size_t);
-extern "C" [[noreturn]] void _exit(int);
-void* bob::runtime::platformAllocatePages(uint64_t count)
-{
-    void* p = mmap(nullptr, count * 4096, 3 /* PROT_READ|PROT_WRITE */, 0x1002 /* MAP_PRIVATE|MAP_ANON */, -1, 0);
-    return p == reinterpret_cast<void*>(-1) ? nullptr : p;
-}
-// bobRuntimeWrite: write(2) in a loop, as on Linux; platformTrapExit: _exit(101).
-// Entry: dyld calls `int main(int argc, char** argv)` (LC_MAIN), so the runtime defines main, not _start:
-extern "C" int main(int argc, char** argv) { /* args from argv[1..argc), then bobMain, leak report */ }
-```
+`platform/macos/`:
+- `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.
+- `macosMemory.cpp`: the page source, in pages of 16 KB. There's no `mremap`, so a run grows in place when the addresses after it are free, and is copied otherwise. Decommitting maps new pages over the old, as `madvise` doesn't promise zeros.
+- `macosConsole.cpp`, `macosIo.cpp`: as on Linux, at most 1 GB at a time, since macOS refuses over 2 GB. The monotonic clock is `CLOCK_UPTIME_RAW`, the one timeouts go by.
+- `macosThreads.cpp`: the only file that uses `pthread`.
+  - Sleeping on a word is `os_sync_wait_on_address`, public since macOS 14.4.
+  - The thread's value is under a pthread key, as dyld may free `thread_local` ones before bob's destructor runs. macOS clears every key as a thread ends, so the destructor sets the value again first.
+  - Stacks are 8 MB unless asked otherwise: macOS's default is 512 KB.
+- `msgSend.S`: `x0`=self, `x1`=selector; saves `x0–x8` and `q0–q7`. arm64 may reorder loads, so it reads an entry's selector with `ldar` before its `imp`.
+- `libSystem.tbd`: a stub with the names of the functions above. Linking needs no Xcode.
+- The class registry is the section `__DATA,__bobcls`, between `section$start$__DATA$__bobcls` and `section$end$__DATA$__bobcls`.
 
-- Mach-O: C symbols get a leading underscore (`_bobMain`). LLVM adds it when the triple is `arm64-apple-macos13` or `x86_64-apple-macos13`.
-- Apple Silicon: the arm64 `msgSend` takes self in `x0` and the selector in `x1`, and arguments in `x2–x7` and `v0–v7`. It must also preserve `x8`, the indirect-result register, and `lr`, because it makes a call. It tail-jumps with `br x16`. Apple's arm64 ABI differs from AAPCS64 for variadic arguments (they go on the stack).
-- Link: `ld64.lld` or Apple `ld` with `-lSystem -e _main -platform_version macos 13.0 13.0`. On arm64 every executable must be code-signed; the linker applies an ad-hoc signature.
-- The Objective-C runtime is not needed. bob's own msgSend and class tables are independent of it.
+Build: the project in `src/runtime/macos` (building.md, "macOS"). Link: `ld64.lld -arch arm64 -platform_version macos 14.4 14.4 -dead_strip`, which also signs the program ad hoc, as arm64 requires. LLVM adds Mach-O's leading underscore to C symbols.
 
 ### 3.5 Android (sketch)
 Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall numbers and `svc #0`. There are two shapes:

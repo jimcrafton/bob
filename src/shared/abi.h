@@ -77,7 +77,12 @@ enum class ComApartment : int32_t {
     mta = 1,
 };
 inline constexpr const char* comApartmentNames[] = {"sta", "mta"};
+// The runtime's unit of memory from the system, and at least the system's own page: 16 KB on Apple's arm64.
+#if defined(__APPLE__) && defined(__aarch64__)
+inline constexpr uint64_t platformPageSize = 16384;
+#else
 inline constexpr uint64_t platformPageSize = 4096;
+#endif
 
 enum class StreamId : int32_t {
     out = 1,

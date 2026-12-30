@@ -1,0 +1,11 @@
+--- !tapi-tbd
+# What program.cpp itself asks macOS, beside what the runtime does (../../platform/macos/libSystem.tbd).
+tbd-version:     4
+targets:         [ arm64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1345
+exports:
+  - targets:     [ arm64-macos ]
+    symbols:     [ _mach_task_self_, _pthread_get_qos_class_np, _pthread_getname_np, _pthread_getschedparam, _pthread_get_stacksize_np,
+                   _setrlimit, _task_info ]
+...

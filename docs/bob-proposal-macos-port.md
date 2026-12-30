@@ -1,0 +1,50 @@
+# bob — proposal: hosted macOS (Apple silicon)
+
+Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 and 1 are built. It follows `bob-proposal-linux-port.md`, and says only what differs.
+
+## 1. Summary
+- **Goal:** `bobc` runs on a Mac and makes ordinary macOS programs.
+- **The order differs from Linux's.** There, `bobc` on Windows makes the programs and comes to Linux last. A Mac has no `bobc` to begin with, so it's built second here.
+- **Programs link libSystem only as the way into the OS,** as with libc on Linux (LD1). bob keeps its own allocator, strings, containers and formatting.
+- **Windows, Linux, freestanding and UEFI output don't change.**
+
+**Out of scope:** Intel Macs, iOS, app bundles, notarizing, and bindings for Apple's frameworks.
+
+## 2. Decisions
+| ID | Question | Answer |
+|---|---|---|
+| MD1 | Which processors? | **Decided 2026-12-30** (user): arm64 only |
+| MD2 | Oldest macOS? | **Decided 2026-12-30** (user): 14.4, the first with a public call for sleeping on a word (`os_sync_wait_on_address`) |
+| MD3 | How are programs linked? | **Decided 2026-12-30** (user): `ld64.lld`, against bob's own `libSystem.tbd`, so no Xcode is needed. It also signs them (ad hoc), which arm64 requires |
+| MD4 | Which LLVM? | **Decided 2026-12-30** (user): Homebrew's `llvm` and `lld`, 23.1, for now |
+| MD5 | `ThreadOptions processors:`? | **Open.** Apple's arm64 can't keep a thread on chosen processors. Built for now: naming all of them works, naming some traps (`threadNotStarted`), as LD4 does with a priority the system refuses. The other choice is to ignore it |
+| MD6 | `ThreadOptions priority:`? | **Open.** Built for now: `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest. None needs special rights |
+
+## 3. How macOS differs from Linux
+| | Linux | macOS |
+|---|---|---|
+| Pages | 4 KB | 16 KB, so `abi::platformPageSize` is too |
+| Growing a run of pages | `mremap` | In place when the addresses after it are free, otherwise a copy |
+| Giving pages back | `madvise(MADV_DONTNEED)` | New pages mapped over them: `madvise` doesn't promise zeros |
+| A thread's own value | `thread_local` | A pthread key. As a thread ends macOS clears every key, so `endThreadRoom` sets the value again |
+| A new thread's stack | 8 MB | 512 KB by default, so bob asks for 8 MB |
+| Reading and writing | Any size | Refused over 2 GB, so done in parts |
+| Class registry | `__start_bobcls` | `section$start$__DATA$__bobcls` |
+| Memory ordering | x86-64: strong | arm64: weak. `msgSend.S` reads a cache entry's selector with `ldar`, or it could see the selector and not yet its `imp` |
+
+## 4. Steps
+| Step | ID | Task |
+|---|---|---|
+| 0 ✅ | MX-01 | arm64 versions of the x86 instructions in `intrinsics.h` and `crtSupport.cpp`. **Done when:** the shared runtime files compile for arm64. **Met** |
+| 1 ✅ | MX-02 | `src/runtime/platform/macos` and its project, `src/runtime/macos`. **Done when:** the runtime's tests pass, threads included. **Met** |
+| 2 | MX-03 | `bobc` built on macOS: CMake without MSVC, and what `src/compiler` and `src/import` assume about Windows |
+| 2 | MX-04 | `--target=macos`: arm64 code, Mach-O objects and archives, `ld64.lld`. x86-only messages (`port of:`, most of `Cpu`) are an error on arm64; `vectors` gets an arm64 square-root estimate |
+| 2 | MX-05 | Compile-time code: `hostedRuntime` for macOS (with LX-16). **Done when:** a hello world compiles, links and runs |
+| 3 | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
+| 4 | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack |
+| 4 | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. Until then such signatures are `sema.unsupported` |
+| 5 | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports |
+| 6 | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
+| 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
+
+Each step ends with its tests on macOS, and `tools/check.py` on Windows when it touched shared code.

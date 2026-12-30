@@ -67,6 +67,7 @@ Tracks beside the phases, each with its own section in §2:
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
 | LX | Linux x86-64 | Under way: steps 0 to 3 are done; LX-12 is next, after TG-04 |
+| MX | macOS on Apple silicon | Under way: steps 0 and 1 are done; MX-03 is next |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -425,6 +426,12 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
 | 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |
 | 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
+
+### macOS port (MX) — hosted macOS on arm64
+From `bob-proposal-macos-port.md`, which has the tasks MX-01 to MX-11, their "Done when" and the decisions MD1 to MD6 (MD5 and MD6 are open).
+
+- **Done 2026-12-30:** MX-01 (arm64 versions of the x86 instructions in the shared runtime) and MX-02 (`src/runtime/platform/macos`; building.md "macOS"). The runtime's 22 checks pass in debug and release, and its thread checks 100 times each.
+- **Next:** step 2, `bobc` on macOS: MX-03 to MX-05.
 
 ### Targets and build options (TG)
 From `bob-proposal-target-and-build-options.md`. Its decisions TD2 to TD6 are open.
