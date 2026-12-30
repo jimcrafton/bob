@@ -1356,6 +1356,28 @@ TEST_F(Modules, MakeKeepsTheProgramsObject)
 }
 
 // A module used only inside another's code: the interface of that one stays, and the program links the new one.
+// P33-10: a warning stops the build, in the modules --make compiles too, and in one it had already built.
+TEST_F(Modules, WarningsAsErrors)
+{
+    std::string tally = "module tally, 1.0.0\n{\n    interface { class Tally { msg total -> int32 { totl := 1; return 2; } } }\n}\n";
+    write("tally.bob", tally);
+    write("app.bob", "program app, 1.0.0\nimport tally;\n{\n    msg main: (args: array of: string) -> int32 { t: Tally; return t total - 2; }\n}\n");
+    const auto strict = [](bob::driver::DriverOptions& options) { options.warningsAsErrors = true; };
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("warning: 'totl' is never read"), std::string::npos) << output;
+    EXPECT_NE(make("app.bob", output, strict), 0);
+    EXPECT_NE(output.find("error: 'totl' is never read"), std::string::npos) << output;
+    EXPECT_NE(output.find("1 error"), std::string::npos) << output;
+    // It's still not built.
+    EXPECT_NE(make("app.bob", output, strict), 0) << output;
+
+    tally.replace(tally.find("totl := 1; "), 11, "");
+    write("tally.bob", tally);
+    ASSERT_EQ(make("app.bob", output, strict), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+}
+
 TEST_F(Modules, MakeLinksAModuleAnImplementationStartsToUse)
 {
     write("inner.bob", "module inner, 1.0.0\n{\n    interface {\n        msg seven -> int32 { return 7; }\n    }\n}\n");

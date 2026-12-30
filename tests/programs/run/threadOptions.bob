@@ -89,7 +89,7 @@ program threadOptions, 0.1.0
 
     msg hold: (options: ThreadOptions) kind: (kind: int32) gone: (gone: Semaphore) gate: (gate: Semaphore) {
         captured := Held kind: kind gone: gone;
-        { gate acquire; unused := captured kind; } startOnNewThread: options;
+        { gate acquire; _ := captured kind; } startOnNewThread: options;
     }
 
     msg answer: (options: ThreadOptions) kind: (kind: int32) gone: (gone: Semaphore) gate: (gate: Semaphore) {

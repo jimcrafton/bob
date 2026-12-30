@@ -41,7 +41,7 @@ program asyncMessages, 0.1.0
     }
 
     @[async] msg tally: (items: array of: string) {
-        unused := items count;
+        _ := items count;
     }
 
     # Async sends from async code: each level starts the next on its own thread.

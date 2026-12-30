@@ -100,6 +100,18 @@ TEST(DriverOptions, VerifyIr)
     EXPECT_EQ(bob::driver::buildStamp(asked), bob::driver::buildStamp(plain));
 }
 
+TEST(DriverOptions, WarningsAsErrors)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+    EXPECT_FALSE(plain.warningsAsErrors);
+    DriverOptions strict;
+    EXPECT_FALSE(parse({"--warnings-as-errors", "a.bob"}, strict));
+    EXPECT_TRUE(strict.warningsAsErrors);
+    // What --make kept may have been built with warnings, so it's compiled again.
+    EXPECT_NE(bob::driver::buildStamp(strict), bob::driver::buildStamp(plain));
+}
+
 TEST(DriverOptions, Subsystem)
 {
     DriverOptions console;

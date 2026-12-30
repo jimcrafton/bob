@@ -140,7 +140,7 @@ struct Two {
             workspace.change(file.path, text, 2);
         }
         for (const auto& [each, text] : texts) {
-            for (const auto& problem : workspace.diagnostics(at(each))) {
+            for (const auto& problem : fixtures::problemsOf(workspace, at(each))) {
                 ADD_FAILURE() << each << ":" << problem.range.start.line << " " << problem.message;
             }
         }
@@ -163,7 +163,7 @@ TEST(GenericTools, TheFixtureIsCorrect)
 {
     Two two;
     for (const auto& [name, text] : two.texts) {
-        for (const auto& problem : two.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(two.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.code << " " << problem.message;
         }
     }
@@ -213,7 +213,7 @@ TEST(GenericTools, RecordsAndEnums)
         two.workspace.open(at(name), text, 1);
     }
     for (const auto& [name, text] : two.texts) {
-        for (const auto& problem : two.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(two.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.message;
         }
     }
@@ -308,7 +308,7 @@ TEST(GenericTools, TypesInExpressions)
         two.workspace.open(at(name), text, 1);
     }
     for (const auto& [name, text] : two.texts) {
-        for (const auto& problem : two.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(two.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.message;
         }
     }

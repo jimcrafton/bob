@@ -129,6 +129,7 @@ private:
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
     bool diagnosticsJson_ = false;
+    bool warningsAsErrors_ = false;
     PhaseTimes phases_;
     // For --depfile: what this run wrote, and every file it read.
     std::string primaryOutput_;

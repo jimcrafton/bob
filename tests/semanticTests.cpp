@@ -379,7 +379,7 @@ TEST(Semantic, UnknownAttributesAreErrors)
 TEST(Semantic, CleanProgramRecordsTypes)
 {
     auto a = analyzeMain("x := 4;\ny: int64 := 5;\nz := y + x;\nr := 2.5;\nok := x < 3;\nreturn 0;");
-    EXPECT_EQ(a->diagnostics.diagnostics().size(), 0u) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_EQ(localNamed(*a, "x")->type->name, "int32");
     EXPECT_EQ(localNamed(*a, "y")->type->name, "int64");
     EXPECT_EQ(localNamed(*a, "z")->type->name, "int64");
@@ -391,7 +391,7 @@ TEST(Semantic, CleanProgramRecordsTypes)
 TEST(Semantic, LiteralTakesTypeFromOtherOperand)
 {
     auto a = analyzeMain("big: int64 := 1;\nv := 3000000000 + big;\nreturn 0;");
-    EXPECT_EQ(a->diagnostics.diagnostics().size(), 0u) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_EQ(localNamed(*a, "v")->type->name, "int64");
 }
 
@@ -415,7 +415,7 @@ TEST(Semantic, ImplicitDeclarationCantReadItself)
 TEST(Semantic, InterpolationTakesPrintableValues)
 {
     auto clean = analyzeMain("n := 3;\ns := \"n = \\(n), \\(n > 2) \\('c') \\(\"x\")\";\nreturn 0;");
-    EXPECT_EQ(clean->text(), "") << clean->text();
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     auto optional = analyzeMain("a := [1, 2];\ns := \"\\(a)\";\nt := \"\\(a at: 0)\";\nreturn 0;");
     EXPECT_TRUE(optional->hasCode("sema.notInterpolatable")) << optional->text();
     auto undeclared = analyzeMain("s := \"\\(missing)\";\nreturn 0;");
@@ -426,7 +426,7 @@ TEST(Semantic, InterpolationTakesPrintableValues)
 TEST(Semantic, SqrtTakesReals)
 {
     auto clean = analyzeMain("x := 2.0 sqrt;\ny: real32 := 4.0;\nz := y sqrt;\nreturn 0;");
-    EXPECT_EQ(clean->text(), "") << clean->text();
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     auto integer = analyzeMain("n := 4;\nr := n sqrt;\nreturn 0;");
     EXPECT_TRUE(integer->hasCode("sema.typeMismatch")) << integer->text();
     EXPECT_NE(integer->text().find("asReal64"), std::string::npos) << integer->text();
@@ -437,7 +437,7 @@ TEST(Semantic, VectorRules)
     auto clean = analyzeMain("a := real64x2 x: 1.0 y: 2.0;\nb := a * 2.0 + 0.5 * a - a sqrt;\nf := real32x4 all: 1.5;\n"
                              "g := f * 0.5;\nh := (real64x4 low: a high: b) high;\ns: real64 := (a max: b) sum + (a at: 1) + b y;\n"
                              "w := f asReal64x4;\nreturn 0;");
-    EXPECT_EQ(clean->text(), "") << clean->text();
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     auto mixed = analyzeMain("a := real64x2 all: 1.0;\nb := real64x4 all: 1.0;\nc := a + b;\nreturn 0;");
     EXPECT_TRUE(mixed->hasCode("sema.typeMismatch")) << mixed->text();
     auto narrower = analyzeMain("f := real32x4 all: 1.0;\nx := 2.0;\ng := f * x;\nreturn 0;");
@@ -6329,9 +6329,121 @@ TEST(Semantic, GenericErrorsAreAtTheUse)
     }
 
     // A warning is about the block, so it's there, once.
-    auto warned = analyzeMain("a: Tidy of: int32; b: Tidy of: string; return 0;", "", "generic [T: type] { class Tidy { msg go { x := 1; error { [e] } } } }");
+    auto warned = analyzeMain("a: Tidy of: int32; b: Tidy of: string; a go; b go; return 0;", "", "generic [T: type] { class Tidy { msg go { Console print: \"x\"; error { [e] } } } }");
     ASSERT_EQ(warned->diagnostics.diagnostics().size(), 1u) << warned->text();
     EXPECT_TRUE(warned->hasCode("sema.nothingFails")) << warned->text();
+}
+
+// P33-01: a variable that nothing reads, which is what a typo in an assignment makes.
+TEST(Semantic, UnusedLocals)
+{
+    const char* const items = "class Log { public { n: int32; } }\nclass Held { public { log: Log?; } msg destroy { Console print: \"gone\"; } }\n"
+                              "class Around { private { h: Held; } }\nclass Base { }\nclass Below inherits Base { private { all: array of: Held; } }\n"
+                              "class Plain { public { n: int32; } }\n@[protocol] class Named { msg name -> string; }\n"
+                              "record Pair { a: int32; b: int32; }\nenum Tree { leaf; more: array of: Tree; }\nenum Knot { none; more: array of: Knot; held: Held; }\n";
+    const char* const messages = "msg one -> int32 { return 1; }\n";
+    // The names it reports, in order.
+    const auto unused = [&](const std::string& body, const std::string& more = "") {
+        auto a = analyzeMain(body + "\nreturn 0;", messages, items + more);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+        std::string names;
+        for (const auto& each : a->diagnostics.diagnostics()) {
+            EXPECT_EQ(each.code, "sema.unusedLocal") << body << "\n" << a->text();
+            EXPECT_EQ(each.severity, bob::Severity::warning);
+            EXPECT_TRUE(each.fixIts.empty());   // `--fix` would hide the typo
+            names += (names.empty() ? "" : " ") + a->source.substr(each.range.begin, each.range.end - each.range.begin);
+        }
+        return names;
+    };
+    struct Case {
+        const char* body;
+        const char* names;
+    };
+    const Case cases[] = {
+        {"count := 1; coutn := 2; if count > 1 { count := 3; }", "coutn"},
+        {"x: int32;", "x"},
+        {"x: int32 := 1; x := 2; x := 3;", "x"},
+        {"x := 1; if x = 1 { x := 2; }", ""},   // read once is enough
+        {"x := 1; x := x + 1;", ""},
+        {"x := 1; b := { return x; }; y := b run;", "y"},
+        {"b := { inner := 1; return 2; }; if b run = 2 { }", "inner"},
+        {"x := 1; b := { x := 2; }; b run;", "x"},
+        {"s := \"a\"; Console print: \"\\(s)\";", ""},
+        // Changed by a message, and nothing looks at it again.
+        {"xs: array of: int32; xs add: 1; xs at: 0 put: 2;", "xs"},
+        {"xs := [1, 2]; last := xs removeLast; if last = 2 { }", ""},
+        {"n := 1; n incr;", "n"},
+        {"q: Pair; q.a := 1;", ""},
+        // Taking a tuple apart; `_` is how it leaves something out.
+        {"[a, b] := [1, 2]; if a = 1 { }", "b"},
+        {"[a, _] := [1, 2]; if a = 1 { }", ""},
+        // Not loop variables, parameters or a block's parameters.
+        {"for i in 1 to: 3 { self one; }", ""},
+        {"pairs: array of: tuple [int32, int32] := [[1, 2]]; for [k, v] in pairs { self one; }", ""},
+        {"b := { [x: int32] return 1; }; if (b run: 1) = 1 { }", ""},
+        // An object that does something when it goes, or holds one that does, may be there for that.
+        {"h := Held log: nil;", ""},
+        {"h: Held? := nil; h := Held log: nil;", ""},
+        {"a: Around;", ""},
+        {"a: array of: Around;", ""},
+        {"t: Tree := Tree leaf; u: Tree := Tree more: [t];", "u"},
+        {"k: Knot := Knot held: (Held log: nil);", ""},
+        {"b: Base;", ""},                       // it may be a Below
+        {"q := Plain n: 1;", "q"},
+        {"o: Named? := nil;", "o"},
+        {"q := [Plain n: 1];", "q"},
+        // Dropping a value on purpose.
+        {"_ := self one;", ""},
+        {"_ := self one; _ := \"text\"; _ := Plain n: 1; _ := { return 1; };", ""},
+        {"for _ in 1 to: 2 { _ := self one; }", ""},
+        // Compile-time code reads too.
+        {"x := 1; size := x meta size; if size = 4 { }", ""},
+        {"@[weak] w: Plain? := nil;", "w"},
+    };
+    for (const Case& c : cases) {
+        EXPECT_EQ(unused(c.body), c.names) << c.body;
+    }
+    // A generic block is looked at once, whatever fills it in; what a blank is may matter when it goes.
+    const std::string generic = "generic [T: type] { class Box { private { v: T?; } msg go: (x: T) { y := 1; z := x; v := x; } } }\n";
+    EXPECT_EQ(unused("", generic), "y");
+    EXPECT_EQ(unused("a: Box of: int32; b: Box of: string; a go: 1; b go: \"x\";", generic), "y");
+
+    auto task = analyzeMain("job := async self later: 1; return 0;", "@[async] msg later: (n: int32) -> int32 { if n < 0 { fail \"negative\"; } return n; }\n");
+    ASSERT_EQ(task->diagnostics.diagnostics().size(), 1u) << task->text();
+    EXPECT_EQ(task->diagnostics.diagnostics()[0].message, "'job' is never read, so its task's failure is never handled; 'wait' for the task");
+
+    auto a = analyzeMain("total := 0; return 0;");
+    ASSERT_EQ(a->diagnostics.diagnostics().size(), 1u) << a->text();
+    EXPECT_EQ(a->diagnostics.diagnostics()[0].message, "'total' is never read; if its value isn't needed, write '_ := …'");
+    // With an error elsewhere the reading code may be what's missing.
+    auto broken = analyzeMain("total := 0; return nope;");
+    EXPECT_FALSE(broken->hasCode("sema.unusedLocal")) << broken->text();
+}
+
+// P33-01: `_ := value;` works the value out and lets it go.
+TEST(Semantic, DiscardingAValue)
+{
+    const char* const messages = "msg one -> int32 { return 1; }\nmsg nothing { }\nmsg parse: (n: int32) -> int32 { if n < 0 { fail \"negative\"; } return n; }\n"
+                                 "@[async] msg later: (n: int32) -> int32 { if n < 0 { fail \"negative\"; } return n; }\n";
+    struct Case {
+        const char* body;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"_ := self nothing;", "sema.noInstance"},
+        {"_ := nil;", "sema.cannotInfer"},
+        {"_ := self one; return _;", "sema.undeclared"},
+        {"_: int32 := self one;", "sema.invalidDiscard"},
+        {"_: int32;", "sema.invalidDiscard"},
+        {"@[weak] _ := self one;", "sema.invalidDiscard"},
+        {"_ := self parse: 1;", "sema.unhandledFailure"},
+        {"_ := async self later: 1;", "sema.droppedFailure"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string(c.body) + "\nreturn 0;", messages);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << "\n" << a->text();
+    }
 }
 
 // Step 6: a parameter may be a value, a constant in the class's code.
@@ -6352,7 +6464,7 @@ TEST(Semantic, GenericValueParameters)
     };
     for (const char* body : good) {
         auto e = analyzeMain(body, "", ring);
-        EXPECT_TRUE(e->diagnostics.diagnostics().empty()) << body << "\n" << e->text();
+        EXPECT_EQ(e->diagnostics.errorCount(), 0u) << body << "\n" << e->text();
     }
     auto named = analyzeMain("a: Ring of: [string, TWICE]; b: Week of: [Day tue, true]; return 0;", "", ring);
     for (const char* name : {"Ring of: [string, 8]", "Week of: [Day tue, true]"}) {

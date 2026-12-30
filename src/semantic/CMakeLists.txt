@@ -34,6 +34,7 @@ add_library(bobSemantic STATIC
     analyzerModules.cpp
     analyzerNarrowing.cpp
     analyzerClassCase.cpp
+    analyzerUnused.cpp
     interfaceChanges.cpp
     interfaceWriter.cpp
     cHeaderWriter.cpp

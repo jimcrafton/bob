@@ -190,7 +190,11 @@ protected:
         llvm::raw_string_ostream err(errors);
         bob::driver::Driver driver(out, err);
         EXPECT_EQ(driver.run(options), 0) << input << "\n" << errors;
-        EXPECT_EQ(errors, "") << input;
+        // The programs have variables that are only there to be shown.
+        std::istringstream lines(errors);
+        for (std::string line; std::getline(lines, line);) {
+            EXPECT_TRUE(line.starts_with("    ") || line.ends_with("[sema.unusedLocal]")) << errors;
+        }
         return printed;
     }
 

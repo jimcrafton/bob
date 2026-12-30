@@ -83,7 +83,7 @@ program tasks, 0.1.0
         check that: late >= 0 and (slow wait: 0 nanoseconds) <> nil;
 
         # A task with no result.
-        quiet := { unused := self sumTo: 1000; } start;
+        quiet := { _ := self sumTo: 1000; } start;
         quiet wait;
         finished := quiet wait: 1 milliseconds;
         check that: quiet isDone;

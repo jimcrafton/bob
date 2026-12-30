@@ -576,6 +576,9 @@ void Analyzer::finishBlockCheck()
     if (diagnostics_.errorCount() == 0) {
         checkExecutors();
     }
+    if (diagnostics_.errorCount() == 0) {
+        checkUnusedLocals();
+    }
 }
 
 // ---------------------------------------------------------------------------

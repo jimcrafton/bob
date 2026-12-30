@@ -275,6 +275,8 @@ private:
     // Which class-side messages can't construct which of the unit's classes (ClassInfo::unbuildable),
     // and the sends that would (`classSends_`).
     void checkUnbuildable();
+    void checkUnusedLocals();
+    void refuseDropped(const Node* expression, const Type* type);
     void checkReplacements(const ClassInfo* receiving, const MessageInfo* target);
     std::unordered_set<const MessageInfo*> clashing_;   // reported by checkReplacements
     // Of an imported class: its module's `@[unbuildable: "make: sound;named: breed, age"]`.

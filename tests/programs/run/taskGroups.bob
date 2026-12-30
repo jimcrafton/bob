@@ -82,7 +82,7 @@ program taskGroups, 0.1.0
 
         # Tasks without results, and an empty group.
         Tasks run: { [group]
-            group start: { unused := self sumTo: 1000; };
+            group start: { _ := self sumTo: 1000; };
         };
         Tasks run: { [group] };
         return 0;

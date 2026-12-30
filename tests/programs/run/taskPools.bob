@@ -43,7 +43,7 @@ program taskPools, 0.1.0
 
     msg busy: (log: Log) {
         log enter;
-        unused := self sumTo: 200000;
+        _ := self sumTo: 200000;
         log leave;
     }
 

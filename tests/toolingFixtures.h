@@ -12,9 +12,11 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 // What the tests of the workspace and of `bobc --serve` share.
 namespace fixtures {
@@ -47,6 +49,14 @@ inline bob::tooling::Position positionOf(const std::string& text, const std::str
         }
     }
     return position;
+}
+
+// Without the variables that a snippet has only to show their type.
+inline std::vector<bob::tooling::Problem> problemsOf(bob::tooling::Workspace& workspace, const std::string& path)
+{
+    std::vector<bob::tooling::Problem> problems = workspace.diagnostics(path);
+    problems.erase(std::remove_if(problems.begin(), problems.end(), [](const auto& each) { return each.code == "sema.unusedLocal"; }), problems.end());
+    return problems;
 }
 
 // One per process: bobTests and bobToolingTests hold the same tests and may run at the same time.

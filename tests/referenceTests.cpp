@@ -54,7 +54,7 @@ TEST(References, TheFixtureIsCorrect)
 {
     Three three;
     for (const auto& [name, text] : three.texts) {
-        for (const auto& problem : three.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(three.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.code << " " << problem.message;
         }
     }
@@ -559,7 +559,7 @@ TEST(References, SendsThatChangeTheirReceiver)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "spot"),
               (Lines{"locals:7 declaration spot", "locals:8 write spot", "locals:9 read spot", "locals:12 read spot"}));
     EXPECT_EQ(three.references("locals", "x:"),
@@ -581,7 +581,7 @@ TEST(References, IncrIsAWrite)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "many"),
               (Lines{"locals:5 declaration many", "locals:6 write many", "locals:7 write many", "locals:7 read many", "locals:8 read many"}));
     EXPECT_EQ(three.references("locals", "hits"), (Lines{"locals:3 declaration hits", "locals:3 write hits", "locals:3 write hits"}));
@@ -600,7 +600,7 @@ TEST(References, OverriddenAccessorsAreOneFamily)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "legs"),
               (Lines{"locals:3 declaration legs", "locals:4 override legs", "locals:4 send legs", "locals:7 send legs", "locals:8 send legs"}));
 }
@@ -616,7 +616,7 @@ TEST(References, ClassSideOverridesAreOneFamily)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:3 send kind", "locals:4 override kind", "locals:4 send kind",
                                                          "locals:6 send kind"}));
     EXPECT_EQ(three.references("locals", "twice"), (Lines{"locals:3 declaration twice", "locals:6 send twice"}));
@@ -662,7 +662,7 @@ TEST(References, ThroughClassValues)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:4 override kind", "locals:8 send kind"}));
     EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog"}));
     EXPECT_EQ(three.references("locals", "Animal"), (Lines{"locals:3 declaration Animal", "locals:4 typeUse Animal", "locals:6 typeUse Animal"}));
@@ -682,7 +682,7 @@ TEST(References, AbstractMessages)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     const Lines found = three.references("locals", "area");
     for (const char* line : {"locals:3 declaration area", "locals:4 implements area", "locals:8 send area"}) {
         EXPECT_NE(std::find(found.begin(), found.end(), line), found.end()) << line;
@@ -704,7 +704,7 @@ TEST(References, ThroughSupports)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "Barker"), (Lines{"locals:3 declaration Barker", "locals:5 typeUse Barker", "locals:8 typeUse Barker"}));
     EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:3 declaration bark", "locals:5 implements bark", "locals:8 send bark"}));
 }
@@ -723,7 +723,7 @@ TEST(References, ThroughClassCases)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog", "locals:8 typeUse Dog"}));
     EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:4 declaration bark", "locals:8 send bark", "locals:8 send bark"}));
 }
@@ -746,7 +746,7 @@ TEST(References, ChangesThroughAccessors)
                              "    }\n}\n";
     three.texts["locals"] = text;
     three.workspace.open(at("locals"), text, 1);
-    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_TRUE(fixtures::problemsOf(three.workspace, at("locals")).empty());
     EXPECT_EQ(three.references("locals", "spot"),
               (Lines{"locals:8 declaration spot", "locals:9 write spot", "locals:10 write spot", "locals:13 read spot"}));
     // `box size up` needs the getter and the setter to have one name, so they're renamed together.
@@ -773,7 +773,7 @@ TEST(References, ConstantsOfAnOpenModuleKeepTheirTypes)
     three.workspace.open(at("sizes"), module, 1);
     three.workspace.open(at("app"), app, 1);
     for (const auto& [name, text] : three.texts) {
-        for (const auto& problem : three.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(three.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.code << " " << problem.message;
         }
     }
@@ -849,7 +849,7 @@ TEST(References, EveryNameInTheTestProgramsIsFound)
                 continue;
             }
             const std::string word(token.text.substr(0, token.text.find(':')));
-            if (names.count(word) > 0 && builtin.count(word) == 0) {
+            if (word != "_" && names.count(word) > 0 && builtin.count(word) == 0) {
                 EXPECT_EQ(covered.count(token.range.begin), 1u) << path << ": " << word << " at " << token.range.begin;
             }
         }

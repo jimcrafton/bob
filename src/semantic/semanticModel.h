@@ -987,6 +987,9 @@ bool mayRun(const SendInfo& send, const MessageInfo* message);
 bool mayRunUnseen(const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
+
+// `_ := value;`: the value is worked out and let go.
+bool isDiscard(const ast::Assignment* assignment);
 // Why running it may allocate, or empty.
 std::string allocationReasonOf(const MessageInfo& message);
 

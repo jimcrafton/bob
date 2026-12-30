@@ -226,6 +226,7 @@ int Driver::fail(const std::string& message)
 int Driver::run(const DriverOptions& options)
 {
     diagnosticsJson_ = options.diagnosticsJson;
+    warningsAsErrors_ = options.warningsAsErrors;
     if (options.showHelp) {
         out_ << driverUsage();
         return 0;
@@ -442,8 +443,17 @@ int Driver::runIrInput(const DriverOptions& options)
         options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, options.target, objectPath, options.optLevel, options.cpu, options.debugInfo); }, libraries);
 }
 
-int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
+int Driver::reportDiagnostics(const DiagnosticEngine& found, const SourceFile& file)
 {
+    // Only here: an error stops the analysis early, and a warning mustn't.
+    DiagnosticEngine diagnostics = found;
+    if (warningsAsErrors_) {
+        std::vector<Diagnostic> all = found.diagnostics();
+        for (Diagnostic& each : all) {
+            each.severity = each.severity == Severity::warning ? Severity::error : each.severity;
+        }
+        diagnostics.replace(std::move(all));
+    }
     if (diagnosticsJson_) {
         err_ << serve::diagnosticLines(file.path(), tooling::problemsOf(file, diagnostics));
     }
@@ -1076,6 +1086,7 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
     module.reflectMax = options.reflectMax;
     module.contractsOff = options.contractsOff;
     module.verifyIr = options.verifyIr;
+    module.warningsAsErrors = options.warningsAsErrors;
     module.errorTraces = options.errorTraces;
     module.linkerPath = options.linkerPath;
     module.runtimeDir = options.runtimeDir;
@@ -1107,6 +1118,9 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
     arguments.push_back("--reflect-max=" + module.reflectMax);
     if (module.contractsOff) {
         arguments.push_back("--contracts=off");
+    }
+    if (module.warningsAsErrors) {
+        arguments.push_back("--warnings-as-errors");
     }
     if (module.verifyIr) {
         arguments.push_back("--verify-ir");

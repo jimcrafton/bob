@@ -810,6 +810,12 @@ bool changesReceiver(const SendInfo& send)
     }
 }
 
+bool isDiscard(const ast::Assignment* assignment)
+{
+    auto name = ast::nodeCast<ast::Identifier>(assignment->target);
+    return name != nullptr && name->name == "_";
+}
+
 bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf)
 {
     return code != nullptr && declaring != nullptr && (code == declaring || (onSelf && code->isKindOf(declaring)));

@@ -276,6 +276,9 @@ void Analyzer::run(const Unit* unit)
         error(unit->nameRange, "sema.noMain",
               "program '" + unit->name + "' has no entry point; add 'msg main: (args: array) -> int32 { ... }'");
     }
+    if (diagnostics_.errorCount() == 0) {
+        checkUnusedLocals();
+    }
 }
 
 void Analyzer::collect(const Unit* unit)
@@ -3145,6 +3148,10 @@ void Analyzer::checkStatement(const Node* statement)
     switch (statement->kind) {
     case NodeKind::variableDecl: {
         auto decl = static_cast<const VariableDecl*>(statement);
+        if (decl->name == "_") {
+            error(decl->nameRange, "sema.invalidDiscard", "'_' isn't a variable, so it has no type; '_ := value;' works the value out and lets it go");
+            break;
+        }
         const Type* type = resolveType(decl->type);
         requireValueType(decl->type, type);
         if (type->kind == TypeKind::blockToInfer) {
@@ -3224,16 +3231,7 @@ void Analyzer::checkStatement(const Node* statement)
         if (inPlainContract() && type == types_.boolType()) {
             error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
         }
-        const Type* task = canonical(type);
-        if (auto marked = nodeCast<AttributedExpr>(expression); marked != nullptr && marked->async) {
-            expression = marked->expression;
-        }
-        bool sent = expression->kind == NodeKind::unarySend || expression->kind == NodeKind::keywordSend || expression->kind == NodeKind::binarySend;
-        if (sent && isTask(task) && task->key != nullptr) {
-            error(expression, "sema.droppedFailure",
-                  "this starts a '" + typeName(task) + "' and drops it, so its failure could never be handled; keep the task and 'wait' "
-                  "for it (with 'ifFailed { }' or the 'error' section)");
-        }
+        refuseDropped(expression, type);
         break;
     }
     case NodeKind::contractSection:
@@ -3296,8 +3294,34 @@ void Analyzer::checkStatement(const Node* statement)
     }
 }
 
+// A task whose failure nobody could handle.
+void Analyzer::refuseDropped(const Node* expression, const Type* type)
+{
+    const Type* task = canonical(type);
+    if (auto marked = nodeCast<AttributedExpr>(expression); marked != nullptr && marked->async) {
+        expression = marked->expression;
+    }
+    bool sent = expression->kind == NodeKind::unarySend || expression->kind == NodeKind::keywordSend || expression->kind == NodeKind::binarySend;
+    if (sent && isTask(task) && task->key != nullptr) {
+        error(expression, "sema.droppedFailure",
+              "this starts a '" + typeName(task) + "' and drops it, so its failure could never be handled; keep the task and 'wait' "
+              "for it (with 'ifFailed { }' or the 'error' section)");
+    }
+}
+
 void Analyzer::checkAssignment(const Assignment* assignment)
 {
+    if (isDiscard(assignment)) {
+        for (const Attribute* attribute : assignment->attributes) {
+            error(attribute, "sema.invalidDiscard", "'@[" + attribute->name + "]' goes on a variable, and '_' isn't one");
+        }
+        const Type* type = check(assignment->value, nullptr);
+        if (type != types_.error() && !isValueType(type)) {
+            error(assignment->value, "sema.cannotInfer", "'_ :=' needs a value to let go of, not '" + typeName(type) + "'");
+        }
+        refuseDropped(assignment->value, type);
+        return;
+    }
     if (inPlainContract()) {
         auto identifier = nodeCast<Identifier>(assignment->target);
         const LocalInfo* local = identifier != nullptr ? lookupLocal(identifier->name) : nullptr;

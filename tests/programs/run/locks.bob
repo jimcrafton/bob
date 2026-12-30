@@ -144,7 +144,7 @@ program locks, 0.1.0
                 group start: {
                     slots use: {
                         gauge enter;
-                        unused := self spin: 200000;
+                        _ := self spin: 200000;
                         gauge leave;
                     };
                 };

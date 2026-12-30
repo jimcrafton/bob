@@ -54,7 +54,7 @@ program cleanupOnFailure, 0.1.0
         Tasks run: { [group]
             group start: { counter finish; };
             group start: { counter finish; };
-            unused := self digit: n;
+            _ := self digit: n;
         };
         return 0;
         error { [e] return counter finished; }

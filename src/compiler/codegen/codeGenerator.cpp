@@ -1957,6 +1957,10 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::assignment: {
         auto assignment = static_cast<const Assignment*>(statement);
+        if (sema::isDiscard(assignment)) {
+            emitAs(assignment->value, model_.typeOf(assignment->value));
+            break;
+        }
         const sema::LocalInfo* local = model_.localOf(assignment->target);
         if (emitStringAppend(assignment)) {
             break;

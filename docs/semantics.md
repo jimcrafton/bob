@@ -54,6 +54,17 @@ An untyped literal takes its type from context: the declared type, the parameter
 - `x := e;` with an unknown `x` declares it with the type of `e`. `e` is checked first, so `x := x + 1` with an unknown `x` is `sema.undeclared`. Assigning to an existing name never redeclares it.
 - Names can't be redeclared in the same scope. An explicit declaration in an inner block may shadow an outer variable.
 - A value with no runtime type (a type name, the program, a message with no return value) can't initialise an inferred variable (`sema.cannotInfer`).
+- **`_ := e;`** works `e` out and lets the value go at the end of the statement (P33-01). `_` isn't a variable: reading it is `sema.undeclared`, and giving it a type, an attribute or no value (`_: int32 := e;`, `@[weak] _ := e;`) is `sema.invalidDiscard`. `_ := nil;` is `sema.cannotInfer`, and `_ := async x foo;` is `sema.droppedFailure` when the task can fail, as without the `_ :=`.
+
+#### Variables nobody reads
+`sema.unusedLocal` (P33-01) is a warning for a local variable that nothing reads, which is what a misspelt name in an assignment makes: `coutn := 5;` declares a new variable.
+- **One read anywhere is enough**, in a block that captures the variable too. A last value that nobody reads isn't reported.
+- **Not a read:** assigning to the variable, and a statement that only changes it, such as `xs add: 1;` or `n incr;`.
+- **Left out:** parameters, block parameters, loop variables, and a variable whose value may do something when it's let go: an object with a `destroy`, a `File` or a `Library`, or anything that may hold one, subclasses included. In a generic block a value of a blank type counts as one of those.
+- A generic block is looked at once, where it's written, not for each type that fills it in.
+- The check runs only when the unit has no errors, since an error may hide the code that would have read the variable.
+- There's no fix-it: `bobc --fix` would turn a typo into `_ := …` and hide it. When the variable is a task that can fail, the message says to `wait` for it instead, because `_ :=` would drop its failure.
+- `bobc --warnings-as-errors` makes this and every other warning an error, and nothing is built (P33-10).
 
 ## Expressions
 | Form | Operand types | Result |

@@ -377,12 +377,19 @@ ratio: real64 := 0.5;      # declares with a type and a value
 count := count + 5;        # assigns
 count incr;                # adds 1; `count decr` takes 1 away
 ```
-Assigning to a name that doesn't exist yet declares it, with the type of the value. The type is then fixed: `count := "hi"` later is a type error. So a misspelt name can create a variable. These rules catch some of those, but not all:
+Assigning to a name that doesn't exist yet declares it, with the type of the value. The type is then fixed: `count := "hi"` later is a type error. So a misspelt name can create a variable. These rules catch that:
+- a variable that nothing reads is a warning: `cuont := 5;` gives "'cuont' is never read" (`sema.unusedLocal`);
 - the right side can't use the variable it declares, so `cuont := cuont + 1;` is "undeclared `cuont`";
 - a name can't be redeclared in the same scope;
 - fields, parameters and results always have written types. Only locals are inferred.
 
-What they don't catch: `cuont := 5;` and `cuont := count + 1;` both compile, without a warning, and leave `count` as it was.
+A warning doesn't stop the build. `bobc --warnings-as-errors` does: it reports every warning as an error.
+
+When you want what a message does but not what it answers, write `_ :=`. It isn't a variable, so there's nothing to read later:
+```bob excerpt
+_ := queue removeLast;     # take it off, and let it go
+```
+The warning leaves out objects that do something when they're destroyed, such as a `File` or one with a `destroy` message: a variable may be there only to keep them alive.
 
 Every variable starts with a value: numbers at zero, strings empty, enums at their first member. There's no way to read uninitialised memory.
 

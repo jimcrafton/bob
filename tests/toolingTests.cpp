@@ -479,7 +479,7 @@ std::string codesOf(const std::string& text)
     Workspace workspace;
     workspace.open("p.bob", text, 1);
     std::set<std::string> codes;
-    for (const auto& problem : workspace.diagnostics("p.bob")) {
+    for (const auto& problem : fixtures::problemsOf(workspace, "p.bob")) {
         codes.insert(problem.code);
     }
     // The answers that walk the tree another way.
@@ -916,7 +916,7 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
     workspace.open("q.bob", built, 1);
     EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
     EXPECT_EQ(workspace.diagnostics("p.bob").size(), 1u);
-    EXPECT_TRUE(workspace.diagnostics("q.bob").empty());
+    EXPECT_TRUE(fixtures::problemsOf(workspace, "q.bob").empty());
     // What goes wrong in a filled-in class is a problem where it's filled in.
     workspace.open("r.bob",
                    "program r, 1.0.0\n{\n    @[align: 64] record Wide { x: int32; }\n    generic [T: type] { class Vec { private { a: array of: T; } } }\n"
@@ -929,7 +929,7 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
     const std::string sized = "program s, 1.0.0\n{\n    @[constant] SIZE := 4;\n    generic [size: int32] { class Row { private { a: array of: int32 by: [0 to: size - 1]; } msg n -> int32 { return size; } } }\n"
                               "    msg main: (args: array) -> int32 { r: Row of: SIZE; q: Row of: SIZE * 2; b: array of: int32 by: [0 to: SIZE - 1]; return r n; }\n}\n";
     workspace.open("s.bob", sized, 1);
-    EXPECT_TRUE(workspace.diagnostics("s.bob").empty());
+    EXPECT_TRUE(fixtures::problemsOf(workspace, "s.bob").empty());
     EXPECT_EQ(workspace.references("s.bob", {3, 17}, true).references.size(), 4u);
     for (const auto& [path, source] : {std::pair<std::string, std::string>{"p.bob", text}, {"q.bob", built}, {"s.bob", sized}}) {
         workspace.outline(path);

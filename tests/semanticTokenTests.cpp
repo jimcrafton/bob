@@ -178,7 +178,7 @@ TEST(SemanticTokens, EachKindAndModifier)
 {
     Kit kit;
     for (const char* name : {"kit", "show"}) {
-        for (const auto& problem : kit.workspace.diagnostics(at(name))) {
+        for (const auto& problem : fixtures::problemsOf(kit.workspace, at(name))) {
             ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.message;
         }
     }
