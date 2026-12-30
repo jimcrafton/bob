@@ -2,7 +2,7 @@
 
 `bench/` holds pairs of programs that do the same work in bob and in C++. Each one returns a checksum as its exit code, so the work can't be optimised away and both sides are checked to compute the same thing.
 
-```
+```text
 cmake --build --preset x64-release
 out\build\x64-Release\bin\bobBench.exe                    # all benchmarks, 5 runs each
 out\build\x64-Release\bin\bobBench.exe --runs=11 dictionary hashtable
@@ -55,7 +55,7 @@ On 24 logical processors. `objectsThreads` was 50× slower than C++ with one glo
 | nbody | 5M steps of the 5-body system | 206.4 | 207.4 | 215.8 scalar, 191.1 SSE | 0.96x, 1.08x | 217.5, 192.3 | 0.95x, 1.08x |
 | nbody, bob simd (2026-11-29, 5 runs, after P12-24) | the same with `real64x2` | 200.2 | 205.5 | 214.4 scalar, 190.3 SSE | 0.93x, 1.05x | 217.5, 192.3 | 0.94x, 1.07x |
 
-- **bob** (`bench/programs/nbody.bob`): a `Body` record in a fixed array indexed by `0 to: 4`, so `at:` has no bounds check, and `x sqrt` (one `sqrtsd`). Each body is read into a local, updated and written back with `at:put:`, since a record in an array can't be changed in place. At -O2 LLVM keeps those copies in registers.
+- **bob** (`bench/programs/nbody.bob`): a `Body` record in a fixed array indexed by `0 to: 4`, so `at:` has no bounds check, and `x sqrt` (one `sqrtsd`). Each body is read into a local, updated and written back with `at:put:`. In a fixed array a record can also be changed in place, as in `(bodies at: 2).mass := 5.0`, but the benchmark doesn't. At -O2 LLVM keeps those copies in registers.
 - **bob simd** (`nbody.simd.bob`, P12-23): a line-by-line port of the SSE program, with the same loops (`for j in i + 1 to: 4`, one running pair index `k`), with vector types in place of intrinsics. Each pair of squared distances gets `reciprocalSqrtEstimate` (one `rsqrtps`) and two Newton steps, then `dt / squared * distance`. The compiled vector loop is the same instructions MSVC gives the intrinsics (`mulpd`, `addpd`, `cvtpd2ps`, `rsqrtps`, `cvtps2pd`, `divpd`), with the same checksum. The runner times `bench/programs/<name>.<variant>.bob` as "bob <variant>" next to `<name>.bob`.
 - **What the 5% to C++ SSE is.** Before P12-24 the SIMD version took 215 ms, 13% behind. Adding bob's guarantees to scratch copies of `nbody.sse.cpp` (9 runs each) showed where that went. Zeroing `r` and `mag` added about 5 ms, range checks like bob's on `j` and `k` about 14 more, and bob then trailed that C++ by about 5 ms. Making C++ save and restore the six extra XMM registers bob's prologue saves changed nothing measurable. The checks can never fail, since the loop bounds keep the values in range, and neither compiler removed them. P12-24 ([Proven ranges](semantics.md#proven-ranges-p12-24)) drops the overflow test on `k + 1` (k is in `0 to: 10`). With that gone LLVM counts the loops and drops the `0 to: 10` checks too, which leaves `advance:` with no checks at all: 215 → 200 ms. The zeroing is mostly gone too: with constant indexes LLVM sees that `rx`, `ry` and `rz` are overwritten and drops their zeroing. Only `magnitudes` keeps a 88-byte `memset`, and deleting it by hand from the IR changed nothing measurable (195.2 → 195.0 ms). With `--cpu=v3` (AVX2) it's 199 ms (208 before P12-24). An earlier version that paired the deltas with a toggle and visited all 25 `(i, j)` with `if j > i` took 224 ms; it had 31 branches in `advance:` against MSVC's 8.
 - **Other benchmarks after P12-24:** the same within noise. `objectsLarge` runs at about 35 ms against the 28.5 in the objects table above. Turning the proven-range shortcuts or the alignment cap off doesn't change it, so it comes from somewhere before this session: giving memory back ([What moved since November](#what-moved-since-november)).
@@ -501,14 +501,14 @@ Why the numbers look like this:
 - **Hashing:** a word-at-a-time hash (multiply-xorshift, MurmurHash3's fmix64 finalizer) replaces byte-wise FNV-1a, for every key type.
 
 ## Where the remaining gaps come from
-None of these is a limit of the design.
-- **The call boundary.** bob's containers live in the separately compiled runtime, so every `add:` or table operation is a call, with the element size and hash/equality functions read from a runtime descriptor. `std::vector<int64_t>::push_back` is inlined into the loop with the size as a constant. Fixes:
+Written in November 2026, brought up to date 2026-12-29. The [dispatch table](#dispatch-blocks-errors-text-sorting-tasks-and-a-parser) explains its own rows. None of these is a limit of the design.
+- **The call boundary.** bob's containers live in the separately compiled runtime, so every `add:` or table operation is a call (reading and writing an element with `at:` and `at:put:` is inline), with the element size and hash/equality functions read from a runtime descriptor. `std::vector<int64_t>::push_back` is inlined into the loop with the size as a constant. Fixes:
   - (a) codegen emits the fast path inline: unique and spare capacity → store and `count + 1`, otherwise call;
   - (b) more generally, build the runtime as LLVM bitcode and link it into each program before optimisation, so LLVM inlines and specialises it per element type like a template. Swift does the equivalent with `@inlinable`.
 - **Safety checks C++ doesn't make.**
   - **Bounds:** `at:` checks (already ahead of the checked `at()`).
-  - **Overflow:** `total + b` traps on overflow. That also stops LLVM from vectorising summing loops (`stringBytes`); `@[overflow: wrap]` opts out.
-  - **Copy-on-write:** one uniqueness check per mutation.
+  - **Overflow:** `total + b` traps on overflow. That also stops LLVM from vectorising summing loops; `@[overflow: wrap]` opts out.
+  - **Copy-on-write:** a write asks whether the array is shared. Since P12-60 that's once for as long as nothing can share it, not once for each write.
 
   Once the code is visible to LLVM (above), checks in counted loops can be hoisted or removed.
 - **Small strings: closed 2026-11-29 (16-byte strings, up to 15 bytes inline).** Every string used to be a heap object with an atomic reference count, so the `stringConcat` loop allocated twice per iteration (`printString` and the result) and C++ allocated nothing. Now both of them fit inline:
@@ -519,8 +519,8 @@ None of these is a limit of the design.
   | dictionary | 103.4 (83.9 min) | 68.7 (64.9 min) | 61.1 `unordered_map` |
   | stringBytes | 17.0 | 12.4 | 16.6 |
 
-  The rest of the table is unchanged within noise. The dictionary's keys are now inline, so its remaining gap is the table call boundary below.
-- **`stringCompare`:** MSVC's `memcmp` compares 16 bytes at a time with SSE2; bob's loop compares 8.
+  The rest of the table is unchanged within noise. The dictionary's keys are now inline, and it has been ahead of `unordered_map` since (0.85x, or 0.91x in the later run).
+- **`stringCompare`:** MSVC's `memcmp` compares 16 bytes at a time with SSE2; bob's loop compares 8. It's 1.21x since the fixes of P12-52 to P12-54, from 1.78x.
 - **Hash tables already win:** `std::unordered_map` must be node-based with chaining, because the standard requires stable element addresses and buckets. bob's open-addressed table isn't bound by that.
 
 **File I/O.** Both bob and `fread` are thin layers over `ReadFile`/`WriteFile`, so they're close. The `fstream` variant reads whole files with `istreambuf_iterator`, the common idiom, which goes through the stream buffer one character at a time.

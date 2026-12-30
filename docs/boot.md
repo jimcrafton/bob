@@ -14,7 +14,7 @@
 `extends Platform` can't be in a module, so each program has its own, with one-line hooks that call `pcBoot`. A hook may call another module's message only when that message is `@[noalloc]`, so `Serial`, `Qemu` and `PageHeap` are.
 
 ## What happens
-```
+```text
 firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI)
                       1. reserve its own heap
                       2. find its device, open the file system, read \kernel.efi
@@ -33,7 +33,7 @@ firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI
                       6. report over COM1, exit QEMU through isa-debug-exit
 ```
 Expected serial output (debug build sizes):
-```
+```text
 loader: bob bootloader
 loader: kernel at 232747008, 139264 bytes
 loader: read tally.dll, 4608 bytes

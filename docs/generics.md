@@ -27,7 +27,7 @@ bob takes one idea from each neighbour:
 So bob **runs like C++ and Rust**, **checks like Swift and Rust**, and **fits types like C++ concepts**: a type needn't declare anything.
 
 ## How bob's generics look
-```
+```bob
 generic [T: type] {
     requires T { msg < (other: T) -> bool; }       # what a T must have
 
@@ -67,7 +67,7 @@ top := [3, 8, 5] largest;                          # here the receiver does
 The largest element of a list, or nothing for an empty one.
 
 **bob**
-```
+```bob
 generic [T: type] {
     requires T { msg < (other: T) -> bool; }
     extends array of: T { msg largest -> T? { … } }
@@ -98,7 +98,7 @@ They look alike, but ask different questions of a type:
 - **bob and C++** ask *does it have this?* Any type with a fitting `<` will do, and nothing says so in advance.
 - **Swift and Rust** ask *has somebody said so?* The type needs `extension Packet: Comparable`, or `impl PartialOrd for Packet`. That's more to write, but a match is never an accident.
 
-If a bob type lacks a message, an ordinary `extends` can add it, for a type from another module or a built-in one too. In Rust, the *orphan rule* allows an `impl` only if the trait or one of its types is defined in the same crate.
+If a bob type lacks a message, an ordinary `extends` can add it, for a type from another module or a built-in one too. Operators are the exception: only a class can have its own `<`, declared in its own unit. A record can't fill in `SortedList`; ask for a keyword message, such as `isBefore:`, or take a block. In Rust, the *orphan rule* allows an `impl` only if the trait or one of its types is defined in the same crate.
 
 ## Where each language makes the code
 The main difference is **when** the blanks are filled in. The earlier it happens, the less the later stages need to know about generics.
@@ -146,7 +146,7 @@ flowchart TD
     N --> N2["C++ without a concept:<br/>error inside the template"]
 ```
 In bob the two errors look like this:
-```
+```text
 error: 'T' can be any type, and not every type has '<'; if this class needs it, list it in 'requires T { … }' [sema.notRequired]
 error: 'SortedList' needs '<', and 'Packet' doesn't have it [sema.genericRequirement]
 ```
@@ -234,10 +234,10 @@ flowchart TD
 This is where Swift does something bob can't: a library can ship a generic without its source, and replace it later without recompiling its users. The price is passing metadata at run time wherever the code isn't specialized.
 
 ## What it costs
-**While running: nothing.** A filled-in class runs like one written by hand. In [benchmarks.md](benchmarks.md#dispatch-blocks-errors-text-sorting-tasks-and-a-parser), a generic message finds the largest of a million elements in 63 ms. The same C++ template takes 53 ms with clang-cl, which shares bob's back end, and 195 with MSVC.
+**While running: nothing.** Filled-in code runs like code written by hand. The benchmark `genericArray`, which finds the largest of a million elements with a generic message, takes 81.3 ms; the same program with the two loops written out for `int64` and `real64` takes 81.1 (2026-12-29, median of 40 runs, timed from a script, which adds some start-up). Against C++, in [benchmarks.md](benchmarks.md#dispatch-blocks-errors-text-sorting-tasks-and-a-parser), bob's takes 63 ms. The same C++ template takes 53 ms with clang-cl, which shares bob's back end, and 195 with MSVC.
 
 **In size:** each set of types adds its code, and `--explain-generics` measures it. For `app.bob` in the diagram above, at `-O2`:
-```
+```text
 app.bob:9:16: 'Stack of: string' -> 215 bytes in 5 functions; the linker keeps one for all units
 app.bob:13:14: 'Stack of: Secret' -> 208 bytes in 5 functions
 app.bob:7:18: 'Stack of: int32' -> 169 bytes in 5 functions; the linker keeps one for all units
@@ -259,7 +259,7 @@ Part of that lead is C++'s standard headers, which bob has no equivalent of. The
 |---|---|
 | No run-time cost, and copies can be inlined | Code grows with each set of types |
 | A block is checked where it's written, and errors are short and at your line | The block's source ships with the module |
-| Numbers, records and built-in types fit without declaring anything | A type can fit by accident: having a `<` doesn't mean it's a sensible order |
+| Numbers, enums and strings fit without declaring anything, and so do records for anything but operators | A type can fit by accident: having a `<` doesn't mean it's a sensible order |
 | The later stages, the debugger included, see ordinary classes | Each copy is analyzed again, in each unit that makes it |
 | One class in the whole program, merged by the linker | Changing a block's code recompiles its importers |
 | Small: no second language inside the language | No special versions for a type, no variable number of blanks, no generic protocol messages |

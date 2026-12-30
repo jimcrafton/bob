@@ -54,7 +54,7 @@ To try it, see [building.md](building.md#linux). How the platform layer works is
 
 A bob executable is three things linked together:
 
-```
+```text
  ┌─────────────────────────────────────────────┐
  │ the program: LLVM output of bobc            │  target triple, data layout, C ABI,
  │                                             │  interrupt stubs, Cpu/port instructions

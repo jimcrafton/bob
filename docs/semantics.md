@@ -110,7 +110,7 @@ A send whose message declares no result answers the instance the message operate
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
 - **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
-  ```
+  ```bob
   msg do: (f: block { int32 -> bool }) {
       for v in items {
           if (f run: v) isFalse {
@@ -143,7 +143,7 @@ A send whose message declares no result answers the instance the message operate
   - Containers of blocks are keyed by shape and labels together, so `array of: block { width: int32 -> int32 }` keeps its labels.
   - Python: `Type.parameters` gives a block's or C function's parameters as `(label, type)`, with `''` when unlabelled.
 - **Explicit context entries (D18, P19-08c).** `{ … } context: [count: 0]` gives the block variables of its own, for state kept between runs or a snapshot of a value when the block is made (C++ `[count = 0]() mutable`):
-  ```
+  ```bob
   msg counter -> block { -> int32 } {
       return { count := count + 1; return count; } context: [count: 0];
   }
@@ -266,7 +266,7 @@ A send whose message declares no result answers the instance the message operate
 - **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
 
 **Abstract messages** (P27-03; proposals-classes §1.9)
-```
+```bob
 class Shape {
     public { name: string; }
     msg area -> real64;
@@ -290,7 +290,7 @@ class Circle inherits Shape { msg area -> real64 { return 3.0; } msg grow: (by: 
 - **Interfaces** write `@[abstract]` on the message, which source can't (`sema.invalidAttribute`). In `@[unbuildable:]`, a selector without fields is one that an abstract class can't be sent.
 
 **Class values** (P24-04; proposals-classes §1.3)
-```
+```bob
 cls := Dog;                      # a Class of: Dog
 kind: Class of: Animal := cls;
 a := kind named: "Rex";          # a Dog, typed Animal
@@ -632,7 +632,7 @@ There's no `new` (design §4.3a).
 
 ### Flow narrowing (P12-12, 2026-11-29)
 Where the flow proves an optional **local or parameter** holds a value, reading it gives the value's type. Its declared type doesn't change, so it can still be assigned nil.
-```
+```bob
 while cursor <> nil {
     total := total + cursor value;     # cursor: Link here
     cursor := cursor next;             # assigning a Link? ends it until the next check
@@ -671,7 +671,7 @@ return list value;                     # narrowed for the rest of the message
 
 ### `supports:` (P25-01, 2026-12-26)
 `obj supports: T` asks whether an object is a `T`, a class (or a subclass of it) or a protocol. It's a `bool`, and narrows like `x <> nil`:
-```
+```bob
 if a supports: Barker { a bark; }                    # a: Animal
 if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
 ```
@@ -690,7 +690,7 @@ if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
 - **Code:** `SendKind::objectSupports`, `classInfo` the type asked about. It loads `isa` and calls `bobClassIsKindOf` (the superclass chain) or `bobClassConforms` (the class's conformance list). Both exist at every reflection level and in freestanding programs; classes copied into several images match by identity. It never fails, allocates or keeps the object.
 
 ### `case` over classes (P25-02, 2026-12-26)
-```
+```bob
 case shape of {
     Ring: { return shape hole; }                     # a more specific class goes first
     Circle: { return shape radius; }
@@ -916,7 +916,7 @@ The model is Object Pascal's units (design §11.5).
 - Names inside a module's namespaces follow the rules below.
 
 ## Namespaces (design §11.5a, 2026-11-30)
-```
+```bob
 program app, 1.0.0
 import io, 1.0;
 use io.net;                     # open a namespace
@@ -1060,7 +1060,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Reals:** the operators (no `%`), `abs`, `negated`, `sqrt`, `min:`, `max:`, `incr`/`decr` and the conversions.
 - **`bool`:** `and`, `or`, `xor`, `=`, `<>`, `hash` and `isFalse`. **`char`:** the comparisons, `hash`, `value`, `asString` and the class side's `fromValue:`.
 - **Still the compiler's own**, because bob can't write their types or they are really control flow: pointers, ports, `asPointer`, `asPort`, `to:do:`, `timesRepeat:` and `printString`. So are the messages of enums, distinct types and subranges themselves (`value`, `succ`, …).
-```
+```bob
 extends int32 {
     @[intrinsic: "int.add"] msg + (other: int32) -> int32;
     msg min: (other: int32) -> int32 {
@@ -1084,7 +1084,7 @@ extends int32 {
 
 ### Sorting arrays (P33-05)
 `src/core/containers.bob` declares two messages in bob, for arrays, fixed arrays and slices (the last two since P33-06). The compiler still has their other messages built in.
-```
+```bob
 numbers sort;                                    # the smallest first; T needs '<'
 jobs sort: { [a, b] return a rank < b rank; };   # any T: the block says whether 'a' goes before 'b'
 weekdays sort;                                   # a fixed array, by any index type: the smallest gets the first index
@@ -1132,7 +1132,7 @@ programs.
 
 ## Unions (phase 12, design §6.9 step 3)
 A `@[union] record` is C's union: every field starts at offset 0, so the fields are different views of the same bytes.
-```
+```bob
 record Parts { low: uint32; high: int32; }
 @[union] record Quad { parts: Parts; whole: int64; }       # LARGE_INTEGER
 
@@ -1159,7 +1159,7 @@ r := Quad whole: 42;                      # created from one field, the rest zer
 
 ## Bit-fields (phase 12, design §6.9 step 6)
 `@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.
-```
+```bob
 record Flags {
     @[bits: 3] ready: uint32;     # bits 0-2: 0..7
     @[bits: 7] count: uint32;     # bits 3-9
@@ -1185,7 +1185,7 @@ x := f.count;                     # a uint32, 0..127
 
 **Variadic C functions (design §6.9 step 6)**
 - `@[extern: "C", variadic: n]` on an import calls a C variadic function: its first `n` parameters are the C function's fixed ones, and the rest are passed as its variadic arguments. Each binding declares the arguments one use passes, so several can share a C symbol through `@[symbol:]`:
-  ```
+  ```bob
   @[extern: "C", variadic: 2] msg sprintf: (buffer: pointer to: uint8) format: (string) n: (int32) x: (real64) -> int32;
   @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: (buffer: pointer to: uint8) format: (string) s: (string) -> int32;
   ```
@@ -1328,7 +1328,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - `bobc` takes `.obj` and `.lib` inputs after the `.bob` (or `.ll`) one. A program links them; a module adds `.obj` files to its static library, so its importers link nothing extra (a `.lib` given for a module is an error: link it into the program). `-c` takes none. Their C functions are imported with `@[extern: "C"]` (§ C functions).
 
 ## Interrupt handlers (phase 9e, design §6.8)
-```
+```bob
 class Kernel {
     @[interrupt] msg timer: (frame: pointer to: InterruptFrame) { … }
     @[interrupt: 14] msg pageFault: (frame: pointer to: InterruptFrame) errorCode: (uint64) { … }
@@ -1371,7 +1371,7 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 - Not done: `swapgs` / entry from user mode, IST stacks, saving the full register state.
 
 ## Freestanding programs (phase 9f, design §6.4)
-```
+```bob
 extends Platform {
     unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
     msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
@@ -1400,7 +1400,7 @@ extends Platform {
 - A trap writes `bob: runtime trap: <reason>` through `write:` (stream 2), then calls `halt:` with the reason number (`abi::TrapReason`, e.g. 8 for index out of range).
 
 ## Console, File and Clock (design §10.3)
-```
+```bob
 Console printLine: "n = " + n printString;
 line := Console readLine;                                     # string?, nil at the end of input
 text := File readText: path ifFailed { [e] return 2; };      # string; e: IoError
@@ -1469,7 +1469,7 @@ msg load: (path: string) -> int64 {
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed { }` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
 ## Tasks and durations (design §10.4, stages 1–4)
-```
+```bob
 t := { return self sumTo: n; } start;                  # Task of: int64, running on another thread
 total := t wait;                                       # blocks until done
 maybe := t wait: 500 milliseconds;                     # int64?, nil if still running
@@ -1486,7 +1486,7 @@ jobs: array of: [Task of: string];
 - `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
-```
+```bob
 total := Tasks run: { [group]
     a := group start: { return self sumTo: n; };
     b := group start: { return self sumTo: m; };
@@ -1503,7 +1503,7 @@ total := Tasks run: { [group]
 - Runtime: `bobTaskGroupCreate` (with the group's pool, or null), `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it and the pool, frees the group). The group is used only by the code running the block, so it takes no lock.
 
 **`TaskPool`** (design §10.4 decision 9): workers that tasks can be started on, to cap how many run at once or keep blocking work off the default pool.
-```
+```bob
 io := TaskPool threads: 4;
 t := io start: { return self fetch: url; };     # Task of: string
 ```
@@ -1517,7 +1517,7 @@ t := io start: { return self fetch: url; };     # Task of: string
 - Runtime: `bobTaskPoolCreate` and `bobTaskStartIn`. Freestanding programs have no threads, so a pool has no workers and `start:` runs the block in place.
 
 **`@[atomic]` and `@[mutex]` fields** (stage 6, design §10.4 decision 7) are class fields that many tasks can use at once.
-```
+```bob
 class Stats {                                    # shareable: every field is @[atomic] or @[mutex]
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
@@ -1544,7 +1544,7 @@ class Stats {                                    # shareable: every field is @[a
   - **A two-step update** (`hits := hits + 1`, `s hits: s hits + 1`, anything that reads the field it assigns) is `sema.atomicUpdate`, pointing to `add:`.
   - Other messages see the loaded value.
   - **Reading gives a value, not the cell.** The field is a cell only while it's the receiver of one of the updates above. Anywhere else, naming it loads it once:
-    ```
+    ```bob
     x := stats hits;        # x is an ordinary int64: the value at this moment
     x add: 1;               # sema.unknownMessage: x is a copy, not the field
     stats hits add: 1;      # the field itself, one atomic step
@@ -1579,7 +1579,7 @@ class Stats {                                    # shareable: every field is @[a
 - **Compile-time code** can't use them (`sema.invalidAtomic` / `sema.invalidMutex`).
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
-```
+```bob
 @[async] msg total: (values: array of: int64) -> int64 { … }
 t := async self total: numbers;     # Task of: int64
 sum := t wait;
@@ -1608,7 +1608,7 @@ sum2 := (async self total: more) wait;
   The interface writes `@[async]`, and importers call the module's `.start`.
 
 **`@[shareable]` classes** (stage 4, design §10.4 decision 6): an object other tasks may use, whose messages run one at a time.
-```
+```bob
 @[shareable] class Counter {
     public { total: int64 := 0; }
     private { msg add: (n: int64) { total := total + n; } }
@@ -1666,7 +1666,7 @@ sum2 := (async self total: more) wait;
 - **Arguments:** the `Duration` argument can't be a bare literal (`sema.durationNeedsUnit`: write `5 milliseconds`). Other messages are `sema.unknownMessage`.
 
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
-```
+```bob
 @[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 t := async self load: "app.cfg";                   # Task of: Config fails: ConfigError
 c := t wait ifFailed { [e] Config defaults };     # or the message's error section
@@ -1681,7 +1681,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
 - **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
 
 **Thread options** (P26-02, 2026-12-27) say how a task's own thread runs.
-```
+```bob
 audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
 Tasks run: { [group]
     group start: { self pumpMessages; } onNewThread: (ThreadOptions apartment: ComApartment sta);
@@ -1708,7 +1708,7 @@ Tasks run: { [group]
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
-```
+```bob
 @[shareable] class Log { private { owner: ThreadId := Thread current; } }
 check that: Thread current = uiThread;
 ```
@@ -1722,7 +1722,7 @@ check that: Thread current = uiThread;
 - **Runtime:** `bobThreadCurrent`, from `platformThreadNumber`. `@[shareable]` turns keep using the OS's number.
 
 **Native handles** (P26-03, 2026-12-27) are for C functions that want the thread itself.
-```
+```bob
 audio := { self renderLoop; } startOnNewThread;
 unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
 kept := audio duplicateNativeHandle;      # a NativeThread, which closes its handle itself
@@ -1746,7 +1746,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
 
 **Thread-local variables** (P26-04, 2026-12-27): each thread has its own.
-```
+```bob
 @[threadLocal] scratch: array of: uint8;
 @[threadLocal] hits := 1;
 ```
@@ -1780,7 +1780,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
 
 **Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
-```
+```bob
 @[executor] ui;                                          # at unit level; may be in an interface or a namespace
 @[runsOn: ui] msg redraw { … }                           # runs only on ui's thread
 @[runsOn: ui, async] msg rename: (t: string) { … }       # can be sent from anywhere
@@ -1810,7 +1810,7 @@ ui run: {                                                # this thread is `ui` f
 - **Compiler and runtime:** `ExecutorInfo`, `MessageInfo::executor`, `analyzerExecutors.cpp` (`checkExecutors` walks the unit when it has no other errors). Each executor is one global, `bob.<unit>.executor.<name>` (`BobExecutor`), which the unit that declares it defines. `core/executors.cpp` has the queue.
 
 **`@[runsOn: ui]` classes** (P30-01, 2026-12-27). Only `ui`'s thread uses the objects, so they need no turns or locks, but any thread may hold and pass them.
-```
+```bob
 @[runsOn: ui] class Label {
     public { title: string; }
     msg destroy { … }                                    # always on ui
@@ -1933,7 +1933,7 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - In an `interface`, `View` has to be there or imported (`sema.privateInInterface`), and importers fill the block in with classes of their own if `View` is `@[open]`.
   - **How:** while the block is checked, `M` is a class of its own that inherits `View` (`ClassInfo::blankNumber`, `SemanticModel::blankClasses`, `Analyzer::resolveBlankClasses`), so the usual rules for classes apply. The listed messages that `View` lacks are sent as any blank's are (`checkBlankSend`). In a filled-in copy, `supports:` and `case` don't report what's always or never true for that one type (`isInFilledCopy`).
 - **A blank as a key** (GN10, `Analyzer::missingForKey`): a `K` can be a hashtable key, a set element and the argument of `includes:` when its `requires` lists both of these, in classes and in `extends` (`extends set of: K`, `extends hashtable keys: K values: V`) alike. So can a tuple that holds one.
-  ```
+  ```bob
   requires K {
       msg = (other: K) -> bool;
       msg hash -> uint64;
@@ -1984,7 +1984,7 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
 - A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
-```
+```bob
 extends Point { @[mutating] msg moveBy: (d: int32) { x := x + d; y := y + d; } }
 extends int32 { @[mutating] msg double { self := self * 2; } }
 
@@ -2025,7 +2025,7 @@ q := p moveBy: 1;   # q is p's new value
 - **Code:** `SendKind::step`, with `+` or `-` in `op` (`Generator::emitStep`); on an atomic field, the lock operation `atomic add:` or `atomic subtract:`.
 
 ## Error handling (design §5.6 item 4, stages 1–2)
-```
+```bob
 msg digit: (n: int32) -> int32 {
     if n < 0 { fail ParseError empty; }       # this message fails with ParseError
     return n;
@@ -2109,7 +2109,7 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - in Python, `Message.failure`.
 
 ### `defer` (phase 18, design §5.6 item 4.6)
-```
+```bob
 base := self pages: count;
 defer ifFailed { [e] self free: base; }      # only when the scope is left by a failure
 file := self open: path;
@@ -2123,14 +2123,14 @@ defer { file close; }                        # every exit, in reverse
 
 ### Error-return traces (design §5.6 item 4, decision 1)
 A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:
-```
+```bob
 v := parser term: 0 ifFailed { [e]
     Console writeTrace;          # to stderr, allocates nothing
     -1
 };
 steps := Console trace;          # array of: TraceStep, oldest first
 ```
-```
+```text
 bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
@@ -2147,7 +2147,7 @@ bob: error trace, oldest first:
 - **Code generation** (`recordTrace`, codegenFailures.cpp). Sema records a `TraceSite` per step in `SemanticModel::traceSites` (`noteTraceSite`). Codegen writes each as a private constant laid out as `TraceStep` (strings are immortal literals) and calls `bobTraceFail` (a `fails` step) or `bobTraceStep` with it on that path, after the failure is known, so a send that succeeds pays nothing. The runtime (`core/traces.cpp`) keeps pointers to the constants in a fixed buffer in the thread's state, the same per-thread record that names a pool worker's pool. `Console trace` copies the steps into a new array.
 
 ## Contracts (design §5.6 item 3)
-```
+```bob
 msg push: (v: int32) -> int32 {
     pre { before := items count; check that: v >= 0; }
     items add: v;
@@ -2174,21 +2174,21 @@ msg pop -> int32 {
 - Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
 
 **A failed plain check traps**, with this report, and exits 101 (hosted):
-```
+```text
 bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
 ```
 - The text is the condition's source, or the `because:` text. The location is the `check`.
 - The runtime function is `bobContractFailed(part, message, text, file, line, column)`, and the trap reason is `contractFailed`.
 
 **Checks in ordinary code** (assertions, P12-13, 2026-11-29): `check that: cond [because: "text"]` works in any message body, block or `error` section, not only in `pre`/`post`.
-```
+```bob
 msg pop -> int32 {
     check that: items count > 0 because: "pop needs an item";
     return items removeLast;
 }
 ```
 - True carries on. False traps like a plain contract check, with the part named `check`, and exits 101:
-  ```
+  ```text
   bob: check failed in 'Stack pop': pop needs an item (stack.bob:3:5)
   ```
   The part is `abi::ContractPart::body` (2). The built-in `ContractPart` enum keeps only `pre` and `post`, since a body check has no guard.
@@ -2209,7 +2209,7 @@ msg pop -> int32 {
 - A removed check isn't evaluated. When `post` is compiled but a plain `pre` isn't (a guard post), pre's statements still run for their locals, with its checks removed.
 
 **Protocols and overrides** (design §5.6 item 3, decision 6):
-```
+```bob
 @[protocol] class Meter {
     msg level -> int32 { post { [r] check that: r >= 0; } }          # still a requirement
     @[fails: MeterError] msg take: (n: int32) -> int32 {
@@ -2272,7 +2272,7 @@ Where it's used:
 `EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
 
 ## `@[noalloc]` (phase 16, proposals.md §1)
-```
+```bob
 @[noalloc] type ByteHandler := block { uint8 };
 class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }

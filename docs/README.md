@@ -22,13 +22,13 @@ bob is a statically typed, compiled language whose syntax reads like Smalltalk-8
 - **LLVM 23.1.2,** built from source: LLVM's own download of that version leaves out two libraries it needs. [building.md](building.md#building-llvm) has the commands. A Debug build of bob needs a second, Debug LLVM, so **start with the release preset**.
 
 Then say where LLVM is (the folder that holds `lib\cmake\llvm`), and open a new prompt:
-```
+```text
 setx BOB_LLVM_ROOT C:\code\LLVM-23.1.2
 ```
 
 ### 2. Build and test
 From an **x64 Native Tools** prompt, in the repository:
-```
+```text
 cmake --preset x64-release
 cmake --build --preset x64-release
 out\build\x64-release\bin\bobTests.exe
@@ -37,7 +37,7 @@ The first configure needs the internet, for GoogleTest and the Win32 metadata. T
 
 ### 3. Run a program
 Save this as `hello.bob`:
-```
+```bob
 program hello, 1.0.0
 {
     msg main: (args: array) -> int32 {
@@ -46,7 +46,7 @@ program hello, 1.0.0
     }
 }
 ```
-```
+```text
 out\build\x64-release\bin\bobc.exe hello.bob
 hello.exe
 ```
@@ -73,14 +73,14 @@ No LLVM yet? The `x64-tooling-release` preset builds and tests the parser, the a
 ## Working on bob
 A typical change goes like this:
 1. **Write the program you want to work** as a new file in `tests/programs/run`. The header says what should happen, and nothing else needs registering:
-   ```
+   ```bob
    # expect-exit: 0
    ```
    `bobTests` compiles and runs it at `-O0` and `-O2`, and fails if it leaks.
 2. **Find the code** with [Where to make a change](implementation.md#where-to-make-a-change).
 3. **Add a unit test** too, when it's about an error or one stage: `tests/parserTests.cpp`, `tests/semanticTests.cpp` and so on.
 4. **Run your tests, then all of them:**
-   ```
+   ```text
    out\build\x64-release\bin\bobTests.exe --gtest_filter=*yourProgram*
    out\build\x64-release\bin\bobTests.exe
    ```
@@ -90,7 +90,7 @@ Two things to know early:
 - `src/syntax`, `src/semantic` and `src/tooling` also run inside editors. They must not use LLVM or end the process. A test checks the second.
 - `src/runtime` is built without the C runtime. See [The runtime](implementation.md#the-runtime).
 
-New source files go in the `CMakeLists.txt` of their folder. The repository's `CLAUDE.md` has the project's conventions in short form.
+New source files go in the `CMakeLists.txt` of their folder.
 
 ## All documents
 
@@ -142,4 +142,4 @@ Working papers, kept for their reasoning. They describe bob on the day they were
 | Editors and tools | [tooling libraries](bob-proposal-tooling.md), [crash containment](bob-tooling-crash-containment.md), [changes for the IDE](bob-bobc-changes-for-ide.md) |
 | Platforms | [Linux port](bob-proposal-linux-port.md) (being built), [targets and build options](bob-proposal-target-and-build-options.md) |
 | Plans | [phases 31 on](bob-roadmap-31-onward.md) (where the roadmap's came from), [layers for the core](bob-plan-core-layers.md), [porting the newui framework](bob-newui-port-plan.md) |
-| History | [the first idea](bob-plan.txt), [the book's outline](bob-outline.md), [progress review](bob-progress-review-2026-12-26.md), [full review](bob-full-review-2026-12-28.md), book reviews of [2026-12-09](bob-book-review-2026-12-09.md) and [2026-12-26](bob-book-review-2026-12-26.md) |
+| History | [the first idea](bob-plan.txt), [the book's outline](bob-outline.md), [progress review](bob-progress-review-2026-12-26.md), [full review](bob-full-review-2026-12-28.md), [documentation review](bob-docs-review-2026-12-29.md), book reviews of [2026-12-09](bob-book-review-2026-12-09.md) and [2026-12-26](bob-book-review-2026-12-26.md) |

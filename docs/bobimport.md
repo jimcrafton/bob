@@ -2,7 +2,7 @@
 
 `bobimport` (design §6.9, phase 12) reads C headers with libclang and writes a bob module of the declarations you ask for. The output covers records, named types, constants and C imports, with the C functions grouped in one class per DLL. It's ordinary, reviewable bob source, compiled like any module. The tool is the idea behind newui's `reflectgen` (libclang over the real headers), aimed at bob.
 
-```
+```text
 bobimport win32.bobimport            # writes win32.bob, user32.def, gdi32.def … next to the manifest
 bobimport win32.bobimport -o out     # … into out/
 ```
@@ -33,7 +33,7 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 Only what's named is bound, plus every type it needs, so a binding is the closure of what you asked for, not all of `windows.h`.
 
 ## What it writes
-```
+```bob excerpt
 module win32, 1.0.0
 {
     interface {
@@ -72,7 +72,7 @@ module win32, 1.0.0
   - **The first keyword** is the C name with its first word in lower case, as bob's own messages are: `getMessageW:`, `shCreateItemFromParsingName:`, `d2d1CreateFactory:`. A leading acronym counts as one word. The `symbol:` in the binding is the C name, which is also what the manifest uses. When two functions come out alike, the second gets a digit; a bob reserved word gets `Value`, and a message every object has gets `Method`.
   - **The other keywords** are the parameter names without their Hungarian and pointer prefixes: `lpClassName` becomes `className:`, `pcbRead` `read:`, `ppIFactory` `factory:`. `wParam` and `lParam` stay, and so do prefixes that say something: `c` for a count, `rg` for an array. Parameters that would come out alike keep their C names. Reserved words get `Value` appended.
 - **`.def` files:** one per library, listing the bound functions. The module starts `@[links: "user32, gdi32, kernel32"] module win32, 1.0.0`, so `bobc win32.bob` makes `user32.lib` and the rest from the `.def` files beside it (in process, as `llvm-dlltool` would), and a program that imports `win32` links them without naming them:
-  ```
+  ```text
   bobimport win32.bobimport
   bobc win32.bob
   bobc --subsystem=windows hello.bob
@@ -91,7 +91,7 @@ A function or record that needs something left out is left out too, and the note
 ## From the Win32 metadata: COM (P12-19)
 C headers don't say what COM needs: which parameter is the object a method hands back, which may be null, an interface's GUID. The Windows SDK's IDL for Direct2D and DirectWrite isn't shipped either, so midl can't make C headers for them. Microsoft's [win32metadata](https://github.com/microsoft/win32metadata) project does say all of it, for all of Win32, in one ECMA-335 file, `Windows.Win32.winmd` (the NuGet package `Microsoft.Windows.SDK.Win32Metadata`; Rust's `windows` crate and C#/Win32 are generated from it). With a `metadata` line bobimport reads that file with [microsoft/winmd](https://github.com/microsoft/winmd) (MIT, header-only, in `3rdparty/winmd`), and libclang isn't involved. CMake downloads the file into `3rdparty/win32metadata/` (untracked; `building.md`).
 
-```
+```text
 module direct2d, 1.0.0
 metadata ../../3rdparty/win32metadata/Windows.Win32.winmd
 library d2d1
@@ -117,13 +117,13 @@ The directives mean what they mean for headers. A function is found in the metad
 
 ### Owned handles
 `owned` after a function's name (P21-03) says that you must free the handle it answers. The message has the same name and parameters, but answers an object whose `destroy` frees the handle:
-```
+```text
 library gdi32
     function CreateFontW owned
 library kernel32
     function CreateFileW owned
 ```
-```
+```bob
 file := Kernel32 createFileW: path desiredAccess: GENERIC_READ …;    # an OwnedHANDLE, or the HRESULT
 type := Kernel32 getFileType: file raw;
 ```
@@ -140,7 +140,7 @@ type := Kernel32 getFileType: file raw;
 Each interface becomes two types, and both inherit as the interfaces do, down to `IUnknown`:
 - **a handle**, `ID2D1Factory`: the bare pointer, which C functions and record fields take;
 - **a class**, `D2D1Factory` (P21-02): it owns one reference to its object. Its `destroy` calls `Release`, so an object is released with its last bob reference, on success and on failure. Ordinary code never sends `release`:
-  ```
+  ```bob
   ink := target createSolidColorBrush: blue brushProperties: nil;   # released with its last reference
   ```
 
@@ -173,7 +173,7 @@ A `type` line binds an interface fully, with its bases: its class has a message 
 - The function table is a record in the module's `implementation`, `ID2D1BrushVtbl inherits ID2D1ResourceVtbl`: one `cFunction { … }?` field per method, with `this` first. A method that can't be spelled keeps its slot as a `uint64`, with a note.
 
 **Threads.** An object remembers the thread it was wrapped on (`Thread current`, which is never reused, unlike Windows' thread ids). Using it on another thread traps, and so does dropping the last reference there:
-```
+```text
 bob: check failed in 'Unknown raw': a COM object is used or released on another thread than the one it was wrapped on: …
 ```
 - **Why:** an object in a [single-threaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/single-threaded-apartments) may only be called on its own thread, and `Release` is a call like any other. bob's sharing rules don't prevent it: a `@[shareable]` class can hold a COM object in a private field, and its last reference can go on a pool thread.
@@ -186,12 +186,12 @@ bob: check failed in 'Unknown raw': a COM object is used or released on another 
 - C++'s `CComPtr`, `ComPtr` and `winrt::com_ptr` have no such check: they release on whichever thread destroys them.
 
 **Agile references** (P21-06) carry a COM object to another thread, as C++'s `winrt::agile_ref` does. A manifest that binds `RoGetAgileReference` (Windows 8.1 or later) gets the class `AgileReference`, and each COM class with a GUID gets `resolving:`:
-```
+```text
 library ole32
     function CoInitializeEx
     function RoGetAgileReference
 ```
-```
+```bob
 shared := AgileReference to: dialog;                      # on the dialog's thread
 task := { return unsafe (self optionsFrom: shared); } start;
 …
@@ -205,7 +205,7 @@ dialog := FileOpenDialog resolving: shared;               # on the other thread:
 - `IAgileReference`'s own class is named `AgileReferenceObject`.
 
 **Factory functions** (P21-01). A C function that makes a COM object takes an interface's GUID and a place to put the pointer. The metadata can't say which interfaces you want from it, so the manifest does:
-```
+```text
 library d2d1
     function D2D1CreateFactory makes ID2D1Factory
 library ole32
@@ -213,7 +213,7 @@ library ole32
 constant CLSID_FileOpenDialog
 ```
 Each interface gets a message beside the C function, `make` and the class's name. It has the function's other parameters, answers the object, owned, and fails with the `HRESULT`:
-```
+```bob
 factory := D2d1 makeD2D1Factory: D2D1_FACTORY_TYPE_SINGLE_THREADED factoryOptions: nil;
 dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContext: CLSCTX_INPROC_SERVER;
 ```

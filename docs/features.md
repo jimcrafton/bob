@@ -50,7 +50,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 ## Memory
 - **Reference counting,** with no garbage collector. Counting is left out where the compiler can prove it isn't needed. [ARC](bob.md#what-is-arc-and-what-does-it-cost)
 - **Objects go on the stack** when nothing keeps them. [Stack or heap](bob.md#when-does-an-object-live-on-the-stack-instead-of-the-heap)
-- **Weak and unowned references** break cycles, and a **leak report** at exit lists what was never freed. [Weak references](bob.md#what-are-weak-and-unowned-references-how-do-i-break-a-reference-cycle)
+- **Weak and unowned references** break cycles, and a **leak report** at exit says how many objects, and how many bytes, were never freed. [Weak references](bob.md#what-are-weak-and-unowned-references-how-do-i-break-a-reference-cycle)
 - **`@[noalloc]`** makes any allocation in a message a compile error. [`@[noalloc]`](bob.md#how-do-i-write-code-that-never-allocates)
 - **Cleanup:** `destroy` for objects, `defer` and `defer ifFailed` for scopes. [Cleaning up](bob.md#how-do-i-clean-up-resources-other-than-memory)
 
@@ -76,7 +76,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 - **Modules** in the style of Object Pascal's units: an interface, an implementation, compiled separately. No headers. [Modules](bob.md#part-3-program-structure)
 - **`bobc --make`** builds a program and every module it needs, in parallel, and only what's out of date. [Make mode](building.md#make-mode)
 - **Static libraries, C DLLs and bob DLLs,** with a check that a new DLL still fits old programs. [New versions](bob.md#what-happens-when-i-ship-a-new-version-of-a-bob-dll)
-- **Small programs:** no C runtime. A Windows program needs only `kernel32.dll`.
+- **Small programs:** on Windows, no C runtime: a program needs only `kernel32.dll`. On Linux, glibc is linked only as the way into the OS.
 
 ## Working with C and Windows
 - **Calls to and from C,** function pointers and callbacks, unions and bit-fields. [C functions](bob.md#how-do-i-call-c-functions-how-do-i-pass-a-c-function-pointer)
@@ -85,7 +85,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 
 ## Kernels and hardware
 - **Freestanding and UEFI programs,** with no operating system underneath. [Freestanding](bob.md#what-is-a-freestanding-program)
-- **Interrupt handlers, I/O ports, processor instructions, inline assembly and volatile memory.** [Hardware](bob.md#how-do-i-use-io-ports-processor-instructions-and-inline-assembly)
+- **Interrupt handlers, I/O ports, processor instructions, assembled `.obj` files and volatile memory.** [Hardware](bob.md#how-do-i-use-io-ports-processor-instructions-and-assembly)
 - **A boot loader and a small kernel,** both in bob, are in the tests and boot in QEMU. [boot.md](boot.md)
 
 ## Tools
@@ -105,7 +105,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 
 ## Not built yet
 The ones people ask about first. The book has [the longer list](bob.md#g-whats-not-built-yet), and [roadmap.md](roadmap.md) the plan.
-- `=`, `<` and hashing defined by your own types, for the containers to use
+- `=` and hashing defined by your own types, and operators on records (a class can have its own `<`, and `sort` uses it)
 - Format specifiers for numbers, and turning strings into numbers
 - Generating code from `meta`
 - Cancelling tasks, and timers
