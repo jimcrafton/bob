@@ -218,8 +218,16 @@ std::vector<const MessageInfo*> SemanticModel::coreMessagesOf(const Type* type, 
 
 std::vector<const ast::MessageDecl*> SemanticModel::coreGenericMessagesOf(const Type* type, bool classSide) const
 {
-    const bool isArray = !classSide && canonical(type)->kind == TypeKind::array;
-    return isArray && core != nullptr ? core->arrayMessages : std::vector<const ast::MessageDecl*>{};
+    std::vector<const ast::MessageDecl*> result;
+    if (core == nullptr || classSide) {
+        return result;
+    }
+    for (const auto& [kind, message] : core->offered) {
+        if (kind == canonical(type)->kind) {
+            result.push_back(message);
+        }
+    }
+    return result;
 }
 
 bool SemanticModel::isFromCore(const Origin& origin) const
@@ -786,10 +794,15 @@ bool changesReceiver(const SendInfo& send)
     case SendKind::containerAtPut:
     case SendKind::containerRemove:
     case SendKind::arrayRemoveLast:
-    case SendKind::arraySwap:
+    case SendKind::arrayDetach:
+    case SendKind::arrayReattach:
     case SendKind::bitSetMutate:
     case SendKind::step:
         return true;
+    case SendKind::arraySwap:
+        return send.operandType == nullptr || canonical(send.operandType)->kind != TypeKind::slice;
+    case SendKind::arrayElements:   // what's written through the slice
+        return send.operandType != nullptr && canonical(send.operandType)->kind == TypeKind::fixedArray;
     case SendKind::extensionCall:
         return send.target != nullptr && send.target->isMutating;
     default:

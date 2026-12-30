@@ -383,9 +383,11 @@ llvm::Value* Generator::emitCompared(const Node* node, const Node* next, const T
     bool stays = canBorrow(node);
     if (auto at = nodeCast<KeywordSend>(node); at != nullptr && !stays) {
         const sema::SendInfo* send = model_.sendOf(at);
-        stays = send != nullptr && send->kind == SendKind::containerAt && send->answers == nullptr && model_.failureOf(at) == nullptr &&
-                model_.compileTimeNodes.count(at->id) == 0 && sema::canonical(model_.typeOf(at->receiver))->kind == TypeKind::array &&
-                canBorrow(at->receiver) && changesNothing(at->arguments[0]);
+        const bool isArray = send != nullptr && send->kind == SendKind::containerAt && sema::canonical(model_.typeOf(at->receiver))->kind == TypeKind::array &&
+                             canBorrow(at->receiver);
+        const bool isSlice = send != nullptr && send->kind == SendKind::sliceAt && changesNothing(at->receiver);
+        stays = (isArray || isSlice) && send->answers == nullptr && model_.failureOf(at) == nullptr && model_.compileTimeNodes.count(at->id) == 0 &&
+                changesNothing(at->arguments[0]);
     }
     if (!stays || (next != nullptr && !changesNothing(next))) {
         return emitAs(node, type);
@@ -738,7 +740,57 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         endChange(place, receiver);
         return nullptr;
     }
+    case SendKind::arrayDetach: {
+        ChangedPlace place = openContainer(receiver);
+        beginChange(place);
+        uniqueArrayData(place.address, builder_.CreateLoad(ptr, place.address), type->inner);
+        llvm::Value* array = builder_.CreateLoad(ptr, place.address, "detached");
+        builder_.CreateStore(none, place.address);
+        endChange(place, receiver);
+        return array;
+    }
+    case SendKind::arrayReattach: {
+        ChangedPlace place = openContainer(receiver);
+        llvm::Value* array = emitOwnedAs(keyword->arguments[0], type);
+        beginChange(place);
+        llvm::Value* current = builder_.CreateLoad(ptr, place.address);
+        trapIf(builder_.CreateICmpNE(arrayCount(current), builder_.getInt64(0)), abi::TrapReason::changedWhileSorted);
+        storeReference(place.address, array, type);
+        endChange(place, receiver);
+        return nullptr;
+    }
+    case SendKind::arrayElements: {
+        llvm::Value* data = nullptr;
+        llvm::Value* count = nullptr;
+        if (type->kind == TypeKind::fixedArray) {
+            data = emitAddress(receiver);
+            count = builder_.getInt64(type->count);
+        }
+        else {
+            llvm::Value* array = emitReadContainer(receiver, type);
+            count = arrayCount(array);
+            data = builder_.CreateConstGEP1_64(builder_.getInt8Ty(), array, abi::arrayDataOffset);
+        }
+        llvm::Value* slice = builder_.CreateInsertValue(llvm::UndefValue::get(llvmType(send.resultType)), data, {0});
+        return builder_.CreateInsertValue(slice, count, {1});
+    }
     case SendKind::arraySwap: {
+        if (type->kind == TypeKind::slice) {
+            llvm::Value* slice = emitAs(receiver, nullptr);
+            llvm::Value* count = builder_.CreateExtractValue(slice, {1});
+            llvm::Type* elementType = llvmType(type->inner);
+            llvm::Value* places[2];
+            for (size_t i = 0; i < 2; ++i) {
+                llvm::Value* index = emitAs(keyword->arguments[i], model_.types.int64());
+                trapIf(builder_.CreateICmpUGE(index, count), abi::TrapReason::indexOutOfRange);
+                places[i] = builder_.CreateInBoundsGEP(elementType, builder_.CreateExtractValue(slice, {0}), {index});
+            }
+            llvm::Value* first = builder_.CreateLoad(elementType, places[0]);
+            llvm::Value* second = builder_.CreateLoad(elementType, places[1]);
+            builder_.CreateStore(second, places[0]);
+            builder_.CreateStore(first, places[1]);
+            return nullptr;
+        }
         ChangedPlace place = openContainer(receiver);
         const bool isFixed = type->kind == TypeKind::fixedArray;
         const Type* firstType = isFixed ? type->key : model_.typeOf(keyword->arguments[0]);

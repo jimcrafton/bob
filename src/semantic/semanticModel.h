@@ -782,7 +782,10 @@ enum class SendKind : uint8_t {
     arrayFirst,
     arrayLast,
     arrayRemoveLast,
-    arraySwap,         // swap:with:, also on fixed arrays
+    arraySwap,         // swap:with:, also on fixed arrays and slices
+    arrayDetach,       // the core's: an array that owns its elements alone, taken out of its variable
+    arrayReattach,     // the core's: puts it back into the variable, which must still be empty
+    arrayElements,     // the core's: a slice of an array's or a fixed array's elements
     dictionaryKeys,
     dictionaryValues,
     inlineDo,          // do:, keysDo:, keysAndValuesDo: with a literal block (op = selector)
@@ -1059,10 +1062,10 @@ struct CoreInfo {
     std::unordered_map<const Type*, ExtensionInfo> types;
     std::vector<std::unique_ptr<MessageInfo>> owned;
     std::vector<std::unique_ptr<LocalInfo>> locals;
-    // src/core/containers.bob: generic blocks, filled in as an imported module's are, and what they offer every array.
+    // src/core/containers.bob: generic blocks, filled in as an imported module's are, and what they offer each kind of type.
     ModuleInfo containers;
     const ast::Unit* containersUnit = nullptr;
-    std::vector<const ast::MessageDecl*> arrayMessages;
+    std::vector<std::pair<TypeKind, const ast::MessageDecl*>> offered;
 };
 
 // The built-in number behind a distinct type or a subrange; any other type itself.

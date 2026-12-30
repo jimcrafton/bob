@@ -191,6 +191,16 @@ Whole program, minimum of 5 runs, in ms. 1M int64s except the last row, whose ob
 | 256 | 102.3 | 109.9 |
 
 - **Compile time:** reading the second core file adds 0.8 ms to every compile. Each element type that's sorted adds code of its own: `sortInts.core.bob` takes 112 ms at `-O2` and `sortInts.bob`, with its shorter quicksort, 56; at `-O0` 26 and 23.
+- **Fixed arrays and slices (P33-06).** The sort now works on a slice, and an array sorts a view of its elements. So it asks only once, at the start, whether the array is shared. Minimum of 21 runs, in ms:
+
+| version | 1M int64s | 200k strings |
+|---|---:|---:|
+| `items sort`, before | 28.9 | 44.2 |
+| `items sort`, now | 27.3 | 41.6 |
+| `items sort: { [a, b] return a < b; }`, before | 32.7 | 51.7 |
+| the same, now | 27.4 | 50.4 |
+
+Filling and sorting 100,000 int64s ten times takes 20.8 ms in a fixed array and 23.8 in an array, whose filling is slower too. `sortInts.core.bob` compiles in 76.8 ms at `-O2` instead of 94.5, and in 25.1 at `-O0` instead of 23.0.
 
 ## Compile time
 2026-12-29 (P12-55 to P12-61). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.

@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: index out of range
+program trapSliceSwap, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        word: uint32 := 0;
+        bytes := unsafe ((word address asPointer: uint8) slice: 4);
+        bytes swap: 0 with: 4;
+        return 0;
+    }
+}

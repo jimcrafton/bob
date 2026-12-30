@@ -1010,7 +1010,8 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 | `p asUIntPtr` | `uint64` | The address |
 | `p slice: n` | `slice of: T` | Traps (`value out of range`) on a negative count. Not from a `volatilePointer`: a slice reads with ordinary loads |
 | `s count`, `s isEmpty` | `int64`, `bool` | |
-| `s at: i`, `s at: i put: v` | `T` / — | Bounds-checked (`index out of range`) |
+| `s at: i`, `s at: i put: v`, `s swap: i with: j` | `T` / — / — | Bounds-checked (`index out of range`) |
+| `s sort`, `s sort: before` | — | See [Sorting](#sorting-arrays-p33-05) |
 | `for x in s { }` | | Each element in order |
 
 **Rules for `address`** (all compile errors)
@@ -1072,21 +1073,25 @@ extends int32 {
 - `sema.badCore` means that the core itself is wrong. Only someone changing it can see that.
 
 ### Sorting arrays (P33-05)
-`src/core/containers.bob` declares two messages of `array of: T` in bob. The compiler still has the arrays' other messages built in.
+`src/core/containers.bob` declares two messages in bob, for arrays, fixed arrays and slices (the last two since P33-06). The compiler still has their other messages built in.
 ```
 numbers sort;                                    # the smallest first; T needs '<'
 jobs sort: { [a, b] return a rank < b rank; };   # any T: the block says whether 'a' goes before 'b'
+weekdays sort;                                   # a fixed array, by any index type: the smallest gets the first index
+(p slice: 100) sort;                             # a slice: sorts the memory it's a view of
 ```
-- **Both sort in place and answer nothing**, so what they're sent to has to be something that can change, as for any `@[mutating]` message (`sema.notAssignable`). An array that shares its elements is copied first, as by any write.
+- **Both sort in place and answer nothing**, so an array or fixed array they're sent to has to be something that can change, as for any `@[mutating]` message (`sema.notAssignable`). A slice needn't be, since it's written through, as by `at:put:`; so a slice that's a parameter can be sorted, and a contract can't sort one (`sema.contractChanges`). An array that shares its elements is copied first, as by any write.
 - **They aren't stable:** elements that compare equal may change places.
 - **Without `<`**, `sort` is `sema.genericRequirement`, and the error suggests `sort:`. A class has `<` if it declares one; a record can't.
-- **Time:** at most about `n log n` comparisons whatever the input (introsort: a quicksort that hands over to a heap sort when it divides badly). Nothing is allocated, except the copy of a shared array; `@[noalloc]` code still can't send them, since they write to an array.
-- **A block that contradicts itself** (random answers, say) gives some order or traps with index out of range. It never reads outside the array. The same goes for a block that removes elements from the array while it's sorted. `<=` in place of `<` still ends in order. With NaNs in an array of reals, the order says nothing, but no element is lost.
-- **Not for** fixed arrays, slices or other containers yet.
+- **Time:** at most about `n log n` comparisons whatever the input (introsort: a quicksort that hands over to a heap sort when it divides badly). Nothing is allocated, except the copy of a shared array. `@[noalloc]` code can sort slices, and fixed arrays of plain data. It can't sort an array, which might be copied, or a fixed array of references.
+- **A block that contradicts itself** (random answers, say) gives some order or traps with index out of range. It never reads outside the array. `<=` in place of `<` still ends in order. With NaNs in an array of reals, the order says nothing, but no element is lost.
+- **A block that uses the array being sorted** finds its variable empty: `count` is 0 and `at:` traps. If the block puts anything there, the program traps when the sort ends (`changed an array while it was being sorted`), because it would be lost. A fixed array or a slice has no such moment: the block sees the elements as far as they're sorted, and what it writes there stays.
+- **Not for** the other containers, which have no order to change.
 - **How it's built:** the file has generic blocks (`generic [T: type] { extends array of: T { … } }`), and every analysis declares them as it does an imported module's (`Analyzer::loadContainers`). A unit makes its own copy of the code for each element type it sorts, when it first does. So these sends are `extensionCall`s, and they count as filled-in generics for `--explain-generics`.
 - **What its `implementation` section declares is hidden:** those selectors get the prefix `core.`, which no program can write (`hideImplementation`). A program can't send them, and may use the same names on arrays itself. Errors don't mention them either.
-- **They can't be replaced.** An `extends array of: T` that declares `sort` or `sort:` is `sema.extensionClash`.
-- **The sort is there twice**, for `<` and for a block. Calling a block for each comparison costs more, above all for strings, which are retained for each call because the block might change the array. `Core.BothSortsAreAlike` keeps the two alike.
+- **They can't be replaced.** An `extends array of: T` that declares `sort` or `sort:` is `sema.extensionClash`. Programs can't extend fixed arrays or slices at all.
+- **One sort does all three.** The algorithm is written for `slice of: T`. A fixed array sorts a slice of its own elements. An array is first taken out of its variable, with a copy of its elements if it shares them (`detached`), then a slice of it is sorted, and it's put back (`reattach:`). So the memory can't move or be freed while the slice is in use. These helpers are hidden intrinsics of the core (`array.detach`, `array.elements`, `array.reattach`). Only in the core can a slice hold references; a program still gets `sema.invalidPointee`.
+- **The sort is there twice**, for `<` and for a block. Calling a block for each comparison costs more, above all for strings, which are retained for each call because the block might let go of them. `Core.BothSortsAreAlike` keeps the two alike.
 - **In tools** its path is `bob:core/containers.bob`. Like the rest of the core it has no debug info, so a debugger steps over a sort. A breakpoint in its block works.
 
 ## Built-in messages

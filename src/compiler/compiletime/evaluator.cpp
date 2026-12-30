@@ -59,6 +59,8 @@ const char* trapText(int32_t reason)
         return "out of memory";
     case abi::TrapReason::doesNotUnderstand:
         return "message not understood";
+    case abi::TrapReason::changedWhileSorted:
+        return "changed an array while it was being sorted";
     case abi::TrapReason::linkedLater:
         return "a call to a C function that only the final program links in";
     default:

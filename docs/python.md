@@ -40,7 +40,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **Functions**
 - `bob.analyze(path, module_paths=[], freestanding=False, entry="")` → `Unit`. Raises `ValueError` if the file can't be read. `freestanding=True` is `--profile=freestanding`, with `entry` as the `--entry` symbol.
 - `bob.analyze_source(text, path="<source>", module_paths=[], freestanding=False, entry="")` → `Unit`.
-- `bob.core_source(path="bob:core/scalar.bob")` → the text of a file of bob's core (semantics.md, "The core"): the scalar types' messages, or with `"bob:core/containers.bob"` the arrays' `sort` and `sort:`. Raises `ValueError` for any other path.
+- `bob.core_source(path="bob:core/scalar.bob")` → the text of a file of bob's core (semantics.md, "The core"): the scalar types' messages, or with `"bob:core/containers.bob"` `sort` and `sort:` for arrays, fixed arrays and slices. Raises `ValueError` for any other path.
 - `bob.__version__`.
 
 **`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `blocks` (every block literal, in source order), `class_named(name)`.

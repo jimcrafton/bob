@@ -1046,7 +1046,7 @@ a swap: 0 with: 3;                            # exchanges two elements
 a sort;                                       # the smallest first
 a sort: { [x, y] return x > y; };             # the block says whether x goes before y
 ```
-`sort` needs elements with a `<`: numbers, strings, or objects of a class that declares one. For anything else, say what the order is: `jobs sort: { [x, y] return x rank < y rank; };`. Both change the array they're sent to, and elements that compare equal may change places.
+`sort` needs elements with a `<`: numbers, strings, or objects of a class that declares one. For anything else, say what the order is: `jobs sort: { [x, y] return x rank < y rank; };`. Both change the array they're sent to, and elements that compare equal may change places. Fixed arrays and slices have them too. The block shouldn't use the array that's being sorted: its variable is empty until the sort ends.
 
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
 
@@ -1362,7 +1362,7 @@ extends int32 {
 ```
 `min:` is ordinary bob. `@[intrinsic: …]` names the compiler's own code for a message that has no body: `+` is one `add` instruction, not a call. Only the core can use that attribute (`sema.coreOnly`), and only the core can declare operators for a value type.
 
-To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`. `src/core/containers.bob` beside it has the arrays' `sort` and `sort:`.
+To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`. `src/core/containers.bob` beside it has `sort` and `sort:`.
 
 The core is also a good model for your own types. Declare a distinct type, then say in one `extends` what it understands:
 ```
@@ -1820,7 +1820,7 @@ unsafe {
 - Making a pointer (`address`, `asPointer`) and using one (`contents`, `p.x`, `advancedBy:`) need an unsafe region. Holding, passing and comparing them don't.
 - A pointer to a local can't outlive its frame: returning it or storing it is a compile error (`sema.pointerEscapes`).
 
-A **slice**, `slice of: T`, is a pointer plus a count: a bounds-checked view of memory it doesn't own. Making one (`p slice: n`) is unsafe; using one is not. It's the way to pass a large buffer without copying it.
+A **slice**, `slice of: T`, is a pointer plus a count: a bounds-checked view of memory it doesn't own. Making one (`p slice: n`) is unsafe; using one is not. It's the way to pass a large buffer without copying it. It understands `count`, `isEmpty`, `at:`, `at:put:`, `swap:with:`, `sort` and `sort:`, and `for … in` goes over it.
 
 ### How do I control alignment?
 `@[align: n]` raises alignment, on a record, a record field or a variable; `@[packed]` removes padding from a record:
@@ -2689,6 +2689,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
 | `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:`; `ui assume:` on another thread |
 | `an executor was run twice at the same time` | `ui run:` while another one hasn't ended |
+| `changed an array while it was being sorted` | the block of a `sort:` put something into the array it's sorting |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 

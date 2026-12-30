@@ -754,6 +754,10 @@ private:
         case SendKind::arrayRemoveLast:
             note({node, "changes the size of a container, which may reallocate it"});
             return;
+        case SendKind::arrayDetach:
+        case SendKind::arrayReattach:
+            note({node, "changes a container, which may copy it"});
+            return;
         case SendKind::arraySwap:
             if (isDynamicContainer(canonical(model_.typeOf(sendReceiver(node))))) {
                 note({node, "changes a container, which may copy it"});

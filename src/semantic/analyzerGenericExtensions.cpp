@@ -110,6 +110,9 @@ void Analyzer::findFilledBlanks(const Node* target, const GenericItem& item, std
     std::vector<const Node*> parts;
     if (auto message = nodeCast<TypeMessage>(target)) {
         parts = containedTypes(message);
+        if (!parts.empty() && message->selector == "of:by:") {
+            parts.push_back(message->arguments[1]);
+        }
         auto name = nodeCast<TypeName>(message->receiver);
         if (parts.empty() && name != nullptr && message->selector == "of:" && genericIn(name->name, item) != nullptr) {
             parts.push_back(message->arguments[0]);
@@ -283,6 +286,10 @@ bool Analyzer::matchTarget(const Node* target, const Type* type, const GenericIt
                               : name->name == "slice"      ? TypeKind::slice
                                                            : TypeKind::pointer;
         if (plain->kind != kind) {
+            return false;
+        }
+        // Another index type is told apart once the copy is made.
+        if (kind == TypeKind::fixedArray && paramNamed(item.block, message->arguments[1]) != nullptr && !matchTarget(message->arguments[1], plain->key, item, arguments)) {
             return false;
         }
         return contained.size() == 1 ? matchTarget(contained[0], plain->inner, item, arguments)

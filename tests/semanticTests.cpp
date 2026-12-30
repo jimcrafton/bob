@@ -189,9 +189,8 @@ TEST(Core, BothSortsAreAlike)
         code += line.find('#') != std::string::npos ? "" : line + "\n";
     }
     const std::string block = "        generic [T: type] {\n";
-    const size_t hidden = code.find("    implementation {");
-    ASSERT_NE(hidden, std::string::npos);
-    const size_t first = code.find(block, hidden);
+    const size_t first = code.find(block + "            requires T", code.find("    implementation {"));
+    ASSERT_NE(first, std::string::npos);
     const size_t second = code.find(block, first + 1);
     ASSERT_NE(second, std::string::npos);
     // The first one, as it would be with a block.
@@ -227,11 +226,22 @@ TEST(Core, ArraysCanBeSorted)
         {"", "jobs: array of: Job; jobs sort;", "sema.genericRequirement", "'sort' needs '<', and 'Job' doesn't have it; 'sort:' takes a block that says which of two goes first"},
         {"", "a := [3, 1]; a sort: { [x, y] return x; };", "sema.typeMismatch", "can't return a value of type 'int32' as 'bool'"},
         {"msg go: (a: array of: int64) { a sort; }", "", "sema.notAssignable", "'sort' changes what it's sent to, but 'a' is a parameter"},
-        {"", "a: array of: int32 by: [0 to: 3]; a sort;", "sema.unknownMessage", "doesn't understand 'sort'"},
+        {"msg go: (a: array of: Job by: [0 to: 3]) { jobs := a; jobs sort; }", "", "sema.genericRequirement", "'sort' needs '<', and 'Job' doesn't have it; 'sort:' takes a block"},
+        {"", "runs: slice of: Run; runs sort;", "sema.genericRequirement", "'sort' needs '<', and 'Run' doesn't have it; 'sort:' takes a block"},
+        {"msg go: (a: array of: int64 by: [0 to: 3]) { a sort; }", "", "sema.notAssignable", "'sort' changes what it's sent to, but 'a' is a parameter"},
+        {"class D { msg f: (s: slice of: int32) { pre { s sort; } } }", "", "sema.contractChanges", "'sort'"},
+        {"class D { msg f: (s: slice of: int32) { pre { s swap: 0 with: 1; } } }", "", "sema.contractChanges", "'swap:with:'"},
+        {"class Q { @[noalloc] msg quick: (s: array of: string by: [0 to: 3]) { t := s; t sort; } }", "", "sema.noalloc.allocates", "may allocate"},
+        // Only the core sees these, or a slice of strings.
+        {"", "a := [3, 1]; b := a elements;", "sema.unknownMessage", "doesn't understand 'elements'"},
+        {"", "a: array of: int32 by: [0 to: 3]; b := a elements;", "sema.unknownMessage", "doesn't understand 'elements'"},
+        {"", "a := [3, 1]; b := a detached;", "sema.unknownMessage", "doesn't understand 'detached'"},
+        {"", "s: slice of: string;", "sema.invalidPointee", "not a 'string'"},
+        {"generic [T: type] { extends slice of: T { msg twice { } } }", "", "sema.cannotExtend", ""},
         // The core's own code is out of sight, and what's wrong is said at the send.
         {"", "a := [3, 1]; a insertionSortFrom: 0 to: 2;", "sema.unknownMessage", "'array of: int32' doesn't understand 'insertionSortFrom:to:'"},
         {"class Q { private { items: array of: int64; } @[noalloc] msg quick { items sort; } }", "", "sema.noalloc.allocates",
-         "'Q quick' is @[noalloc] but may allocate: quick → sort stores into a container, which may copy or grow it"},
+         "'Q quick' is @[noalloc] but may allocate: quick → sort changes a container, which may copy it"},
         {"generic [T: type] { extends array of: T { msg sort { } } }", "", "sema.extensionClash", "'array of: T' already understands 'sort'"},
         {"generic [T: type] { extends array of: T { msg sort: (n: int32) { } } }", "", "sema.extensionClash", "'array of: T' already understands 'sort:'"},
     };
@@ -242,6 +252,12 @@ TEST(Core, ArraysCanBeSorted)
         EXPECT_NE(bad->text().find(each.expected), std::string::npos) << bad->text();
         EXPECT_EQ(bad->text().find("core."), std::string::npos) << bad->text();
     }
+    // In place, so nothing is allocated; and a slice is written through, so it needn't be a variable.
+    auto quiet = analyzeMain("few: array of: int32 by: [0 to: 3]; few sort; return 0;", "",
+                             items + "enum Day { monday; tuesday; } class Q { private { days: array of: int64 by: Day; }\n"
+                                     "@[noalloc] msg quick: (s: slice of: int64) { days sort; s sort; s swap: 0 with: 1; s sort: { [x, y] return x > y; }; }\n"
+                                     "msg runs: (s: slice of: Run) { s sort: { [x, y] return x.start < y.start; }; } }\n");
+    EXPECT_EQ(quiet->diagnostics.errorCount(), 0u) << quiet->text();
     // A program may have messages called as the core's own are, on arrays too, and `sort` on anything else.
     auto own = analyzeMain("a := [3, 1]; a sort; return (a sortFrom: 1 to: 2 ideal: 3) asInt32;", "",
                            "generic [T: type] { extends array of: T { msg sortFrom: (a: int64) to: (b: int64) ideal: (c: int64) -> int64 { return a + b + c; } } extends dictionary of: T { msg sort { } } }");

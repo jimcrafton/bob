@@ -230,6 +230,9 @@ bool Generator::changesNothing(const Node* node) const
         case SendKind::containerAt:
         case SendKind::arrayFirst:
         case SendKind::arrayLast:
+        case SendKind::sliceCount:
+        case SendKind::sliceIsEmpty:
+        case SendKind::sliceAt:
             break;
         default:
             return false;

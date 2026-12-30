@@ -48,6 +48,9 @@ constexpr Intrinsic intrinsics[] = {
     {"char.ne", SendKind::comparison, "<>"}, {"char.lt", SendKind::comparison, "<"},  {"char.le", SendKind::comparison, "<="},
     {"char.gt", SendKind::comparison, ">"},  {"char.ge", SendKind::comparison, ">="},
 
+    {"array.detach", SendKind::arrayDetach, nullptr}, {"array.reattach", SendKind::arrayReattach, nullptr},
+    {"array.elements", SendKind::arrayElements, nullptr},
+
     {"int.hash", SendKind::hashValue, nullptr}, {"bool.hash", SendKind::hashValue, nullptr}, {"char.hash", SendKind::hashValue, nullptr},
 };
 
@@ -85,12 +88,15 @@ void hideImplementation(ast::Unit* unit)
         nodes.pop_back();
         const auto section = ast::nodeCast<ast::UnitSection>(node);
         const bool isHidden = isInside || (section != nullptr && !section->isInterface);
-        if (auto message = ast::nodeCast<ast::MessageDecl>(node); message != nullptr && message->body != nullptr && isHidden) {
+        if (auto message = ast::nodeCast<ast::MessageDecl>(node); message != nullptr && isHidden && message->parent->kind == ast::NodeKind::extendsDecl) {
             declared.insert(message->selector);
             sent.push_back(&const_cast<ast::MessageDecl*>(message)->selector);
         }
         else if (auto send = ast::nodeCast<ast::KeywordSend>(node)) {
             sent.push_back(&const_cast<ast::KeywordSend*>(send)->selector);
+        }
+        else if (auto unary = ast::nodeCast<ast::UnarySend>(node)) {
+            sent.push_back(&const_cast<ast::UnarySend*>(unary)->selector);
         }
         for (const ast::ChildRef& child : ast::childrenOf(node)) {
             nodes.push_back({const_cast<ast::Node*>(child.node), isHidden});
@@ -208,9 +214,16 @@ bool Analyzer::loadContainers()
     exporting_ = exporting;
     for (const auto& extension : genericExtensions_) {
         findFilledBlanks(extension->decl->target, *extension, extension->inTarget);
+        auto target = nodeCast<TypeMessage>(extension->decl->target);
+        auto name = target != nullptr ? nodeCast<TypeName>(target->receiver) : nullptr;
+        if (name == nullptr || (name->name != "array" && name->name != "slice")) {
+            isValid = false;
+            continue;
+        }
+        const TypeKind kind = name->name == "slice" ? TypeKind::slice : target->selector == "of:by:" ? TypeKind::fixedArray : TypeKind::array;
         for (const Node* member : extension->decl->members) {
             if (auto message = nodeCast<MessageDecl>(member); message != nullptr && message->selector.rfind(hiddenPrefix, 0) != 0) {
-                core.arrayMessages.push_back(message);
+                core.offered.push_back({kind, message});
             }
         }
     }

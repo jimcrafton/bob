@@ -7,6 +7,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -186,6 +187,28 @@ TEST(ServeWorkspace, SortLeadsToTheCore)
         }
         EXPECT_EQ(sorts, 2u);
         EXPECT_TRUE(workspace.references("p.bob", positionOf(text, "sort;"), true).references.empty());
+    }
+}
+
+TEST(ServeWorkspace, FixedArraysAndSlicesAreSortedToo)
+{
+    const std::string text = "program p, 1.0.0\n{\n    msg part: (s: slice of: int32)\n    {\n        s sort;\n    }\n    msg main: (args: array) -> int32\n    {\n"
+                             "        a: array of: int32 by: [0 to: 3];\n        a sort: { [x, y] return x > y; };\n        return 0;\n    }\n}\n";
+    Workspace workspace;
+    workspace.open("p.bob", text, 1);
+    ASSERT_TRUE(workspace.diagnostics("p.bob").empty());
+    for (const char* send : {"sort;", "sort: {"}) {
+        const std::vector<Location> found = workspace.definition("p.bob", positionOf(text, send));
+        ASSERT_EQ(found.size(), 1u) << send;
+        EXPECT_EQ(found[0].path, "bob:core/containers.bob") << send;
+        std::set<std::string> offered;
+        for (const auto& item : workspace.complete("p.bob", positionOf(text, send)).items) {
+            EXPECT_TRUE(offered.insert(item.name).second) << item.name;
+            EXPECT_EQ(item.name.find("core."), std::string::npos) << item.name;
+        }
+        for (const char* name : {"sort", "sort:", "swap:with:", "at:put:"}) {
+            EXPECT_TRUE(offered.count(name)) << name << " after " << send;
+        }
     }
 }
 

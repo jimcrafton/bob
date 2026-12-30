@@ -850,7 +850,8 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         if (pointee == types_.error()) {
             return pointee;
         }
-        if (!isPointee(pointee)) {
+        const bool isCoreView = container == "slice" && lookupCopy_ != nullptr && model_.isFromCore(Origin{nullptr, false, "", lookupCopy_});
+        if (!isPointee(pointee) && !isCoreView) {
             error(message->arguments[0], "sema.invalidPointee",
                   "a pointer or slice points at plain data (numbers, characters, enums, records, fixed arrays, pointers), not a '" +
                       typeName(pointee) + "'; reference-counted values can't be reached through a pointer");

@@ -239,7 +239,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::containerAt:
     case SendKind::containerAtPut:
     case SendKind::arraySwap:
-        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray)
+        return send.operandType != nullptr && (send.operandType->kind == TypeKind::array || send.operandType->kind == TypeKind::fixedArray || send.operandType->kind == TypeKind::slice)
                    ? "tier 0, intrinsic " + std::string(send.operandType->kind == TypeKind::fixedArray ? "unchecked index (the index type is the range)" : "bounds-checked index")
                    : "tier 1, runtime hash lookup";
     case SendKind::portIn:

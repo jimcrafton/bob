@@ -181,7 +181,7 @@ std::vector<BuiltinMessages> makeTable()
           {"asPointer:", "type", "pointer", kUnsafe},
           {"asUIntPtr", "", "uint64"}}},
         {"slice", kInstance, kGroup, [](const Type* t) { return isSlice(t); },
-         {{"count", "", "int64"}, {"isEmpty", "", "bool"}, {"at:", "int64", "T"}, {"at:put:", "int64; T", ""}}},
+         {{"count", "", "int64"}, {"isEmpty", "", "bool"}, {"at:", "int64", "T"}, {"at:put:", "int64; T", ""}, {"swap:with:", "int64; int64", ""}}},
 
         // ---- strings and characters
         {"string", kClassSide, kNamed, [](const Type* t) { return isString(t); },

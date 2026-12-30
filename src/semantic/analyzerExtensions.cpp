@@ -6,6 +6,7 @@
 // override and implement protocols.
 
 #include "analyzerInternal.h"
+#include "core.h"
 
 #include <cctype>
 #include <set>
@@ -78,6 +79,12 @@ std::string Analyzer::extensionProblem(const Type* type) const
             return "";
         }
         return "a container is extended for every type it may hold, in a generic block: 'generic [T: type] { extends array of: T { … } }'";
+    case TypeKind::fixedArray:
+    case TypeKind::slice:
+        if (lookupCopy_ != nullptr && model_.isFromCore(Origin{nullptr, false, "", lookupCopy_})) {
+            return "";
+        }
+        [[fallthrough]];
     default:
         return "'extends' adds messages to a named type (a class, record, enum, distinct type, bool, number type, char or string); '" +
                typeName(type) + "' can't be extended";
@@ -191,7 +198,8 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
                   "; an extension adds new messages and can't replace one");
         return;
     }
-    if (decl->body == nullptr && !importing()) {
+    const Intrinsic* intrinsic = model_.isFromCore(currentOrigin()) ? intrinsicNamed(stringAttribute(decl, "intrinsic")) : nullptr;
+    if (decl->body == nullptr && !importing() && intrinsic == nullptr) {
         error(decl->selectorRange, "sema.missingBody", "'" + decl->selector + "' needs a body");
     }
 
@@ -201,8 +209,10 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->extension = extension;
     message->isInstance = !isStatic;
     message->isMutating = mutating;
-    message->overflow =
-        overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+    if (intrinsic == nullptr) {
+        message->overflow =
+            overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+    }
     std::string typePart = lookupCopy_ != nullptr ? qualifiedTypeName(type, model_, false) : type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -242,6 +252,12 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     applyFailsAttribute(message.get(), decl);
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
+    if (intrinsic != nullptr) {
+        // Never called, so it's no message of the unit.
+        raw->intrinsic = intrinsic;
+        model_.core->owned.push_back(std::move(message));
+        return;
+    }
     extension->messageList.push_back(raw);
     model_.messages.push_back(std::move(message));
 }
@@ -397,8 +413,13 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
             reportPrivateUse(selectorRange, met.substr(1, met.size() - 2));
         }
     }
-    ensureChecked(target);
-    noteCall(send, target);
+    if (type->kind == TypeKind::slice) {
+        refuseContractChange(send, nullptr, selector);   // the core's: they write through it
+    }
+    if (target->intrinsic == nullptr) {
+        ensureChecked(target);
+        noteCall(send, target);
+    }
     for (size_t i = 0; i < arguments.size(); ++i) {
         const Type* parameter = target->params[i]->type;
         if (given.types[i] == nullptr) {
@@ -410,6 +431,13 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
             remember(blockLiteralIn(arguments[i]), parameter);
             remember(arguments[i], parameter);
         }
+    }
+    if (target->intrinsic != nullptr) {
+        addSend(send, target->intrinsic->kind, selector, type, target->returnType);
+        if (target->isMutating) {
+            checkMutatedPlace(send, sendReceiver(send), target->selector, target->self->type);
+        }
+        return target->returnType;
     }
     const Type* result = sentType(send, target);
     if (target->isInstance) {

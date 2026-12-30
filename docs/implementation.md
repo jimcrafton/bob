@@ -19,7 +19,7 @@ bob has three parts:
 |---|---|---|
 | The compiler, `bobc` | C++20 | reads bob, decides everything it can while compiling, and writes native code through LLVM |
 | The runtime, `bobrt` | C++20 and a little MASM | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
-| The core, `scalar.bob` and `containers.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …) and sorting for arrays, built into the compiler |
+| The core, `scalar.bob` and `containers.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …) and sorting for arrays, fixed arrays and slices, built into the compiler |
 
 So the runtime itself is **not** written in bob. A bob programmer sees `string`, `array` or `Task` as types with messages, but the compiler turns those messages into inline code or calls to C++ functions. Only the core is bob source, so far.
 
@@ -302,7 +302,7 @@ extends int32 {
 - `@[intrinsic: "…"]` names code the compiler generates itself. The names are in `analyzerCore.cpp`.
 - A message with a body is ordinary bob.
 
-`src/core/containers.bob` has `sort` and `sort:` for arrays, as generic code that each unit fills in for the types it sorts.
+`src/core/containers.bob` has `sort` and `sort:` for arrays, fixed arrays and slices, as generic code that each unit fills in for the types it sorts.
 
 The build embeds both files in `bobSemantic`, so there's no file to install or lose. Every compile reads them before the unit, for about 2 ms. Editors use it too: go to the definition of `min:` and this is where you land.
 

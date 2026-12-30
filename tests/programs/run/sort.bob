@@ -6,8 +6,16 @@ program sorting, 1.0.0
 {
     record Run { start: int32; length: int64; }
     class Job { public { rank: int64 := 0; name: string := ""; } }
-    class Board { public { scores: array of: int64; } msg order { scores sort; } }
+    type Place := 5 to: 64;
+    enum Day { monday; tuesday; wednesday; }
+    class Board {
+        public { scores: array of: int64; fixed: array of: string by: Place; }
+        msg order { scores sort; }
+        msg orderFixed { fixed sort; }
+    }
     @[constant] small := self sortedOnes;
+    @[constant] smallFixed := self sortedFixed;
+    msg sortedFixed -> array of: int32 by: [0 to: 2] { ones: array of: int32 by: [0 to: 2] := [3, 1, 2]; ones sort; return ones; }
     msg sortedOnes -> array of: int32 { ones := [3, 1, 2]; ones sort; return ones; }
 
     msg made: (count: int64) range: (range: int64) kind: (kind: int64) -> array of: int64 {
@@ -70,7 +78,48 @@ program sorting, 1.0.0
         return true;
     }
 
+    # Fixed arrays, by any index type and of any element, and slices.
+    msg checkFixed -> int32 {
+        board: Board;
+        for i in Place { board fixed at: i put: "a string that isn't inline \(i asInt64 * 37 % 100 + 100)"; }
+        other := board fixed;
+        board orderFixed;
+        for i in 6 to: 64 { if (board fixed at: i) < (board fixed at: i - 1) { return 1; } }
+        if (other at: 5) <> "a string that isn't inline 185" { return 2; }
+        board fixed sort: { [a, b] return a > b; };
+        if (board fixed at: 5) <> "a string that isn't inline 199" { return 3; }
+
+        days: array of: string by: Day := ["c", "b", "a"];
+        days sort;
+        if (days at: Day monday) <> "a" or (days at: Day wednesday) <> "c" { return 4; }
+
+        jobs: array of: Job by: [0 to: 3] := [Job rank: 2, Job rank: 0, Job rank: 3, Job rank: 1];
+        jobs sort: { [a, b] return a rank < b rank; };
+        for i in 0 to: 3 { if (jobs at: i) rank <> i { return 5; } }
+
+        numbers: array of: int32 by: [0 to: 199];
+        for i in 0 to: 199 { numbers at: i put: (i * 7919 % 211) asInt32; }
+        # A part of it: what's outside stays.
+        part := unsafe (((numbers address asPointer: int32) advancedBy: 50) slice: 100);
+        part sort;
+        for i in 1 to: 99 { if (part at: i) < (part at: i - 1) { return 6; } }
+        for i in 0 to: 49 { if (numbers at: i) <> i * 7919 % 211 or (numbers at: i + 150) <> (i + 150) * 7919 % 211 { return 7; } }
+        part sort: { [a, b] return a > b; };
+        for i in 1 to: 99 { if (part at: i) > (part at: i - 1) { return 8; } }
+        first := part at: 0;
+        part swap: 0 with: 99;
+        if (part at: 99) <> first { return 9; }
+        numbers sort;
+        for i in 1 to: 199 { if (numbers at: i) < (numbers at: i - 1) { return 10; } }
+
+        none: slice of: int32;
+        none sort;
+        if (smallFixed at: 0) <> 1 or (smallFixed at: 2) <> 3 { return 11; }
+        return 0;
+    }
     msg main: (args: array) -> int32 {
+        failed := self checkFixed;
+        if failed <> 0 { return 20 + failed; }
         for count in 0 to: 120 {
             for kind in 0 to: 3 {
                 for range in 1 to: 9 {
