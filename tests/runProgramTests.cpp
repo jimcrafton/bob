@@ -47,6 +47,7 @@ constexpr NotYet notOnLinuxYet[] = {
     {"foreignThreadAtExit", "LX-10"},   // calls Windows
     {"foreignThreads", "LX-10"},
     {"nativeHandles", "LX-10"},
+    {"threadEndCallbacks", "LX-10"},
     {"threadIds", "LX-10"},
     {"threadOptions", "LX-10"},
     {"trapForeignThread", "LX-10"},

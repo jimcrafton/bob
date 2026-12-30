@@ -21,6 +21,9 @@ DWORD WINAPI threadMain(LPVOID parameter)
     StartRecord start = *static_cast<StartRecord*>(parameter);
     HeapFree(GetProcessHeap(), 0, parameter);
     start.entry(start.argument);
+    // The runtime's state for it has gone. A C library's callback for the thread's end may still call bob: that
+    // registers the thread again, as one of C's.
+    bob::runtime::platformSetThreadValue(nullptr);
     return 0;
 }
 
@@ -280,8 +283,10 @@ LONG tlsSlot(volatile LONG* where)
     return slot;
 }
 
-// Fiber-local storage, for its callback when a thread ends.
+// Fiber-local storage, for its callback when a thread ends. Windows runs those once: a room made by a later
+// callback is still in the thread's `openRoomSlot`, for `endThread`.
 volatile LONG threadRoomSlot = 0;
+volatile LONG openRoomSlot = 0;
 volatile bool unloading = false;
 
 struct ThreadRoom {
@@ -303,6 +308,10 @@ void WINAPI endThreadRoom(void* value)
     auto* room = static_cast<ThreadRoom*>(value);
     if (room == nullptr || (!unloading && (isProcessEnding() || !room->ended(room + 1)))) {
         return;
+    }
+    const LONG slot = openRoomSlot;
+    if (slot != 0 && TlsGetValue(static_cast<DWORD>(slot - 1)) == room) {
+        TlsSetValue(static_cast<DWORD>(slot - 1), nullptr);
     }
     HeapFree(GetProcessHeap(), 0, room);
 }
@@ -360,8 +369,22 @@ void* platformThreadRoom(uint64_t size, bool (*ended)(void* room))
         HeapFree(GetProcessHeap(), 0, room);
         return nullptr;
     }
+    if (const LONG open = tlsSlot(&openRoomSlot)) {
+        TlsSetValue(static_cast<DWORD>(open - 1), room);
+    }
     SetLastError(error);
     return room + 1;
+}
+
+void win64::endThread()
+{
+    const LONG open = openRoomSlot;
+    void* room = open == 0 ? nullptr : TlsGetValue(static_cast<DWORD>(open - 1));
+    if (room != nullptr) {
+        // Not again, should its own callback still come.
+        FlsSetValue(static_cast<DWORD>(threadRoomSlot - 1), nullptr);
+        endThreadRoom(room);
+    }
 }
 
 void win64::forgetThreads()
@@ -372,7 +395,7 @@ void win64::forgetThreads()
             FlsFree(static_cast<DWORD>(slot - 1));
         }
     }
-    for (volatile LONG* where : {&threadValueSlot, &threadNumberSlot}) {
+    for (volatile LONG* where : {&threadValueSlot, &threadNumberSlot, &openRoomSlot}) {
         if (const LONG slot = InterlockedExchange(where, 0)) {
             TlsFree(static_cast<DWORD>(slot - 1));
         }

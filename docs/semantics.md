@@ -1746,15 +1746,15 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Every way in from C registers the thread:** `@[extern: "C"]` exports and blocks that became a `cFunction`. The thread gets its own heap, `@[threadLocal]` values and failure trace. On a thread that's already known this is one look-up, and it leaves the C error (`GetLastError`) alone.
 - **It stays registered until it ends**, not just for the call, so its `@[threadLocal]` values are there in the next one. At its end they're released and its heap goes to the next thread that needs one.
   - Windows ends the thread meanwhile, so a `destroy` that runs then shouldn't wait for another thread.
+- **A C library's own clean-up may call bob** as a thread ends, before bob's or after it: a fiber-local storage callback on Windows, a `pthread_key` destructor on Linux. After it, the thread is registered again, with new `@[threadLocal]` values, and those are released too. That also goes for a thread that bob started, once its task is over. Fixed 2026-12-29: on such a thread it used state that had gone, and on Windows late values were never released.
+  - Not released: values made so late in a bob DLL loaded from bytes, which Windows doesn't tell of a thread's end, or by Linux destructors that call each other on for ever (glibc goes round them 4 times at most).
 - **What it may do** is what any thread may: start and wait for tasks, and send to `@[shareable]` objects.
 - **Nothing waits for it.** If it's still there when `main` returns, its values aren't released, and there's no leak report.
 - **When a host unloads a bob DLL,** all threads' values are dropped without being released, as no code of the DLL may run on them any more.
 - **On Linux** the thread is a `pthread_create` one, and it's cleaned up by the time `pthread_join` returns.
-  - A C library's own `pthread_key` destructor may call bob, before bob's clean-up or after it. After it, the thread is registered again, with new `@[threadLocal]` values, and those are released too. glibc goes round the destructors 4 times at most, so ones that call each other on for ever aren't.
-  - That also goes for a thread that bob started, once its task is over.
 - **Before P30-02** such a thread used the main thread's heap and values without a lock, which corrupted memory when both ran.
 - **Hosted only.** A freestanding program has one thread.
-- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage, or a `pthread_key` destructor on Linux (`platformThreadRoom`).
+- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage, or a `pthread_key` destructor on Linux (`platformThreadRoom`). Windows runs its callbacks once, so what a later one makes is cleaned up at `DLL_THREAD_DETACH`: a program has a TLS callback for that (`win64Start.cpp`), a DLL its entry.
 
 **Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
 ```
