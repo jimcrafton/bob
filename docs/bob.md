@@ -523,7 +523,7 @@ wrapped := @[overflow: wrap] (w + 10u8);          # 250 + 10 → 4
 }
 level := volume satAdd: step;                       # saturates, whatever the mode
 ```
-Division by zero always traps, as does a shift by a negative amount or by the width or more. Part 6 lists every trap. The compiler leaves out an overflow check it can prove can't fail, for example `k + 1` where `k` is a `0 to: 10` subrange.
+Division by zero always traps, as does a shift by a negative amount or by the width or more. Part 6 lists every trap. When constants alone show that an expression must trap, such as `n / 0` or `1 shl 40`, it's a compile error (`sema.alwaysTraps`). The compiler leaves out an overflow check it can prove can't fail, for example `k + 1` where `k` is a `0 to: 10` subrange.
 
 ### How do division, remainder and number conversions behave?
 As in C, with the undefined cases made defined:
@@ -2631,6 +2631,8 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.noInstance` | the value of a send that has no instance to answer |
 | `sema.caseNotExhaustive` | `case` misses values or classes; names up to five |
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
+| `sema.alwaysTraps` | an expression of constants that can only trap, such as `n / 0` or `1 shl 40` |
+| `sema.unusedLocal` | a warning: nothing reads this variable; it may be a typo, or write `_ := …` |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out, or a type in an expression has no parentheses (`bobc --fix` adds them) |

@@ -277,6 +277,9 @@ void Analyzer::run(const Unit* unit)
               "program '" + unit->name + "' has no entry point; add 'msg main: (args: array) -> int32 { ... }'");
     }
     if (diagnostics_.errorCount() == 0) {
+        checkConstantTraps();
+    }
+    if (diagnostics_.errorCount() == 0) {
         checkUnusedLocals();
     }
 }
@@ -606,7 +609,11 @@ bool Analyzer::fitsHeapAlignment(const Node* site, const Type* type, const std::
 void Analyzer::checkBitFieldLiteral(const Node* value, const FieldInfo* field)
 {
     auto literal = nodeCast<IntegerLiteral>(value);
-    if (field == nullptr || field->bitWidth == 0 || literal == nullptr) {
+    if (field == nullptr || field->bitWidth == 0) {
+        return;
+    }
+    if (literal == nullptr) {
+        bitFieldValues_[value] = field;
         return;
     }
     bool isSigned = canonical(field->type)->isSigned;
@@ -4269,6 +4276,7 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
         return true;
     }
     if (isCheckedConversion(from, to)) {
+        subrangeConversions_[node] = to;
         return true;
     }
     std::string message = std::string("can't ") + verb + " a value of type '" + typeName(from) + "' as '" + typeName(to) + "'";

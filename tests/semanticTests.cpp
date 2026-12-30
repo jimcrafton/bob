@@ -6334,6 +6334,113 @@ TEST(Semantic, GenericErrorsAreAtTheUse)
     EXPECT_TRUE(warned->hasCode("sema.nothingFails")) << warned->text();
 }
 
+// P33-02: an expression of constants that can only trap.
+TEST(Semantic, ConstantTraps)
+{
+    const char* const items = "@[constant] ZERO := 0;\n@[constant] BIG: int32 := 2000000000;\n@[constant] NONE: int32 := 1 + 1 - 2;\n@[constant] HALF := 0.5;\n"
+                              "@[constant] NAMES := [\"a\"];\nenum Color { red; green; }\nenum Level { low := 5; high := 9; }\ntype Percent := 0 to: 100;\ntype First := Level low to: Level low;\n"
+                              "record Flags { @[bits: 3] mode: uint32; rest: uint32; }\n";
+    const char* const messages = "msg one -> int32 { return 1; }\nmsg take: (p: Percent) { }\n";
+    struct Case {
+        const char* body;
+        const char* where;     // the code reported, or "" for none
+        const char* message;
+    };
+    const Case cases[] = {
+        {"x := 10 / 0;", "10 / 0", "this divides by zero, so it always traps"},
+        {"x := n % 0;", "n % 0", "this divides by zero"},
+        {"x := n / ZERO;", "n / ZERO", "this divides by zero"},
+        {"x := n / NONE;", "n / NONE", "this divides by zero"},
+        {"x := n / (3 - 3) + 1;", "n / (3 - 3)", "this divides by zero"},
+        {"x: int32 := 2000000000 + 2000000000;", "2000000000 + 2000000000", "this is 4000000000, which doesn't fit in 'int32', so it always traps"},
+        {"x := BIG + BIG;", "BIG + BIG", "this is 4000000000, which doesn't fit in 'int32'"},
+        {"x: uint32 := 3u32 - 4u32;", "3u32 - 4u32", "this is -1, which doesn't fit in 'uint32'"},
+        {"x := 9000000000000000000i64 * 9;", "9000000000000000000i64 * 9", "this takes more than 64 bits, and it doesn't fit in 'int64'"},
+        {"x := (-128i8) negated;", "(-128i8) negated", "this is 128, which doesn't fit in 'int8'"},
+        {"x := (-128i8) abs;", "(-128i8) abs", "this is 128"},
+        {"x := (-128i8) / -1i8;", "(-128i8) / -1i8", "this is 128"},
+        {"x := 1 shl 40;", "1 shl 40", "'int32' has 32 bits, and this shifts it by 40, so it always traps"},
+        {"x := n shr -1;", "n shr -1", "this shifts it by -1"},
+        {"x := 1 shl 31;", "1 shl 31", "this is 2147483648, which doesn't fit in 'int32'"},
+        {"x := 300 asUInt8;", "300 asUInt8", "this is 300, which doesn't fit in 'uint8'"},
+        {"x := 3.0e10 asInt32;", "3.0e10 asInt32", "this real number doesn't fit in 'int32'"},
+        {"x := (1.0 / 0.0) asInt64;", "(1.0 / 0.0) asInt64", "this real number doesn't fit in 'int64'"},
+        {"c := Color green succ;", "Color green succ", "'green' is the last member of 'Color', so it always traps"},
+        {"c := Level low pred;", "Level low pred", "'low' is the first member of 'Level'"},
+        {"q: Percent := 100 + 1;", "100 + 1", "this is 101, which isn't in 'Percent', so it always traps"},
+        {"self take: 0 - 1;", "0 - 1", "this is -1, which doesn't fit in 'uint8'"},
+        {"f: First := Level high;", "Level high", "this member isn't in 'First'"},
+        {"a: array of: int32 by: [0 to: 3]; x := a at: 2 + 2;", "2 + 2", "this is 4, which isn't in '0 to: 3'"},
+        {"a := [1, 2]; x := a at: -1;", "-1", "no element has the index -1, so 'at:' always traps"},
+        {"a := [1, 2]; a at: 0 - 1 put: 3;", "0 - 1", "no element has the index -1, so 'at:put:' always traps"},
+        {"v := real32x4 all: 1.0; x := v at: 2 + 2;", "2 + 2", "'real32x4' has lanes 0 to 3, not 4"},
+        {"f: Flags; f.mode := 4u32 + 4u32;", "4u32 + 4u32", "this is 8, which doesn't fit in the 3 bits of 'mode'"},
+        {"b := { return 1 / 0; };", "1 / 0", "this divides by zero"},
+        {"if n > 5 or n / 0 = 1 { }", "n / 0", "this divides by zero"},
+        {"if n > 5 { return 1; } x := 1 / 0;", "1 / 0", "this divides by zero"},
+        {"if ZERO = 0 { x := n / ZERO; }", "n / ZERO", "this divides by zero"},
+        {"for i in 1 to: n { x := i / ZERO; }", "i / ZERO", "this divides by zero"},
+        // Fine as they are.
+        {"x: int64 := 1 shl 40; y := 7 / 2 - 3; z := -7 % 3; w := 255 asUInt8;", "", ""},
+        {"x := @[overflow: wrap] (2000000000 + 2000000000); y := @[overflow: saturate] (2000000000 + 2000000000); if x < y { }", "", ""},
+        {"x := 100 / @[overflow: wrap] (2147483647 + 1);", "", ""},
+        {"x := 1.0 / 0.0; y := 2.9 asInt32; z := -0.5 asUInt8;", "", ""},
+        {"q: Percent := 99 + 1; c := Color red succ; l := Level high pred;", "", ""},
+        {"zero := 0; x := n / zero;", "", ""},          // a variable, whatever it was given
+        {"d: dictionary of: int32; d at: \"a\" put: 1;", "", ""},
+        {"h: hashtable keys: int32 values: int32; h at: -1 put: 1;", "", ""},
+        // A constant condition rules the code out.
+        {"if ZERO > 0 { x := n / ZERO; }", "", ""},
+        {"if ZERO = 0 { x := 1; } else { x := n / ZERO; }", "", ""},
+        {"if n > 5 { x := 1; } else if ZERO <> 0 { x := n / ZERO; }", "", ""},
+        {"x := if ZERO > 0 { n / ZERO } else { 0 };", "", ""},
+        {"if ZERO > 0 and n / ZERO > 1 { }", "", ""},
+        {"if ZERO = 0 or n / ZERO > 1 { }", "", ""},
+        {"if ZERO = 0 { return 1; } x := n / ZERO;", "", ""},
+        {"for i in 1 to: 3 { if ZERO = 0 { continue; } x := i / ZERO; }", "", ""},
+        {"while ZERO > 0 { x := n / ZERO; }", "", ""},
+        {"for i in 1 to: ZERO { x := i / ZERO; }", "", ""},
+        {"1 to: ZERO do: { [i] x := i / ZERO; };", "", ""},
+        {"ZERO timesRepeat: { x := n / ZERO; };", "", ""},
+        {"case ZERO of { 0: { } } else { x := n / ZERO; }", "", ""},
+        // A constant whose value isn't known here may rule it out too.
+        {"if NAMES count = 0 { x := n / ZERO; }", "", ""},
+        {"if n meta size > 4 { x := 1 shl 40; }", "", ""},
+        {"if NAMES count = 1 { return 1; } x := n / ZERO;", "", ""},
+        {"x := n / (ZERO max: 1);", "", ""},
+        {"if (ZERO max: 0) > 0 { x := n / ZERO; }", "", ""},
+        {"if (if ZERO = 0 { 1 } else { 2 }) = 2 { x := n / ZERO; }", "", ""},
+        {"if \"a\" = \"b\" { x := n / ZERO; }", "", ""},
+        {"s := \"a\"; if s = \"b\" { x := n / ZERO; }", "n / ZERO", "this divides by zero"},
+        {"x := n / (6 and 1);", "n / (6 and 1)", "this divides by zero"},
+        {"x := n / (if ZERO = 0 { 0 } else { 1 });", "n / (if ZERO = 0 { 0 } else { 1 })", "this divides by zero"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string("n := self one;\n") + c.body + "\nreturn n;", messages, items);
+        std::string where;
+        for (const auto& each : a->diagnostics.diagnostics()) {
+            if (each.severity == bob::Severity::error) {
+                EXPECT_EQ(each.code, "sema.alwaysTraps") << c.body << "\n" << a->text();
+                where += a->source.substr(each.range.begin, each.range.end - each.range.begin);
+                EXPECT_NE(each.message.find(c.message), std::string::npos) << c.body << "\n" << a->text();
+            }
+        }
+        EXPECT_EQ(where, c.where) << c.body << "\n" << a->text();
+    }
+
+    // Where a constant is declared, not at each use; and in fields, contracts and other units' constants.
+    auto constant = analyzeMain("return BAD + BAD;", "", "@[constant] BAD: int32 := 1 shl 40;\nclass Box { public { n: int32 := 1 / 0; } }\n");
+    EXPECT_EQ(constant->diagnostics.errorCount(), 2u) << constant->text();
+    EXPECT_TRUE(constant->hasCode("sema.alwaysTraps")) << constant->text();
+
+    // A generic block is looked at once; what fills in a blank never counts.
+    const std::string generic = "generic [size: int32] { class Row { msg part: (n: int32) -> int32 { return n / size + n / (size - size); }\n"
+                                "msg bad -> int32 { return 1 / 0; } } }\n";
+    auto row = analyzeMain("r: Row of: 0; s: Row of: 1; return (r part: 1) + (s part: 1);", "", generic);
+    EXPECT_EQ(row->diagnostics.errorCount(), 1u) << row->text();
+    EXPECT_NE(row->text().find("this divides by zero"), std::string::npos) << row->text();
+}
+
 // P33-01: a variable that nothing reads, which is what a typo in an assignment makes.
 TEST(Semantic, UnusedLocals)
 {

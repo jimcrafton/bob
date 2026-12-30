@@ -577,6 +577,9 @@ void Analyzer::finishBlockCheck()
         checkExecutors();
     }
     if (diagnostics_.errorCount() == 0) {
+        checkConstantTraps();
+    }
+    if (diagnostics_.errorCount() == 0) {
         checkUnusedLocals();
     }
 }

@@ -276,6 +276,7 @@ private:
     // and the sends that would (`classSends_`).
     void checkUnbuildable();
     void checkUnusedLocals();
+    void checkConstantTraps();
     void refuseDropped(const Node* expression, const Type* type);
     void checkReplacements(const ClassInfo* receiving, const MessageInfo* target);
     std::unordered_set<const MessageInfo*> clashing_;   // reported by checkReplacements
@@ -958,6 +959,9 @@ private:
     FunctionContext context_;
     std::vector<std::unordered_map<std::string, LocalInfo*>> scopes_;
     std::vector<const void*> scopeOwners_;
+    // Values that a subrange or a bit-field takes, for checkConstantTraps.
+    std::unordered_map<const Node*, const Type*> subrangeConversions_;
+    std::unordered_map<const Node*, const FieldInfo*> bitFieldValues_;
     std::vector<OverflowMode> overflow_;
     OverflowMode unitOverflow_ = OverflowMode::trap;
     // The unit header's `@[reflect: level]`, the default for its classes.

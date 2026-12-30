@@ -2286,6 +2286,25 @@ Where it's used:
 
 `EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
 
+### Constant expressions that must trap (P33-02)
+`sema.alwaysTraps` is an error for an expression whose constants say it can only trap:
+```text
+x := n / 0;                    # this divides by zero, so it always traps
+x := 1 shl 40;                 # 'int32' has 32 bits, and this shifts it by 40
+x: int32 := BIG + BIG;         # this is 4000000000, which doesn't fit in 'int32'
+x := 300 asUInt8;              # this is 300, which doesn't fit in 'uint8'
+c := Color blue succ;          # 'blue' is the last member of 'Color'
+q: Percent := 100 + 1;         # this is 101, which isn't in 'Percent'
+x := row at: 2 + 2;            # on a fixed array of 4; also a negative index on an array, a slice or a string's bytes
+```
+- **What it works out:** literals, constants (`@[constant]`) and `+ - * / %`, `shl`, `shr`, `and`, `or`, `xor`, `negated`, `abs`, comparisons, `asX`, `succ`, `pred` and `if` expressions of them, in the overflow mode that applies. One constant operand is enough where it settles the matter, as in `n / 0`. Vector lanes, port numbers and bit-fields are checked too.
+- Constants made from other constants are followed 512 operations deep; past that the value counts as not worked out.
+- **Not variables**, whatever they were given: `zero := 0; x := n / zero;` traps when it runs.
+- **Code that a constant rules out isn't looked at**, so `if SHARDS > 0 { x := n / SHARDS; }` is fine when `SHARDS` is 0. That goes for the arms of `if`, the right side of `and` and `or`, loops that run no times, and what follows `if SHARDS = 0 { return 0; }`. When the condition has a constant whose value isn't worked out here (`T meta size`, a constant that runs code), neither arm is looked at, nor any arm of a `case` over a constant.
+- A generic block is looked at once, where it's written. A value blank isn't a constant there, so `n / size` is never reported, whatever fills in `size`.
+- Compile-time code is checked too, so `@[constant] BAD := 10 / 0;` is this error. A trap that isn't found this way is `compiletime.failed` as before.
+- The check runs only when the unit has no other errors.
+
 ## `@[noalloc]` (phase 16, proposals.md §1)
 ```bob
 @[noalloc] type ByteHandler := block { uint8 };
