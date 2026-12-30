@@ -79,7 +79,7 @@ The sequence is `Driver::runBobSource` in `src/compiler/driver/driver.cpp`. It r
 Stage 3 is the largest. `Analyzer::run` in `src/semantic/analyzer.cpp` does this, in order:
 1. **Load the core,** then the interfaces of imported modules.
 2. **Collect the unit's own declarations,** then work out enums, named types, records and classes, and the messages of each. Bodies wait, so the order of declarations in a file doesn't matter.
-3. **Check bodies.** Each expression gets its type, and each send its implementation. Results without a declared type are inferred here, and generic classes are filled in as they're used.
+3. **Check bodies.** Each expression gets its type, and each send its implementation. A block's result is inferred here if it isn't declared (a message's never is), and generic classes are filled in as they're used.
 4. **Escape analysis** (`analyzerEscape.cpp`). For each message: may it keep `self` or a parameter after it returns? The answers are recomputed until nothing changes, so recursion works. An object that nothing keeps goes on the stack.
 5. **Effects** (`analyzerEffects.cpp`). Which messages may allocate or touch a reference count? This checks `@[noalloc]`. It also finds messages that can borrow all their references, which are then compiled without any counting.
 
@@ -91,7 +91,7 @@ Steps 4 and 5 run only when there are no errors so far.
 
 ## One program, stage by stage
 Every stage can be looked at with a `bobc` option. Take this program:
-```
+```bob
 program area, 1.0.0
 {
     class Shape {
@@ -111,7 +111,7 @@ program area, 1.0.0
 ```
 
 **1. Tokens,** `bobc --dump-tokens area.bob`. Line 14 is `return square area + 6;`:
-```
+```text
 14:9 kwReturn "return"
 14:16 identifier "square"
 14:23 identifier "area"
@@ -121,7 +121,7 @@ program area, 1.0.0
 ```
 
 **2. Syntax tree,** `bobc --dump-ast area.bob` (or `--dump-ast=json`). `area` is a unary message, so it binds tighter than `+`:
-```
+```text
 statement: Return
   value: Binary selector=+
     receiver: Unary selector=area
@@ -130,7 +130,7 @@ statement: Return
 ```
 
 **3. What the analyzer decided,** `bobc --explain-dispatch area.bob`, shortened here:
-```
+```text
 9:53:  '*' -> tier 0, intrinsic int32 (overflow: trap)
 13:9:  'Square' object 'square' -> stack (it doesn't outlive this frame; no reference counting)
 14:23: 'area' -> tier 1, direct call to 'Square>>area' (the only implementation in the hierarchy below 'Square')
@@ -157,11 +157,11 @@ The message send is a plain call, and `+` is one instruction with an overflow ch
 **6 and 7. Object file and link.** `bobc -v area.bob` prints the linker command: `lld-link /nodefaultlib /entry:bobStart … bobrt.lib kernel32.lib`. The program exits with 42.
 
 ### How a send is compiled
-Everything in bob is a message send, so this is what performance depends on. For each send the analyzer picks the cheapest form that's correct:
+Nearly everything in bob but control flow and assignment is a message send, so this is what performance depends on. For each send the analyzer picks the cheapest form that's correct:
 
 | Tier | When | Becomes |
 |---|---|---|
-| 0 Intrinsic | numbers, `if`, loops, many built-in messages | inline instructions |
+| 0 Intrinsic | arithmetic, field accessors, many built-in messages | inline instructions |
 | 1 Static | only one implementation is possible | a direct call, which LLVM may inline |
 | 1v Vtable | a class with overrides | a load from the class's vtable and an indirect call |
 | 2 Protocol | the receiver is known only by a protocol | a lookup of the class's witness table for that protocol, then a slot |
@@ -201,7 +201,7 @@ An arrow means "uses". Each library is a folder in `src/`, and only `bobCompiler
 - `objectModel.h`: how objects, classes, strings and containers are laid out in memory;
 - `abi.h`: symbol names, trap numbers and other constants.
 
-**Results are kept beside the tree, not in it.** Every syntax node has an id, and the `SemanticModel` maps ids to results: an expression's type, a send's implementation, the variable behind a name. The tree never changes after parsing.
+**Results are kept beside the tree, not in it.** Every syntax node has an id, and the `SemanticModel` maps ids to results: an expression's type, a send's implementation, the variable behind a name. The tree doesn't change after parsing, with two exceptions: the analyzer sets `ForStmt::lowered`, the send behind a `for … in` over your own class, and `FailStmt::lowered`, the caught error that a bare `fail;` reads.
 
 **Rules for the front end.** `bobSyntax`, `bobSemantic` and `bobTooling` run inside editors. So they have no LLVM dependency, never end the process (`BOB_INVARIANT` instead of `assert`), keep no changing global state, and limit recursion. [tooling.md](tooling.md#rules-for-the-libraries-own-code) has the list.
 
@@ -234,12 +234,12 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 `@[constant]` values and `@[compiletime]` code can call ordinary bob messages. There's no interpreter. The same code generator compiles the code, ORC loads it into `bobc` itself, and it runs there. So it means the same thing while compiling as in the program. It runs on a thread of its own: a trap ends that thread and becomes a compile error, as does running for more than 20 seconds. A plain literal skips all this.
 
 ### Living with LLVM
-- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned (23.1.2 in the presets; 22.1 is the oldest accepted).
+- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned to 23.1.2 in the presets. 22.1.7 is the oldest tried; nothing checks the version when you configure.
 - **Builds must match:** a Debug bob needs a Debug LLVM, and both need the same MSVC version. Configuring checks this. [building.md](building.md#llvm-and-the-msvc-version) has the story.
 - **The front end is free of it:** the `x64-tooling-*` presets build and test the front end with no LLVM installed.
 
 ## The runtime
-A bob program links no C runtime. What it needs comes from `bobrt`, a small library in three layers:
+On Windows, a bob program links no C runtime; on Linux it links glibc, only as the way into the OS. What it needs comes from `bobrt`, a small library in three layers:
 ```mermaid
 flowchart TD
     PROG["Your program: machine code from bobc"] --> CORE["Runtime core: src/runtime/core"]
@@ -289,7 +289,7 @@ For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a
 
 ## What's written in bob
 **The core** (`src/core/scalar.bob`) declares the messages of the integers, reals, `bool` and `char`:
-```
+```bob
 extends int32 {
     @[intrinsic: "int.add"] msg + (other: int32) -> int32;
     msg min: (other: int32) -> int32 {
@@ -319,7 +319,7 @@ Most of these serve the compiler, its tools or its tests. A program compiled by 
 
 | Dependency | Why | How you get it |
 |---|---|---|
-| **LLVM** 22.1 or later | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it |
+| **LLVM** 23.1.2 | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it |
 | **libclang** (part of LLVM) | `bobimport` reads C headers with it. Understanding real Windows headers takes a real C compiler. Only its C interface is used | in the LLVM folder; the build copies `libclang.dll` |
 | **`lld-link`** (part of LLVM) | links bob programs, so users of `bobc` don't need Microsoft's linker | found in LLVM, `C:\Program Files\LLVM\bin` or on the PATH |
 | **`llvm-dlltool`** (part of LLVM) | makes `kernel32.lib` from `kernel32.def`, so programs link without the Windows SDK. That file lists every Windows function the runtime uses | as above; without it, `bobc` falls back to the SDK's library |

@@ -1,8 +1,8 @@
 # bob
 
-Another language attempt: a statically typed, compiled language whose syntax reads like Smalltalk-80. Almost everything is a message send, and the compiler resolves nearly all of them at compile time. It generates native code with LLVM and has its own runtime, without the C runtime.
+Another language attempt: a statically typed, compiled language whose syntax reads like Smalltalk-80. Almost everything is a message send, and the compiler resolves nearly all of them at compile time. It generates native code with LLVM and has its own runtime; on Windows, its programs use no C runtime.
 
-```
+```bob
 program hello, 1.0.0
 {
     msg main: (args: array) -> int32 {
@@ -29,8 +29,8 @@ program hello, 1.0.0
 **Platforms:** Windows x64, UEFI and bare x86-64. Linux x86-64 is [under way](docs/porting.md#linux-port-status): programs built on Windows run there, without threads yet.
 
 ## Building
-You need Visual Studio 2026's C++ tools, CMake 3.30 and LLVM 22.1 or later ([docs/building.md](docs/building.md) says how to get it and point the build at it). From an x64 developer prompt:
-```
+You need Visual Studio 2026's C++ tools, CMake 3.30 and LLVM 23.1.2 ([docs/building.md](docs/building.md) says how to get it and point the build at it). From an x64 developer prompt:
+```text
 cmake --preset x64-release
 cmake --build --preset x64-release
 out\build\x64-release\bin\bobTests.exe

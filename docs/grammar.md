@@ -26,7 +26,7 @@ This is the grammar the `bobSyntax` parser accepts, as of 2026-12-29. `docs/desi
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
 ## Units
-```
+```text
 unit        = [attributes] [header] '{' {item} '}'
 header      = ('program' | 'lib' | 'module') qualifiedName [',' version] {import | use}
 import      = 'import' qualifiedName [',' version] ';'
@@ -42,7 +42,7 @@ A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 `use` lines are `Use` nodes in the unit's `uses` list, after its `imports`: `path`, and either `alias` (`use n := a.b;`) or `selective` with `names` (`use a.b { X, Y };`). A name list isn't allowed with an alias. `use` is only special in the header, followed by a name. Mixing the two up gets a hint from the analyzer: `use x;` where no import provides `x` asks "did you mean 'import x'?", and `import x;` where `x` is one of the unit's own namespaces says namespaces are opened with `use`.
 
 ## Items (unit and namespace level)
-```
+```text
 item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | generic | message | statement )
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName [typeArguments]] ['implements' typeName [typeArguments] {',' typeName [typeArguments]}]
@@ -62,7 +62,7 @@ keywordPart = keywordSelector | identifier ':'
 A `msg` at unit level is the unit's own message (design §3.6, D6), a `MessageDecl` in the unit's (or its section's) items. In a namespace it parses the same way and the analyzer rejects it (`sema.invalidNamespace`). In a fragment (no header) it's `parse.messageOutsideClass`.
 
 ## Generic blocks (docs/bob-proposal-generics.md)
-```
+```text
 generic     = 'generic' '[' genericParam {',' genericParam} ']' '{' {genericItem} '}'
 genericParam = keywordPart ( 'type' | typeName )                # `T: type`, or a value of a stated type: `size: int32`
 genericItem = [attributes] ( requires | class | record | enum | genericExtends )
@@ -83,7 +83,7 @@ The unit's messages used to sit in `extends <unit> { … }`, each marked `@[stat
 `@[static]` on a class's or another type's messages is unchanged.
 
 ## Messages
-```
+```text
 message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) or abstract (class) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator '(' keywordPart type ')'             # binary:  msg + (other: Point)
@@ -114,7 +114,7 @@ The selector is every label plus `:` (`toString:isFat:`). Outside the parenthese
 Before phase 19 a parameter was written `name:Type` after its label, with type messages in brackets: `msg at: i:int64 put: value:int32`, `isFat:bool` (compact), `msg + other:Point`, `msg count := n:int64`, `nums:[array of: int32]`. Every old form still parses into the same tree, so tools can convert it, but the message reports one `parse.oldParameter` on its first old parameter, with a fix-it for each: the old text becomes `(name: Type)`, or `(Type)` when the name is the label; a compact part gets a space after the `:`. The type is copied as written, without one pair of grouping brackets (`[array of: int32]` → `array of: int32`; a tuple keeps its brackets). Old and new parts may mix in one message while it's being converted.
 
 ## Statements
-```
+```text
 statementList = { statement }                 # ';' required between statements, optional before '}'
 statement   = [attributes] ( 'return' [expression {',' expression}] ';'
                            | 'fail' [expression] ';'                          # design §5.6 item 4
@@ -155,7 +155,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **Forgotten `;`.** An identifier followed by `:=` at the start of a line is never consumed as a unary selector, so `x := 1` followed by `y := 2;` on the next line reports the missing `;` and continues. On the same line it's a setter's selector (`p count := 5`).
 
 ## Expressions
-```
+```text
 expression  = ['async'] send ['ifFailed' block]                      # AttributedExpr::async; failure clause (D8)
 send        = binaryExpr { keywordSelector argument }                # one keyword send; selector = all parts
 argument    = ['async'] binaryExpr                                   # jobs add: async self step
@@ -203,7 +203,7 @@ A send's range starts at its receiver's first token, its parentheses included: i
 
 
 ## Types
-```
+```text
 type        = typeTerm [ keywordSelector typeTerm { keywordSelector typeTerm } ]   # type message
 typeTerm    = '[' type ']' ['?']                                  # grouping
             | '[' typeList ']'                                      # after a generic's `of:`, an item for each blank
@@ -233,7 +233,7 @@ blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: al
 - A bare constant (`x: 5;`, `x: SIZE + 1;`) is `parse.expectedType`.
 
 ## Attributes
-```
+```text
 attributes  = '@[' [attribute {',' attribute}] ']' { '@[' … ']' }
 attribute   = name [':' binaryExpr] | name '.' … keywordSelector binaryExpr      # static, align: 16, reflect.requires: invoke
 ```
