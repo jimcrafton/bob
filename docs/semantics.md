@@ -1749,9 +1749,12 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **What it may do** is what any thread may: start and wait for tasks, and send to `@[shareable]` objects.
 - **Nothing waits for it.** If it's still there when `main` returns, its values aren't released, and there's no leak report.
 - **When a host unloads a bob DLL,** all threads' values are dropped without being released, as no code of the DLL may run on them any more.
+- **On Linux** the thread is a `pthread_create` one, and it's cleaned up by the time `pthread_join` returns.
+  - A C library's own `pthread_key` destructor may call bob, before bob's clean-up or after it. After it, the thread is registered again, with new `@[threadLocal]` values, and those are released too. glibc goes round the destructors 4 times at most, so ones that call each other on for ever aren't.
+  - That also goes for a thread that bob started, once its task is over.
 - **Before P30-02** such a thread used the main thread's heap and values without a lock, which corrupted memory when both ran.
 - **Hosted only.** A freestanding program has one thread.
-- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
+- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage, or a `pthread_key` destructor on Linux (`platformThreadRoom`).
 
 **Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
 ```

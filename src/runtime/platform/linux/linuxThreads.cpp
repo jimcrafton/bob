@@ -267,6 +267,9 @@ void* threadMain(void* argument)
         }
     }
     thread->entry(thread->argument);
+    // The runtime's state for it has gone. A C library's own cleanup, which comes next, may still call bob: that
+    // registers the thread again, as one of C's.
+    threadValue = nullptr;
     const Locked locked(threadsLock);
     releaseThread(thread);
     return nullptr;

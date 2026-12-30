@@ -162,6 +162,11 @@ int main(int argc, char** argv)
     check("files", runFiles(), 0, end, "");
     check("clocks", run({"clocks"}), 0, end, "");
     check("threads", run({"threads"}), 0, end, "");
+    check("threads that C started", run({"foreign"}), 0, end, "");
+    check("one that's still there at the end", run({"foreign stays"}), 0, end, "");
+    const Result foreignLeak = run({"foreign leaks"});
+    check("a leak on one", {foreignLeak.output, foreignLeak.errors.substr(0, 23), foreignLeak.code}, 0, end, "bob: leak: 1 object(s),");
+    check("a trap on one", run({"foreign traps"}), 101, "", "bob: runtime trap: index out of range\n");
     check("input", run({"input"}, Reader::all, "/proc/version"), 0, contentsOf("/proc/version") + end, "");
     check("no input", run({"input"}), 0, end, "");
     const std::string beside = std::filesystem::path(program).parent_path().string() + "/";

@@ -3,6 +3,10 @@
 #include "objectModel.h"
 #include "atomics.h"
 #include "platform.h"
+#include "runtimeInternal.h"
+
+#include <errno.h>
+#include <pthread.h>
 
 // What runtimeTests.cpp runs: the first argument picks what it does.
 namespace {
@@ -639,7 +643,8 @@ int32_t valuesWork()
     if (!good || !kept) {
         return 21;
     }
-    const auto useRoom = [] {
+    // Rooms are for threads that C started. Each has ended by the time it can be joined.
+    const auto useRoom = [](void* isGood) -> void* {
         constexpr uint64_t size = 10000;
         const auto ended = [](void* room) {
             atomic::fetchAdd(&roomsEnded, room == platformThreadValue() ? 1 : 100);
@@ -647,22 +652,22 @@ int32_t valuesWork()
         };
         auto* room = static_cast<uint8_t*>(platformThreadRoom(size, ended));
         if (room == nullptr || reinterpret_cast<uint64_t>(room) % 16 != 0 || platformThreadValue() != room || !allZero(room, 0, size)) {
-            return false;
+            return nullptr;
         }
         fill(room, 0, size);
-        return true;
+        return isGood;
     };
-    for (int i = 0; i < 3; ++i) {
-        if (!onThread(nullptr, useRoom)) {
+    for (uint32_t i = 1; i <= 3; ++i) {
+        pthread_t foreign;
+        void* answer = nullptr;
+        if (pthread_create(&foreign, nullptr, useRoom, &mine) != 0 || pthread_join(foreign, &answer) != 0 || answer != &mine) {
             return 22;
         }
+        if (roomsEnded != i) {
+            return 23;
+        }
     }
-    const int64_t pause = platformEventCreate();
-    for (int i = 0; i < 1000 && roomsEnded < 3; ++i) {
-        platformEventWait(pause, 1000000);
-    }
-    platformEventClose(pause);
-    return roomsEnded == 3 ? 0 : 23;
+    return 0;
 }
 
 // A handle stays its thread's, though that has ended, until every holder has closed it; then its stack is freed.
@@ -709,6 +714,146 @@ int32_t threadsWork()
     const int32_t waits = options != 0 ? options : waitsWork();
     const int32_t values = waits != 0 ? waits : valuesWork();
     return values != 0 ? values : handlesWork();
+}
+
+// Threads that C started (docs/semantics.md): this file is the C, so it uses pthread itself. `bobThreadEnter`
+// is what each function that C calls starts with.
+volatile uint32_t valuesMade = 0;
+volatile uint32_t valuesReleased = 0;
+
+const BobElementType countedType = [] {
+    BobElementType type = {};
+    type.size = sizeof(void*);
+    type.release = [](void* value) {
+        bob::runtime::platformFree(*static_cast<void**>(value));
+        bob::runtime::atomic::fetchAdd(&valuesReleased, 1);
+    };
+    return type;
+}();
+
+BobThreadLocal counted = {0, 0, &countedType, [](void* value) {
+    *static_cast<void**>(value) = bob::runtime::platformAllocate(100);
+    bob::runtime::atomic::fetchAdd(&valuesMade, 1);
+}};
+
+BobStr longString()
+{
+    BobStr made{nullptr, 0};
+    const char* text = "a string too long to be kept inline";
+    bobStringFromBytes(bytesOf(text), lengthOf(text), &made);
+    return made;
+}
+
+void* callBob(void*)
+{
+    errno = 1234;
+    bobThreadEnter();
+    const bool keptError = errno == 1234;
+    bobThreadLocalValue(&counted);
+    for (int i = 0; i < 2000; ++i) {
+        BobStr made = longString();
+        bob::runtime::releaseString(&made);
+    }
+    return keptError ? &counted : nullptr;
+}
+
+// Waits for threads that bob started and nobody can join.
+bool allReleased(uint32_t count)
+{
+    using namespace bob::runtime;
+    const int64_t pause = platformEventCreate();
+    for (int i = 0; i < 5000 && valuesReleased < count; ++i) {
+        platformEventWait(pause, 1000000);
+    }
+    platformEventClose(pause);
+    return valuesReleased == count && valuesMade == count;
+}
+
+int32_t foreignThreadsWork()
+{
+    // A library's own cleanup may call bob as a thread ends: before bob's own, or after it, as here the first
+    // key was made before bob's and the second after. Then the thread is registered, and cleaned up, again.
+    pthread_key_t early;
+    pthread_key_t late;
+    const auto cleanUp = [](void*) { callBob(nullptr); };
+    if (pthread_key_create(&early, cleanUp) != 0) {
+        return 1;
+    }
+    constexpr uint32_t count = 8;
+    uint32_t expected = 0;
+    // Later waves take over the heaps of the ones before.
+    for (int wave = 0; wave < 20; ++wave) {
+        pthread_t threads[count];
+        for (pthread_t& thread : threads) {
+            if (pthread_create(&thread, nullptr, callBob, nullptr) != 0) {
+                return 2;
+            }
+        }
+        for (pthread_t thread : threads) {
+            void* answer = nullptr;
+            pthread_join(thread, &answer);
+            if (answer == nullptr) {
+                return 3;
+            }
+        }
+        expected += count;
+        // All of it was done by the time the thread could be joined.
+        if (valuesReleased != expected || valuesMade != expected) {
+            return 4;
+        }
+    }
+    if (pthread_key_create(&late, cleanUp) != 0) {
+        return 5;
+    }
+    static pthread_key_t keys[2];
+    keys[0] = early;
+    keys[1] = late;
+    pthread_t thread;
+    const auto withKeys = [](void*) -> void* {
+        callBob(nullptr);
+        pthread_setspecific(keys[0], &keys);
+        pthread_setspecific(keys[1], &keys);
+        return nullptr;
+    };
+    if (pthread_create(&thread, nullptr, withKeys, nullptr) != 0) {
+        return 6;
+    }
+    pthread_join(thread, nullptr);
+    expected += 2;   // the thread's, which the early cleanup used too, and the late one's
+    if (!allReleased(expected)) {
+        return 7;
+    }
+    // The same on threads that bob started, whose own state has gone by then.
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto run = [](void*) {
+            bobThreadLocalValue(&counted);
+            pthread_setspecific(keys[0], &keys);
+            pthread_setspecific(keys[1], &keys);
+        };
+        bobRelease(bobTaskStartThread(run, nullptr, nullptr, 0, nullptr));
+    }
+    // Both cleanups run before bob's destructor or after it, so there's one more value or two.
+    const int64_t pause = bob::runtime::platformEventCreate();
+    for (int i = 0; i < 5000 && (valuesReleased < expected + 2 * count || valuesReleased != valuesMade || !bobTasksQuiesce()); ++i) {
+        bob::runtime::platformEventWait(pause, 1000000);
+    }
+    bob::runtime::platformEventClose(pause);
+    return valuesReleased >= expected + 2 * count && valuesReleased == valuesMade ? 0 : 8;
+}
+
+// Leaves a thread of C's behind that holds a value and a string.
+void leaveThread()
+{
+    static const int64_t ready = bob::runtime::platformEventCreate();
+    pthread_t thread;
+    pthread_create(&thread, nullptr, [](void*) -> void* {
+        callBob(nullptr);
+        longString();
+        bob::runtime::platformEventSet(ready);
+        bob::runtime::platformEventWait(bob::runtime::platformEventCreate(), -1);
+        return nullptr;
+    }, nullptr);
+    bob::runtime::platformEventWait(ready, -1);
 }
 
 // libc's start-up runs the first; `exit` runs the second, and a trap's `_exit` doesn't.
@@ -780,6 +925,27 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "threads")) {
         return threadsWork();
+    }
+    if (is(args[0], "foreign")) {
+        return foreignThreadsWork();
+    }
+    if (is(args[0], "foreign stays")) {
+        leaveThread();
+        return valuesMade == 1 && valuesReleased == 0 ? 0 : 1;
+    }
+    if (is(args[0], "foreign leaks") || is(args[0], "foreign traps")) {
+        pthread_t thread;
+        static const bool traps = is(args[0], "foreign traps");
+        pthread_create(&thread, nullptr, [](void*) -> void* {
+            bobThreadEnter();
+            longString();
+            if (traps) {
+                bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::indexOutOfRange));
+            }
+            return nullptr;
+        }, nullptr);
+        pthread_join(thread, nullptr);
+        return 0;
     }
     if (is(args[0], "input")) {
         static uint8_t bytes[4096];
