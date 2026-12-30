@@ -457,7 +457,7 @@ From R31 §3 C. LLVM takes 70% of an `-O0` compile and 97% of an `-O2` one, so t
 | ID | Task | Size, when |
 |---|---|---|
 | CS-01 | IR instructions for each bob line against clang's, by kind; a script in `tools/bench`, its table in `benchmarks.md` | S, any time |
-| CS-02 | `verifyModule` only in debug builds of `bobc` and with `--verify-ir`, which `tools/check.py` always passes. About 4% of an `-O0` compile | S, any time |
+| CS-02 ✅ | `verifyModule` only in debug builds of `bobc`, with `--verify-ir`, for `.ll` inputs and in everything `bobTests` compiles, so `tools/check.py` always has it. **Done 2026-12-29**: 181 ms less for 100,000 lines at `-O0` (3.9%) | S, any time |
 | CS-03 | A fairer benchmark: C++ with a file for each class and the headers real code includes; more generics on bob's side | S, any time |
 | CS-04 | Less IR at `-O0`, guided by CS-01. P12-59 did part of it: traps sit at the end of their function and checks that can't fail are gone (code −15%) | M, after CS-01 |
 | CS-05 | Several threads for one unit: N LLVM modules, optimized and compiled at once, with the same output whatever N is. `--jobs=` already means modules at once with `--make`, so decide how the two share the processors | M, after CS-02 |

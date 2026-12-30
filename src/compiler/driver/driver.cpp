@@ -592,7 +592,7 @@ int Driver::runBobSource(const DriverOptions& options)
     // now, so the code generator can embed its results.
     phases_.begin("compile-time code");
     DiagnosticEngine compileTime;
-    bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime, options.target);
+    bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime, options.target, options.verifyIr);
     if (!options.interfaceReady.empty() && compiletime::needsMissingLibrary(model, options.target)) {
         return missingLibraryExit;
     }
@@ -675,7 +675,7 @@ int Driver::runBobSource(const DriverOptions& options)
         return 0;
     }
     auto emit = [&](const std::string& objectPath) -> std::optional<std::string> {
-        std::optional<std::string> error = emitObjectFile(*module, options.target, objectPath, options.optLevel, options.cpu, options.debugInfo, &phases_);
+        std::optional<std::string> error = emitObjectFile(*module, options.target, objectPath, options.optLevel, options.cpu, options.debugInfo, options.verifyIr, &phases_);
         phases_.end();
         if (!error && options.explainGenerics) {
             std::string report;
@@ -1075,6 +1075,7 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
     module.cpu = options.cpu;
     module.reflectMax = options.reflectMax;
     module.contractsOff = options.contractsOff;
+    module.verifyIr = options.verifyIr;
     module.errorTraces = options.errorTraces;
     module.linkerPath = options.linkerPath;
     module.runtimeDir = options.runtimeDir;
@@ -1106,6 +1107,9 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
     arguments.push_back("--reflect-max=" + module.reflectMax);
     if (module.contractsOff) {
         arguments.push_back("--contracts=off");
+    }
+    if (module.verifyIr) {
+        arguments.push_back("--verify-ir");
     }
     if (module.errorTraces) {
         arguments.push_back(*module.errorTraces ? "--error-traces=on" : "--error-traces=off");

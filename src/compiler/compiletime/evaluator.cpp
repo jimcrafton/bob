@@ -304,8 +304,8 @@ ConstValue readValue(const uint8_t* address, const Type* type)
 
 class Evaluator {
 public:
-    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target)
-        : unit_(unit), model_(model), diagnostics_(diagnostics), target_(target)
+    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
+        : unit_(unit), model_(model), diagnostics_(diagnostics), target_(target), verifyIr_(verifyIr)
     {
     }
 
@@ -524,7 +524,7 @@ private:
             std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData)));
         std::string problems;
         llvm::raw_string_ostream stream(problems);
-        if (llvm::verifyModule(*module, &stream)) {
+        if (verifyIr_ && llvm::verifyModule(*module, &stream)) {
             return fail(item, "internal error, invalid code was generated:\n" + problems);
         }
         if (llvm::Error error = (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(context)))) {
@@ -580,6 +580,7 @@ private:
     sema::SemanticModel& model_;
     DiagnosticEngine& diagnostics_;
     const TargetSystem target_;
+    const bool verifyIr_;
     std::map<const CompileTimeItem*, int> state_;
 };
 
@@ -593,12 +594,12 @@ bool needsMissingLibrary(const sema::SemanticModel& model, TargetSystem target)
                        [&](const auto& module) { return module->dll.empty() && module->libraryPath.empty() && model.modulesRun.count(module->name) != 0; });
 }
 
-bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target)
+bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
 {
     if (model.compileTimeItems.empty()) {
         return true;
     }
-    Evaluator evaluator(unit, model, diagnostics, target);
+    Evaluator evaluator(unit, model, diagnostics, target, verifyIr);
     const bool ok = evaluator.run();
     sema::reportCopiesAtUses(model, diagnostics);
     return ok;

@@ -150,6 +150,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | | not in quick mode: `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) with four processes. An input that fails is kept in `out/fuzz/found` |
 
 - **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
+- **The generated IR is verified** in every compile `bobTests` does (`DriverOptions::verifyIr` is on unless the command line leaves it off), so a mistake in code generation fails a test. An ordinary release `bobc` skips that; a debug one, `--verify-ir` and `.ll` inputs don't. If a release `bobc` crashes in LLVM, try `--verify-ir` first.
 - **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
 - **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
   builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
@@ -187,6 +188,7 @@ bobc --explain-dispatch prog.bob   # also report how each send and block is comp
 bobc --explain-effects prog.bob    # also report which messages may allocate, and why
 bobc --explain-generics prog.bob   # also report how much code each filled-in generic class adds
 bobc --time-phases prog.bob        # also report how long each phase of the compile took
+bobc --verify-ir prog.bob          # check the generated LLVM IR (for work on bobc; below)
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
 bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)

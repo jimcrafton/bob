@@ -297,8 +297,9 @@ TEST_F(EndToEnd, ExplainDispatchReportsItablesAndClosures)
 
 TEST_F(EndToEnd, TimePhasesListsEachPhaseOnce)
 {
-    const auto phasesOf = [&](bool compileOnly, int optLevel) {
+    const auto phasesOf = [&](bool compileOnly, int optLevel, bool verifyIr = true) {
         bob::driver::DriverOptions options;
+        options.verifyIr = verifyIr;
         options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/run/bookGenerics.bob";
         options.outputPath = workPath(compileOnly ? "phases.obj" : "phases.exe");
         options.runtimeDir = BOB_TEST_RUNTIME_DIR;
@@ -333,6 +334,24 @@ TEST_F(EndToEnd, TimePhasesListsEachPhaseOnce)
                                                             "LLVM optimization", "machine code", "writing the object", "link", "total"}));
     EXPECT_EQ(phasesOf(true, 0), (std::vector<std::string>{"parsing", "the core", "analysis", "compile-time code", "code generation", "checking the IR",
                                                            "machine code", "writing the object", "total"}));
+    EXPECT_EQ(phasesOf(true, 0, false), (std::vector<std::string>{"parsing", "the core", "analysis", "compile-time code", "code generation", "machine code",
+                                                                  "writing the object", "total"}));
+}
+
+// IR somebody else wrote is always checked: LLVM's parser takes some that would crash its back end.
+TEST_F(EndToEnd, IrInputIsAlwaysVerified)
+{
+    std::ofstream(workPath("wrong.ll")) << "define i32 @f() {\n  %a = add i32 %b, 1\n  %b = add i32 1, 1\n  ret i32 %a\n}\n";
+    bob::driver::DriverOptions options;
+    options.inputPath = workPath("wrong.ll");
+    options.outputPath = workPath("wrong.obj");
+    options.compileOnly = true;
+    options.verifyIr = false;
+    std::string diagnostics;
+    llvm::raw_string_ostream err(diagnostics);
+    bob::driver::Driver driver(err, err);
+    EXPECT_EQ(driver.run(options), 1);
+    EXPECT_NE(diagnostics.find("invalid IR: Instruction does not dominate all uses!"), std::string::npos) << diagnostics;
 }
 
 TEST_F(EndToEnd, ExplainGenericsReportsSizes)

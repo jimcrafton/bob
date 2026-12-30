@@ -140,14 +140,13 @@ std::optional<std::string> prepareModule(llvm::Module& module, TargetSystem targ
 }
 
 std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem target, const std::string& objectPath, int optLevel, const std::string& cpu,
-                                          bool debugInfo, PhaseTimes* phases)
+                                          bool debugInfo, bool verifyIr, PhaseTimes* phases)
 {
     auto begin = [&](const char* name) {
         if (phases != nullptr) {
             phases->begin(name);
         }
     };
-    begin("checking the IR");
     std::string error;
     std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, optLevel, error, cpu, debugInfo);
     if (!machine) {
@@ -156,10 +155,13 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     module.setTargetTriple(llvm::Triple(targetTriple(target)));
     module.setDataLayout(machine->createDataLayout());
 
-    std::string verifyMessage;
-    llvm::raw_string_ostream verifyStream(verifyMessage);
-    if (llvm::verifyModule(module, &verifyStream)) {
-        return "invalid IR: " + verifyMessage;
+    if (verifyIr) {
+        begin("checking the IR");
+        std::string verifyMessage;
+        llvm::raw_string_ostream verifyStream(verifyMessage);
+        if (llvm::verifyModule(module, &verifyStream)) {
+            return "invalid IR: " + verifyMessage;
+        }
     }
     if (optLevel > 0) {
         begin("LLVM optimization");

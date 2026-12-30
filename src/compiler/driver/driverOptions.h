@@ -62,6 +62,9 @@ struct DriverOptions {
     bool explainGenerics = false;
     // `--time-phases`: how long each phase of the input's own compile took (not the modules --make builds).
     bool timePhases = false;
+    // `--verify-ir`: LLVM's check of the code generator's IR. Without it a mistake there may crash bobc. On the command
+    // line it's off unless bobc is a debug build; whoever fills these in, as the tests do, gets it.
+    bool verifyIr = true;
     bool syntaxOnly = false;
     // `--lint` reports style findings as warnings and compiles on; `--lint=fix` rewrites
     // the source with their fixes and stops (docs/tooling.md "Lint").

@@ -19,12 +19,13 @@ class PhaseTimes;
 // is one is `isTargetCpu`.
 bool isTargetCpu(const std::string& cpu);
 
-// Sets the target triple and data layout, verifies the module, runs the
+// Sets the target triple and data layout, verifies the module if asked, runs the
 // optimization pipeline for `optLevel` (0-3) and writes an object for `cpu` in
 // the target's format (COFF or ELF).
 std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem target, const std::string& objectPath, int optLevel,
-                                          const std::string& cpu = "baseline", bool debugInfo = false, PhaseTimes* phases = nullptr);
+                                          const std::string& cpu = "baseline", bool debugInfo = false, bool verifyIr = true, PhaseTimes* phases = nullptr);
 
+// Always verifies it: LLVM's parser accepts IR its back end can't take.
 std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, TargetSystem target, const std::string& objectPath, int optLevel,
                                                 const std::string& cpu = "baseline", bool debugInfo = false);
 

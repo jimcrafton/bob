@@ -13,8 +13,9 @@ namespace bob::compiletime {
 // own code generator and runs in this process against the hosted runtime.
 // Returns false (with diagnostics) when compile-time code fails or reports an
 // error with `compiler error:`. `target` is what the unit's imports were compiled for: when that
-// isn't the system bobc runs on, reaching their code is `compiletime.otherTarget`.
-bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target = hostSystem);
+// isn't the system bobc runs on, reaching their code is `compiletime.otherTarget`. `verifyIr`: DriverOptions::verifyIr.
+bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target = hostSystem,
+              bool verifyIr = true);
 
 // Whether compile-time code ran, or would have run, a module with no compiled code next to its interface.
 bool needsMissingLibrary(const sema::SemanticModel& model, TargetSystem target);

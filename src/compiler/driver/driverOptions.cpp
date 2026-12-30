@@ -60,6 +60,9 @@ std::string replaceExtension(const std::string& path, const char* extension)
 std::optional<std::string> parseDriverArguments(std::span<const std::string> args, DriverOptions& options)
 {
     bool targetGiven = false;
+#ifdef NDEBUG
+    options.verifyIr = false;
+#endif
     for (size_t i = 0; i < args.size(); ++i) {
         std::string_view arg = args[i];
         if (arg == "-h" || arg == "--help") {
@@ -101,6 +104,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         }
         else if (arg == "--explain-generics") {
             options.explainGenerics = true;
+        }
+        else if (arg == "--verify-ir") {
+            options.verifyIr = true;
         }
         else if (arg == "--time-phases") {
             options.timePhases = true;
@@ -463,6 +469,7 @@ const char* driverUsage()
            "  --explain-effects       report whether each message may allocate, and why (@[noalloc])\n"
            "  --explain-generics      report how much code each filled-in generic class adds to this unit\n"
            "  --time-phases           report how long parsing, the core, analysis, LLVM and the link took\n"
+           "  --verify-ir             check the generated LLVM IR, for work on bobc itself; a debug build of bobc always does\n"
            "  -v, --verbose           print the link command\n"
            "  --linker=<path>         lld-link to use, or ld.lld for Linux (default: found at build time, then PATH)\n"
            "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib, or libbobrt.a and libc.so.6 for\n"

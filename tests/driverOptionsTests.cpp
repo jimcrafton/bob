@@ -82,6 +82,24 @@ TEST(DriverOptions, TimePhases)
     EXPECT_TRUE(timed.timePhases);
 }
 
+// CS-02: bobc checks the IR only when asked, or in a debug build; code that fills in the options itself always gets the check.
+TEST(DriverOptions, VerifyIr)
+{
+    EXPECT_TRUE(DriverOptions().verifyIr);
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+#ifdef NDEBUG
+    EXPECT_FALSE(plain.verifyIr);
+#else
+    EXPECT_TRUE(plain.verifyIr);
+#endif
+    DriverOptions asked;
+    EXPECT_FALSE(parse({"--verify-ir", "a.bob"}, asked));
+    EXPECT_TRUE(asked.verifyIr);
+    // It doesn't change the code, so nothing is rebuilt for it.
+    EXPECT_EQ(bob::driver::buildStamp(asked), bob::driver::buildStamp(plain));
+}
+
 TEST(DriverOptions, Subsystem)
 {
     DriverOptions console;
@@ -212,14 +230,14 @@ TEST(DriverOptions, Make)
 TEST(DriverOptions, ModuleArguments)
 {
     DriverOptions options;
-    EXPECT_FALSE(parse({"--make", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
+    EXPECT_FALSE(parse({"--make", "--verify-ir", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
     options.runtimeDir = "rt";
     EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off");
     DriverOptions module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {{"base", "units/base.bobi"}});
     EXPECT_FALSE(module.make);
     EXPECT_FALSE(module.windowsSubsystem);
     EXPECT_EQ(bob::driver::buildStamp(module), bob::driver::buildStamp(options));
-    std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off",
+    std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off", "--verify-ir",
                                          "--runtime-dir=rt", "--module-path=libs", "--module-interface=base=units/base.bobi"};
     EXPECT_EQ(bob::driver::moduleArguments(module), expected);
     // The child parses them back into the same options.
@@ -227,6 +245,7 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
     EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
     EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
+    EXPECT_TRUE(child.verifyIr);
 
     // A module that is a bob DLL is built as one again.
     module.dll = true;

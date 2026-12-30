@@ -320,6 +320,8 @@ Most of it is LLVM's: the whole unit's IR is in memory at once, then the object 
 | process start and end | 11.8 | 13.8 | 11.6 | 14.4 | 14.3 | 16.3 |
 | total | 84.6 | 617.4 | 465.2 | 5651.4 | 4703.5 | 58268.8 |
 
+Since CS-02 (2026-12-29) an ordinary release `bobc` skips "checking the IR", so that row is 0 unless `--verify-ir` is given: 181 ms less for 100,000 lines at -O0, 3.9% of about 4.7 s. The object files are the same byte for byte.
+
 ### Where clang-cl's time goes, without a link (`-ftime-trace`, ms)
 
 | phase | 1,000 -O0 | 1,000 -O2 | 10,000 -O0 | 10,000 -O2 | 100,000 -O0 | 100,000 -O2 |
