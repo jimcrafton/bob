@@ -18,7 +18,7 @@ bob has three parts:
 | Part | Written in | What it is |
 |---|---|---|
 | The compiler, `bobc` | C++20 | reads bob, decides everything it can while compiling, and writes native code through LLVM |
-| The runtime, `bobrt` | C++20 and a little MASM | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
+| The runtime, `bobrt` | C++20 and a little assembly | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
 | The core, `scalar.bob` and `containers.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …) and sorting for arrays, fixed arrays and slices, built into the compiler |
 
 So the runtime itself is **not** written in bob. A bob programmer sees `string`, `array` or `Task` as types with messages, but the compiler turns those messages into inline code or calls to C++ functions. Only the core is bob source, so far.
@@ -85,7 +85,7 @@ Stage 3 is the largest. `Analyzer::run` in `src/semantic/analyzer.cpp` does this
 
 Steps 4 and 5 run only when there are no errors so far.
 
-**Generics are done early.** `Vector of: int32` makes a copy of the generic class's syntax tree, filled in, with its own node ids. Everything after that sees an ordinary class (`analyzerGenerics.cpp`).
+**Generics are done early.** `Vector of: int32` makes a copy of the generic class's syntax tree, filled in, with its own node ids. Everything after that sees an ordinary class (`analyzerGenerics.cpp`). [generics.md](generics.md#inside-the-bob-compiler) has the whole path, linker included, and compares it with C++, Swift and Rust.
 
 **There's no middle language.** Between the syntax tree and LLVM IR, bob has no representation of its own. The code generator walks the syntax tree and looks each node up in the model. `design.md` §11.1 leaves room for one, should optimizing reference counts ever need it.
 
@@ -247,6 +247,7 @@ flowchart TD
     CORE --> PLAT["platform.h: what an operating system must offer"]
     PLAT --> WIN["win64: kernel32.dll"]
     PLAT --> FREE["freestanding: your extends Platform messages"]
+    PLAT --> LIN["linux: libc, only as the way into the OS"]
 ```
 - **`core/`** knows no operating system: objects and reference counts, strings and Unicode, arrays, hash tables, tasks, locks, executors, error traces, traps.
 - **`platform/`** is the only part that does. `platform.h` lists what a system has to provide: memory pages, files, threads, clocks. [porting.md](porting.md) explains how to write another.
@@ -279,6 +280,7 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 | `bobrt.dll` with `bobrtShared.lib` and `bobrtImage.lib` | programs and bob DLLs that share one runtime, so objects can pass between them |
 | `bobrtFreestanding.lib` | kernels and UEFI programs: no operating system, and memory and output go through the program's own `extends Platform` messages |
 | `bobrtHosted.lib` | compile-time code, inside `bobc` |
+| `libbobrt.a` | Linux programs. Built on Linux by a project of its own, `src/runtime/linux`; [no threads yet](porting.md#linux-port-status) |
 
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 
@@ -349,5 +351,6 @@ Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md
 | make sends or objects cheaper | `analyzerEscape.cpp`, `analyzerEffects.cpp`, `ranges.cpp`; check with `--explain-dispatch` and [the benchmarks](benchmarks.md) |
 | improve what editors show | `src/tooling` |
 | run on another system | [porting.md](porting.md) |
+| change how generics are filled in or checked | `analyzerGenerics.cpp`, `analyzerRequirements.cpp`, `analyzerGenericExtensions.cpp`; see [generics.md](generics.md) |
 
 A change to behaviour comes with a test and with its documentation. [The documentation's front page](README.md#working-on-bob) shows the usual round trip.

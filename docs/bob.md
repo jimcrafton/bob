@@ -48,7 +48,7 @@ The same language is meant to be pleasant for ordinary programs: real strings, b
 - It isn't dynamically typed. Every variable has a static type, usually inferred. There is no `doesNotUnderstand:`-driven programming.
 - It has no tracing garbage collector, and no image-based environment like Smalltalk's.
 - Not everything is a heap object. An `int32` is 4 bytes in a register; it only *looks* like an object because you can send it messages.
-- It isn't finished. It runs on Windows x64 (plus UEFI and freestanding x86-64), and several features are still proposals.
+- It isn't finished. It runs on Windows x64 (plus UEFI and freestanding x86-64, and partly Linux), and several features are still proposals.
 
 ### How fast is bob compared to C++?
 Close, and on balance a little faster, but not everywhere. `docs/benchmarks.md` has pairs of programs that do the same work in bob and C++ (MSVC `/O2`), checked to give the same answer and timed as whole processes. Here is every row, each with its latest measurement (bob time divided by C++ time; below 1 means bob is faster):
@@ -214,7 +214,9 @@ In about fifty lines, that shows most of what makes bob bob:
 - **UEFI** (`--profile=uefi`): an EFI application, tested under QEMU.
 - **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 15).
 
-`porting.md` sketches Linux, macOS, Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer, but none of those ports exists yet.
+- **Linux x86-64** (`--target=linux`), in part: `bobc` on Windows makes programs for it, but tasks don't get threads there yet, and `bobc` itself doesn't run on Linux. `porting.md` ("Linux port status") says what works.
+
+`porting.md` also sketches macOS, Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
 
 ---
 
@@ -1697,7 +1699,7 @@ Build with `-O2` to see what a finished program has.
 
 They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
 
-**Not yet:** protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
+**Not yet:** protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules. [generics.md](generics.md) shows what the compiler and linker do, and compares bob's generics with C++'s, Swift's and Rust's.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -2521,9 +2523,9 @@ error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes
 There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
 
 ### Where does bob run, and where is it going?
-- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications.
+- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows, run without threads so far.
 - **A small OS, as a sketch:** `tests/programs/boot` holds a UEFI boot loader and a kernel, both in bob (`boot.md`). The loader reads the kernel and two bob DLLs from disk, relocates the kernel, leaves the firmware and jumps to it. The kernel loads a plugin from a DLL, builds its interrupt table, handles timer interrupts in bob and reports over the serial port. The test suite boots it under QEMU. There's no C in it, and no assembly beyond what the compiler generates.
-- **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. `porting.md` sketches Linux, macOS and Android; none is built.
+- **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. Linux is built in part, and `porting.md` sketches macOS and Android.
 - **Microcontrollers:** not yet, but the freestanding profile is the model. `porting.md` §5 rates the targets: ARM Cortex-M (Arduino Uno R4, STM32) and RISC-V (ESP32-C3) fit well; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR could take only a subset with no heap objects.
 
 ---
@@ -2772,7 +2774,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-28, after phase 30 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 2 of the Linux port. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; mutable globals (by design, maybe never).
 - **Classes (proposed, Part 8):** user-defined `=` and hashing; forwarding a protocol to a field; class-side messages in protocols.
 - **Generics:** what Part 8 lists under "What do generics cost, and what can't they do?"; inheriting a class of another module's generic block.
@@ -2784,4 +2786,4 @@ As of 2026-12-28, after phase 30 and generics. This list goes out of date with e
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
 - **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
-- **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
+- **Platforms:** the rest of the Linux port (threads, C calls with records, debugging, shared libraries, `bobc` itself); macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

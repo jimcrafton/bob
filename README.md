@@ -12,10 +12,24 @@ program hello, 1.0.0
 }
 ```
 
-What it has: reference counting with stack placement, optionals, enums with payloads, protocols, generics, checked failures instead of exceptions, tasks and shareable classes, compile-time code, separately compiled modules in the style of Object Pascal's units, and a freestanding profile in which `tests/programs/boot` has a UEFI boot loader and a small kernel. It runs on Windows x64, UEFI and bare x86-64.
+## Features
+- **Reads like Smalltalk, runs like C++.** Statically typed messages, nearly all resolved while compiling ([benchmarks](docs/benchmarks.md)).
+- **Memory without a garbage collector:** reference counting, objects on the stack where possible, a leak report.
+- **No null and no exceptions:** optionals, and failures the compiler makes you handle.
+- **Modern types:** records, enums with payloads, protocols, tuples, and [generics](docs/generics.md) checked where they're written.
+- **Checked arithmetic, bounds and contracts,** with the checks that can't fail removed.
+- **Tasks and shareable classes,** with data races caught by the compiler.
+- **Compile-time code, and separately compiled modules** in the style of Object Pascal's units.
+- **C, Win32 and COM,** imported from headers and Windows metadata.
+- **Kernels too:** `tests/programs/boot` has a UEFI boot loader and a small kernel in bob.
+- **Tools:** a debugger experience in WinDbg, an editor server, a linter, a Python module.
+
+**[The full list of features](docs/features.md)** links each one to its explanation, and says what isn't built yet.
+
+**Platforms:** Windows x64, UEFI and bare x86-64. Linux x86-64 is [under way](docs/porting.md#linux-port-status): programs built on Windows run there, without threads yet.
 
 ## Building
-You need Visual Studio 2026's C++ tools, CMake 3.30 and LLVM 22.1 or later ([docs/building.md](docs/building.md) says how to point the build at it). From an x64 developer prompt:
+You need Visual Studio 2026's C++ tools, CMake 3.30 and LLVM 22.1 or later ([docs/building.md](docs/building.md) says how to get it and point the build at it). From an x64 developer prompt:
 ```
 cmake --preset x64-release
 cmake --build --preset x64-release
@@ -29,6 +43,8 @@ out\build\x64-release\bin\bobc.exe hello.bob
 | | |
 |---|---|
 | [The Book of Bob](docs/bob.md) | the programmer's guide: start here |
+| [features.md](docs/features.md) | what bob has, in one page |
+| [generics.md](docs/generics.md) | how generics work, compared with C++, Swift and Rust |
 | [grammar.md](docs/grammar.md), [semantics.md](docs/semantics.md) | the language exactly as implemented |
 | [design.md](docs/design.md) | what was decided, and why |
 | [implementation.md](docs/implementation.md) | how the compiler and runtime work, why LLVM, the dependencies |
@@ -37,7 +53,7 @@ out\build\x64-release\bin\bobc.exe hello.bob
 | [bobimport.md](docs/bobimport.md) | C headers, Win32 and COM from bob |
 | [boot.md](docs/boot.md) | the boot loader and kernel |
 | [tooling.md](docs/tooling.md), [serve.md](docs/serve.md), [python.md](docs/python.md) | writing tools: the C++ libraries, the editor server, the Python module |
-| [porting.md](docs/porting.md) | what a new platform needs |
+| [porting.md](docs/porting.md) | what a new platform needs, and the state of the Linux port |
 | [benchmarks.md](docs/benchmarks.md) | bob against C++ |
 | [roadmap.md](docs/roadmap.md), [project-tracker.xlsx](docs/project-tracker.xlsx) | what's built, what's left and the backlog |
 

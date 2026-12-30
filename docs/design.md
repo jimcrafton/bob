@@ -510,7 +510,7 @@ items: array of: Part;
 d: dictionary of: int32;
 h: hashtable keys: int32 values: Part;
 ```
-- **[Decided 2026-12-26, built and kept 2026-12-28]** Users can write **generic classes and extensions**, in a block that names the blanks. `bob-proposal-generics.md` has the decisions (GN1–GN8) and `semantics.md` § Generics the rules.
+- **[Decided 2026-12-26, built and kept 2026-12-28]** Users can write **generic classes and extensions**, in a block that names the blanks. `bob-proposal-generics.md` has the decisions (GN1–GN13), `semantics.md` § Generics the rules, and `generics.md` how it works and how it compares with C++, Swift and Rust.
     ```
     generic [T: type, size: int32] {
         requires T { msg < (other: T) -> bool; }
@@ -1493,11 +1493,12 @@ src/runtime/
                (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, locks,
                executors, thread-locals, error traces, traps
   platform/    platform.h (the OS contract), common/ (the page heap), win64/ (entry, console, files, memory, threads,
-               DLLs, kernel32.def, msgSend.asm, chkstk.asm), freestanding/ (Platform hooks, the PE loader)
+               DLLs, kernel32.def, msgSend.asm, chkstk.asm), linux/ (the same over libc; no threads yet), freestanding/
+               (Platform hooks, the PE loader)
   hosted/      the runtime inside bobc, for compile-time code
   crt/         memcpy/memset/memmove/memcmp, _fltused
 ```
-- The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h`. What a new platform (Linux, say) implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
+- The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h` and `core/intrinsics.h`. What a new platform implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
 - Written in a freestanding subset of C++20 (templates, constexpr; no STL, exceptions or RTTI), exposing a C ABI (`bob_*` functions) to generated code.
 - Type descriptors and runtime structs that the compiler must agree on live in one header, `src/shared/abi.h`, used by both compiler and runtime. That fixes scratch-lang's duplicated enum.
 

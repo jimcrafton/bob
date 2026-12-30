@@ -14,7 +14,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Next is phase 31. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phase 31 is done, with local checks (`tools/check.py`) and no hosted CI. Next is phase 32. The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
 
@@ -525,7 +525,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 
 | Phase | Decisions | Written up in |
 |---|---|---|
-| 31 | The licence | — |
+| 31 | The licence: **decided 2026-12-29**, MIT | — |
 | 33 | Is `sema.unusedLocal` a warning or an error, and what does it leave out; may the hash seed change the order of iteration; which stores count as "kept by `self`" for the block warning | RV §5, L8 |
 | 35 | What compile-time code may still do by default; `sema.staleModule` for both meanings, or a new code | RV S1, S2 |
 | 36 | The value protocol, as one decision | RV L6 |

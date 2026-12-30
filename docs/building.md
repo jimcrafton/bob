@@ -11,7 +11,7 @@
 
 Debug builds of bob must link against the **Debug** LLVM build and Release builds against the **Release** build. MSVC's debug and release C runtimes and STL layouts can't be mixed, which is why the presets point at different LLVM roots.
 
-The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. [A small Release LLVM](#a-small-release-llvm-from-source) can be built from source instead. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
+The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM GitHub releases worked as the Release root for 22.1.7. The one for 23.1.2 doesn't on its own: its libraries need zlib and zstd, which it leaves out. [Building LLVM](#building-llvm) has the commands to build a small Release LLVM from source. The `LLVM-<version>-win64.exe` installer has no `lib/cmake/llvm`, so it never works as a root. LLVM ships no Debug build, so a Debug root has to be built from source. Tested with 22.1.7 (Release) and 23.1.2 (Debug and Release).
 
 ## Presets
 | Preset | Build type | LLVM root |
@@ -20,6 +20,22 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 | `x64-release` | RelWithDebInfo | `D:/code/LLVM-23.1.2` |
 | `x64-tooling-debug` | Debug | none: [only the tooling libraries](#only-the-tooling-libraries) |
 | `x64-tooling-release` | RelWithDebInfo | none |
+
+### Building LLVM
+This makes a Release LLVM with only what bob's build and tests use. It takes about 15 minutes with 24 processors. From a VS developer prompt, in an
+empty folder:
+```
+curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/llvm-project-23.1.2.src.tar.xz
+mkdir source
+C:\Windows\System32\tar.exe -xf llvm-project-23.1.2.src.tar.xz -C source --strip-components 1 --exclude "*/test/*" --exclude "*/unittests/*" --exclude "*/mlgo-utils/*.py" "*/llvm" "*/lld" "*/clang" "*/libc" "*/cmake" "*/third-party" "*/libunwind"
+cmake -S source/llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:/code/LLVM-23.1.2 ^
+  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_DIA_SDK=OFF ^
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF ^
+  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-headers;llvm-libraries;cmake-exports;lld;llvm-dlltool;llvm-pdbutil;libclang;libclang-headers"
+cmake --build build --target install-distribution
+```
+The files `tar` leaves out are ones Windows can't unpack, or that nothing here needs. `BOB_LLVM_ROOT` is then the install prefix.
 
 ### LLVM in a different place on this machine
 Set an environment variable to the LLVM root (the folder that holds `lib/cmake/llvm`). It wins over the preset's path, so the presets can stay shared between machines:
@@ -37,22 +53,6 @@ LLVM must be built by the same MSVC version that builds bob. Visual Studio updat
 To catch this, configuring bob builds and runs `cmake/llvmAbiCheck.cpp` against the LLVM libraries (`cmake/checkLlvmAbi.cmake`). It creates a function, adds a named instruction and reads its parent block back. If that fails, configuration stops; rebuild LLVM with the current Visual Studio and configure again. The check runs again only when the LLVM root, the compiler version or the build type changes. `-DBOB_CHECK_LLVM_ABI=OFF` skips it.
 
 To see which compiler built an LLVM, look at the `CMAKE_CXX_COMPILER` path (it names the MSVC version, e.g. `MSVC/14.51.36231`) in `CMakeFiles/<cmake version>/CMakeCXXCompiler.cmake` in the LLVM build folder, and compare it with `cl` in a developer prompt.
-
-### A small Release LLVM from source
-This has only what bob's build and tests use, and takes about 15 minutes with 24 processors. From a VS developer prompt, in an
-empty folder:
-```
-curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/llvm-project-23.1.2.src.tar.xz
-mkdir source
-C:\Windows\System32\tar.exe -xf llvm-project-23.1.2.src.tar.xz -C source --strip-components 1 --exclude "*/test/*" --exclude "*/unittests/*" --exclude "*/mlgo-utils/*.py" "*/llvm" "*/lld" "*/clang" "*/libc" "*/cmake" "*/third-party" "*/libunwind"
-cmake -S source/llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:/code/LLVM-23.1.2 ^
-  -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe "-DLLVM_ENABLE_PROJECTS=clang;lld" -DLLVM_TARGETS_TO_BUILD=X86 ^
-  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_DIA_SDK=OFF ^
-  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF ^
-  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-headers;llvm-libraries;cmake-exports;lld;llvm-dlltool;llvm-pdbutil;libclang;libclang-headers"
-cmake --build build --target install-distribution
-```
-The files `tar` leaves out are ones Windows can't unpack, or that nothing here needs.
 
 ## Command line
 From a VS developer prompt (`vcvars64.bat`):
@@ -129,7 +129,7 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   is older than its sources: build it again. A program that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
 
-The compiler, the runtime for Windows and `bobTests` still need MSVC.
+The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
 
 ## Checks before pushing
 bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
