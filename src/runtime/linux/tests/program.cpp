@@ -769,8 +769,14 @@ int32_t handlesWork()
     for (int i = 0; i < 1000; ++i) {
         platformThreadHandleClose(start());
     }
-    // 1000 stacks of 8 MB would be 2 million pages. libc keeps a few, and ThreadSanitizer some memory for each.
-    return before > 0 && pagesMapped() - before < 1000000 ? 0 : 33;
+    // 1000 stacks of 8 MB would be 2 million pages; libc keeps a few. A thread that nobody holds any more ends in
+    // its own time, and more slowly under ThreadSanitizer.
+    int64_t grown = pagesMapped() - before;
+    for (int i = 0; i < 5000 && grown >= 100000; ++i) {
+        sleepOneMillisecond();
+        grown = pagesMapped() - before;
+    }
+    return before > 0 && grown < 100000 ? 0 : 33;
 }
 
 int32_t threadsWork()
