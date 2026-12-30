@@ -1519,7 +1519,7 @@ The brackets are always that list, one item for each blank. To fill a blank with
 A type can have a shorter name: `@[alias] type Names := Stack of: string;`.
 
 To make an object, or send to the class itself, put the type in parentheses, or use its alias:
-```
+```bob
 first := (Pair of: [string, int32]) key: "a" value: 1;
 second := Entry key: "a" value: 1;      # with @[alias] type Entry := Pair of: [string, int32];
 ```

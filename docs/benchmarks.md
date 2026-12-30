@@ -270,6 +270,82 @@ The program of 100,000 lines in one unit, against clang's from the same classes.
 - **`.data` and `.reloc`** are the class objects: they hold pointers, which Windows has to adjust when it loads the program.
 - **Unwind data** is the same size as clang's.
 
+### IR for each line
+2026-12-30 (CS-01). `python tools/bench/irBench.py` counts the LLVM instructions each compiler makes at -O0 for the generated classes, by what they're there for, in about 3 seconds. These tables are for 10,048 lines of bob; the numbers for each line are the same for 100,000. `--show=rename` prints a message of one class with the kind of every instruction. The totals are the ones LLVM counts itself (`opt -passes='print<func-properties>'`).
+
+**bob has 1.79x clang's instructions: 8.85 for each line of bob, against 4.94.** In machine code it's 1.56x (`.text` of the object for 100,000 lines: 5,363 KB against 3,445), because many of bob's extra instructions become little or no code.
+
+| instructions for | bob | clang | bob, each bob line | clang, each bob line | of the difference |
+|---|---:|---:|---:|---:|---:|
+| variables and parameters | 20,381 | 17,233 | 2.03 | 1.72 | +8% |
+| fields, elements, strings | 10,169 | 6,658 | 1.01 | 0.66 | +9% |
+| calls and returns | 4,082 | 5,746 | 0.41 | 0.57 | -4% |
+| arithmetic and comparisons | 7,059 | 5,389 | 0.70 | 0.54 | +4% |
+| branches and phis | 3,144 | 3,512 | 0.31 | 0.35 | -1% |
+| overflow checks | 8,361 | 0 | 0.83 | 0.00 | +21% |
+| traps | 6,316 | 0 | 0.63 | 0.00 | +16% |
+| bounds checks | 740 | 0 | 0.07 | 0.00 | +2% |
+| other checks | 1 | 0 | 0.00 | 0.00 | +0% |
+| array lengths: nil test and load | 4,440 | 0 | 0.44 | 0.00 | +11% |
+| stack objects: making and destroying | 12,166 | 2,954 | 1.21 | 0.29 | +23% |
+| retain and release | 4,810 | 0 | 0.48 | 0.00 | +12% |
+| `new`, `copy`, fields, destroying | 7,215 | 4,070 | 0.72 | 0.41 | +8% |
+| cleaning up after an exception | 0 | 2,214 | 0.00 | 0.22 | -6% |
+| library templates | 0 | 1,895 | 0.00 | 0.19 | -5% |
+| **all** | 88,884 | 49,671 | 8.85 | 4.94 | 100% |
+
+- An overflow check is the two `extractvalue` and the branch after the operation; the operation itself is arithmetic. "Traps" are the blocks the checks branch to.
+- clang calls a library function where bob has the code in place: a vector's `size()` and `[]`, against an array's length and element. The library's templates are there once for each type, so they weigh less in a larger program: 28% of clang's instructions at 1,000 lines, 4% at 10,000 and 0.4% at 100,000.
+- Cleaning up after an exception is 4% of clang's IR. bob has none.
+
+| function | bob | clang | bob, each | clang, each | bob / clang |
+|---|---:|---:|---:|---:|---:|
+| `run…`, which makes the objects | 20,699 | 7,423 | 2070 | 742 | 2.79x |
+| largest | 13,135 | 6,105 | 71 | 33 | 2.15x |
+| rename | 9,250 | 2,590 | 50 | 14 | 3.57x |
+| add | 9,620 | 5,550 | 52 | 30 | 1.73x |
+| `new`, `copy`, fields, destroying | 7,215 | 4,070 | 39 | 22 | 1.77x |
+| sum | 8,880 | 6,105 | 48 | 33 | 1.45x |
+| fill | 7,010 | 4,995 | 38 | 27 | 1.40x |
+| combine | 9,568 | 8,096 | 52 | 44 | 1.18x |
+| grow | 3,330 | 2,775 | 18 | 15 | 1.20x |
+| main | 177 | 67 | 88 | 34 | 2.64x |
+| library templates | 0 | 1,895 | 0 | 1895 | 0.00x |
+
+**How much of it can go: about a quarter of bob's instructions, which would leave 1.32x.** Counted in the same IR, for CS-04. It's an upper limit: each is a pattern in this program, and no saving has been built.
+
+| bob's instructions that could go | instructions | of bob's |
+|---|---:|---:|
+| one trap block for each reason in a function | 4,074 | 4.6% |
+| no flag for an object that is always built | 3,871 | 4.4% |
+| the runtime tells small strings apart | 3,700 | 4.2% |
+| array lengths without the nil test | 2,960 | 3.3% |
+| `self` loaded once | 2,773 | 3.1% |
+| no second destroy at the function's end | 2,212 | 2.5% |
+| an object's header as one constant | 1,106 | 1.2% |
+| no pointer variable beside a stack object | 1,106 | 1.2% |
+| no retain that the same block releases | 740 | 0.8% |
+| fields and `init` in one call | 553 | 0.6% |
+| **all** | 23,095 | 26.0% |
+
+- **Stack objects** are the largest group, 10% in four rows. A stack object is destroyed at the end of its scope, and the function's end then tests its flag and destroys it again. Neither the test nor the flag is needed when nothing leaves the function early and the object isn't made in a loop.
+- **One trap block for each reason** loses the line of the trap: with `-g` the debugger finds it from the block's address. So it's either for builds without `-g` only, or not done.
+- **Array lengths** need the test because an empty array is nil. Without it, every empty array would have to point at a shared empty one.
+- **What stays** is the checks themselves (9,102 instructions, 10%), one trap block for each reason, and making the objects.
+
+| constants and tables (KB) | bob | clang |
+|---|---:|---:|
+| reflection: messages, fields, argument lists | 82.3 | 0.0 |
+| class objects | 27.5 | 0.0 |
+| message tables | 23.1 | 0.0 |
+| selectors | 0.1 | 0.0 |
+| C++ run-time type information and vtables | 0.0 | 0.4 |
+| strings of the program and names for reflection | 23.5 | 0.9 |
+| other | 0.0 | 0.2 |
+| **all** | 156.5 | 1.4 |
+
+The reflection tables are data, not instructions: 53% of bob's constants, and all of them can be left out with `--reflect-max=none`.
+
 ### Memory
 Peak for 100,000 lines at -O0, by stopping after each step:
 
