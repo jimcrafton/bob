@@ -326,10 +326,24 @@ llvm::DIType* Generator::debugByte()
     return debug_->builder().createBasicType("char", 8, llvm::dwarf::DW_ATE_signed_char);
 }
 
-// An int8 is a `char` too. CodeView's other signed byte has the same name in dbgeng, and once a session has shown one, all text
-// is numbers.
+// One of bob's basic types in DWARF, by C++'s: lldb calls a basic type by C++'s name whatever its own is, and gdb knows
+// characters by theirs.
+llvm::DIType* Generator::debugNamed(const std::string& name, const std::string& cppName, uint64_t bits, unsigned encoding)
+{
+    llvm::DIBuilder& dib = debug_->builder();
+    return dib.createTypedef(dib.createBasicType(cppName, bits, encoding), name, debug_->file(), 0, debug_->file());
+}
+
+// In CodeView an int8 is a `char` too: the other signed byte has the same name in dbgeng, and once a session has shown one, all
+// text is numbers.
 llvm::DIType* Generator::debugInteger(uint32_t bits, bool isSigned)
 {
+    if (debug_->isDwarf()) {
+        const char* base = bits == 8 ? "char" : bits == 16 ? "short" : bits == 32 ? "int" : "long";
+        return debugNamed((isSigned ? "int" : "uint") + std::to_string(bits), (isSigned ? bits == 8 ? "signed " : "" : "unsigned ") + std::string(base), bits,
+                          bits == 8 ? isSigned ? llvm::dwarf::DW_ATE_signed_char : llvm::dwarf::DW_ATE_unsigned_char
+                          : isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+    }
     if (bits == 8 && isSigned) {
         return debugByte();
     }
@@ -395,6 +409,9 @@ llvm::DIType* Generator::debugObject(const Type* type)
             }
             if (!declared.empty()) {
                 described.fields.insert(described.fields.begin(), key);
+                if (debug_->isDwarf()) {
+                    continue;
+                }
                 if (owner == info) {
                     llvm::DICompositeType* own = debugStruct(key + "__fields", id + "__fields", size);
                     setDebugFields(own, declared);
@@ -407,6 +424,11 @@ llvm::DIType* Generator::debugObject(const Type* type)
         }
     }
     setDebugFields(object, fields, debugHeader());
+    if (debug_->isDwarf()) {
+        // Without Natvis, a debugger only needs the class itself, even when no variable has its type.
+        debug_->builder().retainType(object);
+        return reference;
+    }
     llvm::DICompositeType* expanded = debugStruct(described.key + "__object", id + "__object", size);
     setDebugFields(expanded, {}, debugHeader());
     debug_->builder().retainType(expanded);
@@ -505,8 +527,14 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
     case TypeKind::integer:
         return debugInteger(type->bits, type->isSigned);
     case TypeKind::real:
+        if (debug_->isDwarf()) {
+            return debugNamed(name, type->bits == 32 ? "float" : "double", type->bits, llvm::dwarf::DW_ATE_float);
+        }
         return basic(name, type->bits, llvm::dwarf::DW_ATE_float);
     case TypeKind::character:
+        if (debug_->isDwarf()) {
+            return debugNamed(name, "char32_t", type->bits, llvm::dwarf::DW_ATE_UTF);
+        }
         return basic(name, type->bits, llvm::dwarf::DW_ATE_UTF);
     case TypeKind::ioPort:
         return debugInteger(type->bits, false);

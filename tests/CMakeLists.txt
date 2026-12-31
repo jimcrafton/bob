@@ -101,6 +101,7 @@ add_executable(bobTests
     layoutTests.cpp
     lexerTests.cpp
     lintTests.cpp
+    linuxDebugTests.cpp
     memoryTests.cpp
     parserTests.cpp
     queryTests.cpp
@@ -133,6 +134,14 @@ find_program(BOB_TEST_PDBUTIL llvm-pdbutil HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/
 if(NOT BOB_TEST_PDBUTIL)
     set(BOB_TEST_PDBUTIL "")
 endif()
+# Checks the DWARF `bobc -g --target=linux` writes (optional too).
+find_program(BOB_TEST_DWARFDUMP llvm-dwarfdump HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+if(NOT BOB_TEST_DWARFDUMP)
+    set(BOB_TEST_DWARFDUMP "")
+endif()
+# The debuggers for Linux programs, as commands in WSL. A test is skipped without its debugger.
+set(BOB_TEST_GDB "gdb" CACHE STRING "gdb in WSL, for bobTests")
+set(BOB_TEST_LLDB "lldb" CACHE STRING "lldb in WSL, for bobTests")
 # Runs `bobc -g` programs under dbgeng, from the Windows SDK's Debugging Tools (optional too).
 find_path(BOB_TEST_DEBUGGERS_DIR dbgeng.dll PATHS "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64" NO_DEFAULT_PATH)
 if(NOT BOB_TEST_DEBUGGERS_DIR)
@@ -151,6 +160,9 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_REPOSITORY_DIR="${PROJECT_SOURCE_DIR}"
     BOB_TEST_PDBUTIL="${BOB_TEST_PDBUTIL}"
     BOB_TEST_DEBUGGERS_DIR="${BOB_TEST_DEBUGGERS_DIR}"
+    BOB_TEST_DWARFDUMP="${BOB_TEST_DWARFDUMP}"
+    BOB_TEST_GDB="${BOB_TEST_GDB}"
+    BOB_TEST_LLDB="${BOB_TEST_LLDB}"
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"
 )
 # Modules.MakeCompilesModulesInParallel starts bobc for each module.

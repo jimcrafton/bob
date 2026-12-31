@@ -420,7 +420,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
 | 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
 | 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |
-| 6 (S, M) | LX-18 | DWARF: line numbers, names and variables |
+| 6 (S, M) ✅ | LX-18 | **Done 2026-12-30** (`codegen/debugInfo.h`, debugging.md "On Linux"). DWARF: line numbers, names and variables. Most is shared with CodeView; `DebugInfo::isDwarf` is asked for the rest: hidden lines (0, not `0xFEEFEE`), variables behind an address, bob's names for basic types, no Natvis. Windows output is what it was. gdb and lldb run the same scripted sessions in WSL (`tests/linuxDebugTests.cpp`) |
 | 6 | LX-19 | `lldb` and `gdb` display scripts for strings, containers and optionals |
 | 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
 | 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |

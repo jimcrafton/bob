@@ -125,7 +125,8 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   - `.o` and `.a` files can be linked in, in place of `.obj` and `.lib`.
   - `@[extern: "C"]` reaches the libc functions in the stub (`platform/linux/libc.map`), which are those the runtime
     uses and `dlsym`. That finds the others: `dlsym(0, "sched_getcpu")`, then `fromValue:` of a `cFunction` type.
-  - Not supported yet: `-g`, `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
+  - `-g` puts DWARF in the program, for gdb and lldb ([debugging.md](debugging.md#on-linux)).
+  - Not supported yet: `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
     bit-fields and integers smaller than 32 bits (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
 
@@ -135,6 +136,8 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   is older than its sources: build it again. A program that calls Windows has its Linux version in
   `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
   `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
+  `LinuxDebugger` runs `-g` programs under `gdb` and `lldb` in WSL (`sudo apt install gdb lldb`), and skips the one that isn't
+  there. CMake's `BOB_TEST_GDB` and `BOB_TEST_LLDB` name others.
 
 The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
 
@@ -228,7 +231,7 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
-`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. It works with every `-O` level, `--dll` and `--profile`.
+`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. For Linux it puts DWARF in the program instead. It works with every `-O` level, `--dll` and `--profile`.
 
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 

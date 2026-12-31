@@ -174,7 +174,6 @@ TEST(DriverOptions, Target)
     refused({"--target=macos", "a.bob"}, "--target takes windows or linux, not 'macos'");
     refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
     refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");
-    refused({"--target=linux", "-g", "a.bob"}, "-g isn't supported for --target=linux yet");
     refused({"--target=linux", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs");
     refused({"--target=linux", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=linux");
     refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");

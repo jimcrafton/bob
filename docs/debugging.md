@@ -2,7 +2,7 @@
 
 `bobc -g` writes debug information a Windows debugger reads: CodeView in each object and a PDB beside the image. It's
 checked with WinDbg's engine (`dbgeng`), which `cdb`, WinDbg and codetools share. Visual Studio reads the same PDB but
-hasn't been tried.
+hasn't been tried. For Linux it writes DWARF, for gdb and lldb: [On Linux](#on-linux).
 
 ```text
 bobc -g prog.bob                   # → prog.exe + prog.pdb
@@ -53,12 +53,39 @@ cdb -lines prog.exe
   `-O2`. cdb lists the addresses it matched; set a breakpoint on each. So are the header of a `while` and a loop
   written on one line.
 
+## On Linux
+`bobc -g --target=linux prog.bob` puts DWARF 5 in the program itself; there's no other file. A module's is in its `.a`.
+The runtime's own debug information comes along, which it doesn't without `-g`. Checked with gdb 15 and lldb 18, in WSL.
+```text
+gdb prog                                            lldb prog
+set substitute-path D:/ /mnt/d/                     settings set target.source-map D:/ /mnt/d/
+break shapes.bob:19                                 breakpoint set -f shapes.bob -l 19
+break -function Shape>>areaOf:scale:                breakpoint set -n "Shape>>areaOf:scale:"
+break bobRuntimeTrap                                breakpoint set -n bobRuntimeTrap
+print bobTrapReasonText[reason]                     print bobTrapReasonText[reason]
+backtrace                                           bt
+info args / info locals                             frame variable
+print self->size                                    frame variable self->size
+step, next, finish, continue                        step, next, finish, continue
+```
+- **Sources** are recorded where `bobc` found them on Windows, as `D:/code/…`. The second line above says where WSL has
+  them. Put it in `~/.gdbinit` or `~/.lldbinit`. Without it everything works but showing the source.
+- **Names** are bob's, as in the table below. gdb adds the types of the parameters, `Shape>>areaOf:scale:(Size, int32)`.
+  A plain `break pick:` doesn't work in gdb, because `:` separates a file from a line; `break -function pick:` does.
+- **Types** have the names below. Values are still shown as they're stored: a `string` is `buffer`, `info` and
+  `inlineBytes`, an array is `storage`, an object is an address (`print *self`). Showing them in bob's terms is LX-19.
+- **Stepping** is as on Windows, but gdb goes from the last statement of a `for` loop over a range straight to the first,
+  without stopping on the header in between. lldb stops there.
+- **Code without lines** is line 0 in the line table, DWARF's way to say so.
+
 ## With codetools
 Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are: breakpoints by file and line (on
 every address a line has), stepping, the stack with bob's names, locals, and traps with their text. It looks for the PDB
 beside the program.
 
 ## What you see
+This is Windows; [On Linux](#on-linux) says what differs.
+
 **Names** are bob's:
 
 | Function | Shown as |
@@ -136,7 +163,7 @@ the columns, so the header's code has to be in one place; marking part of it wou
 - **Variables before their declaration.** They are listed from the start of their scope, with whatever is in memory.
 - **`pre` variables** while stepping through that message's own `post`.
 - **UEFI and freestanding images.** The image and its PDB are built and checked, but nothing has debugged one. QEMU's
-  gdbstub needs DWARF, which `bobc` doesn't write.
+  gdbstub needs DWARF, which `bobc` writes only for Linux.
 
 ## With `-O2`
 `-g -O2` builds the same instructions as `-O2`, and a breakpoint by line still stops on its line. What's lost:
@@ -156,6 +183,8 @@ and lays blocks out in source order, a loop's step before its body. At every lev
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
 breakpoints, the stack, variables, what the Natvis shows, and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
+`tests/linuxDebugTests.cpp` checks the DWARF with `llvm-dwarfdump --verify` and gives gdb and lldb the same scripted sessions in
+WSL; each is skipped without its debugger.
 
 ## Not built
 In the order `bob-proposal-debugging.md` puts them:

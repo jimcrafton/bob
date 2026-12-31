@@ -87,8 +87,9 @@ private:
     // location: the statement being compiled, or the closing brace while a scope is left.
     std::unique_ptr<DebugInfo> debug_;
     // Describes `function`, declared at `at`, under `name`. Its code has no line until something is located.
+    // `body`: a block's first statement.
     void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false,
-                          llvm::DISubroutineType* signature = nullptr);
+                          llvm::DISubroutineType* signature = nullptr, std::optional<SourceRange> body = std::nullopt);
     std::string debugName(const sema::MessageInfo* message) const;
     void locate(const Node* node);
     void locateEnd(const Node* node);
@@ -133,6 +134,7 @@ private:
     llvm::DIType* debugClassInfo();
     llvm::DIType* debugStringBuffer();
     llvm::DIType* debugByte();
+    llvm::DIType* debugNamed(const std::string& name, const std::string& cppName, uint64_t bits, unsigned encoding);
     llvm::DIType* debugInteger(uint32_t bits, bool isSigned);
     llvm::DIType* debugCount();
     llvm::DIType* debugObject(const Type* type);

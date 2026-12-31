@@ -977,7 +977,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         std::string commandLine;
         std::optional<std::string> linkError;
         phases_.begin("link");
-        if (job.debugInfo) {
+        if (job.debugInfo && job.target == TargetSystem::windows) {
             job.natvisPath = replaceExtension(outputPath, ".natvis");
             linkError = writeNatvis(job.objects, job.natvisPath);
         }
