@@ -992,6 +992,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   4. `N.lib` in `--sdk-lib-path=` or the newest Windows SDK's `um\x64`.
 
   Missing everywhere is an error that lists where it looked. A module checks (and makes) its links but doesn't link them.
+  For `--target=macos` there are no `.def` files: it's `libN.tbd`, `libN.dylib` or `libN.a` in the folders of 3, then `libN.tbd` in `--sdk-lib-path=` or the macOS SDK. Only a program looks.
 - **Interfaces** keep a module's links (`@[interface: "…", links: "user32 gdi32"]`). A program links every imported module's libraries, looked for in the module's own directory first (where its build made them), then as above.
 - So a generated binding builds in two steps: `bobc win32.bob` makes the import libraries from the `.def` files beside it, and `bobc hello.bob`, which imports `win32`, links them unasked.
 
@@ -1167,7 +1168,7 @@ r := Quad whole: 42;                      # created from one field, the rest zer
   - a compile-time constant of it, or of a record that holds one (`sema.notEmbeddable`): its bytes have no one meaning to write down.
 - **Everything else** works as for records: passing and returning by value, fields of records, optionals, fixed arrays, pointers (`p.whole` through a pointer is unsafe anyway), C functions (an 8-byte union travels as an integer, a larger one by reference).
 - **Interfaces** write `@[union]` back (`@[union, align: 8] record Word { … }`). `bobimport` binds C unions this way (docs/bobimport.md).
-- **Code generation:** the LLVM struct is the most-aligned field followed by padding to the union's size, plus the alignment marker. Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
+- **Code generation:** the LLVM struct is the most-aligned field followed by padding to the union's size, plus the alignment marker (for macOS, integers of the union's size, so that a copy by value keeps every byte). Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
 
 ## Bit-fields (phase 12, design §6.9 step 6)
 `@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.
@@ -1294,6 +1295,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
+- For `--target=macos`, Apple's arm64 rules: a record of one to four equal reals or vectors goes in as many registers, any other of up to 16 bytes in integer registers, a larger one by reference; integers under 32 bits are widened. `sema.unsupported`: a record with bit-fields, by value or through a pointer, an empty record, and a record with vectors as a variadic argument.
 - For `--target=linux`, what C there passes in another way is refused until bob does it too (`sema.unsupported`, LX-12 to LX-14): records by value, pointers to records with bit-fields, and integers smaller than 32 bits, which C's variadic promotion makes fine as variadic arguments. The rest of this list is Windows only.
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
 - A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.

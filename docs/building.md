@@ -147,7 +147,7 @@ bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos
   out/build/mac-release/bin/bobTests
   out/build/mac-release/bin/bobc hello.bob && ./hello
   ```
-  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `--dll`, `-g`, `@[links:]` and records by value to C are refused, with the task that brings them.
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `--dll` and `-g` are refused, with the task that brings them. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON

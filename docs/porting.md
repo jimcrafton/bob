@@ -164,7 +164,7 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
 ### 3.4 macOS arm64
-`bobc` runs on a Mac and makes programs for it; 202 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §6). Still missing: records by value and small integers to C (refused, MX-07), `@[links:]`, `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. Still missing: `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
 - `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.
@@ -178,6 +178,8 @@ Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -p
 - `libSystem.tbd`: a stub with the names of the functions above. Linking needs no Xcode.
 - `macosHeapBlocks.cpp`: the block functions straight on `malloc`, for `bobrtHosted`, as `win64HeapBlocks.cpp`. `hosted/compileThreadPosix.cpp` has the thread that compile-time code runs on: a trap leaves it with `longjmp`, and one that runs too long can't be ended.
 - The class registry is the section `__DATA,__bobcls`, between `section$start$__DATA$__bobcls` and `section$end$__DATA$__bobcls`.
+
+In the compiler, `codegen/arm64Workarounds.cpp` keeps LLVM 23.1 from two mistakes on arm64: it loses fields of 4-byte records passed on the stack, and fails at `-O0` on large frames with a variable aligned past 16 bytes. Try without it when LLVM is updated: `tests/programs/runMacos/smallRecordArguments.bob` and `tests/cSignatureTests.cpp` show both.
 
 Build: with `bobc`, or alone from `src/runtime/macos` (building.md, "macOS"). Link: `ld64.lld -arch arm64 -platform_version macos 14.4 14.4 -dead_strip`, which also signs the program ad hoc, as arm64 requires (`driver/linker.cpp`, `buildMachOArguments`). LLVM adds Mach-O's leading underscore to C symbols.
 
@@ -194,7 +196,7 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 | Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux\|macos` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
 | Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. macOS: `ld64.lld` (`buildMachOArguments`), `libbobrt.a`, `libSystem.tbd` |
 | Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux, Darwin's for macOS |
-| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Only Windows x64 so far: for Linux and macOS, `Analyzer::refuseUnbuiltCType` refuses what would be passed wrongly. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
+| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Windows x64, and Apple's arm64 (`cPassingArm64`). `Analyzer::checkCTypes` refuses what would be passed wrongly: on Linux all of it so far, on macOS records with bit-fields. `tests/cSignatureTests.cpp` compares random signatures with clang. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
 | `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |

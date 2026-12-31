@@ -1500,6 +1500,19 @@ llvm::StructType* Generator::structType(const sema::RecordInfo* record)
     std::vector<unsigned> slots;
     // A union is its most aligned field padded to the union's size; every field is
     // reached at offset 0 through the union's address (unionField).
+    if (record->isUnion && !record->fields.empty() && shared_.target == TargetSystem::macos) {
+        // Its bytes as integers. The most aligned field's own type, below, may have padding, which a copy of the union
+        // by value drops, with what another field holds there. Windows and Linux still have that mistake.
+        const uint64_t align = sema::alignmentOf(record->type);
+        const uint64_t unit = std::min<uint64_t>(align, 8);
+        fields.push_back(llvm::ArrayType::get(builder_.getIntNTy(static_cast<unsigned>(unit * 8)), sema::sizeOf(record->type) / unit));
+        if (align > unit) {
+            fields.push_back(marker(align));
+        }
+        type->setBody(fields, false);
+        recordSlots_[record] = std::vector<unsigned>(record->fields.size(), 0);
+        return type;
+    }
     if (record->isUnion && !record->fields.empty()) {
         const sema::FieldInfo* widest = &record->fields[0];
         for (const sema::FieldInfo& field : record->fields) {

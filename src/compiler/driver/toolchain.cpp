@@ -6,6 +6,7 @@
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 
 #include <vector>
@@ -149,6 +150,28 @@ std::optional<std::string> Toolchain::findSdkLibrary(const std::string& fileName
         return std::nullopt;
     }
     return kitsLib + "/" + bestVersion + "/um/x64/" + fileName;
+}
+
+std::optional<std::string> Toolchain::findMacosSdkLibrary(const std::string& fileName, const std::string& sdkLibPath)
+{
+    std::vector<std::string> directories;
+    if (!sdkLibPath.empty()) {
+        directories.push_back(sdkLibPath);
+    }
+    if (std::optional<std::string> root = llvm::sys::Process::GetEnv("SDKROOT"); root && !root->empty()) {
+        directories.push_back(*root + "/usr/lib");
+    }
+    // Where xcode-select leads, to an Xcode or to the command line tools.
+    directories.push_back("/var/db/xcode_select_link/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib");
+    directories.push_back("/var/db/xcode_select_link/SDKs/MacOSX.sdk/usr/lib");
+    directories.push_back("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib");
+    for (const std::string& directory : directories) {
+        std::string candidate = joinPath(directory, fileName.c_str());
+        if (isFile(candidate)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const

@@ -57,6 +57,11 @@ void capMemoryAlignment(llvm::Module& module);
 // Mach-O has no COMDATs: its linker keeps one of each weak symbol, which is what link-once linkage makes there.
 void dropComdats(llvm::Module& module);
 
+// For macOS, last before machine code (arm64Workarounds.cpp). The first keeps LLVM from losing fields of a 4-byte
+// record; the second, for -O0, keeps it from failing on a large frame with a variable aligned past 16 bytes.
+void splitSmallArguments(llvm::Module& module);
+void alignLocalsInCode(llvm::Module& module);
+
 // Before optimizing: checks once, not for each element written, that an array isn't shared (uniqueArrays.cpp).
 void checkArraysOnce(llvm::Module& module);
 

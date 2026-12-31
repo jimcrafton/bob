@@ -36,7 +36,7 @@ using sema::TypeKind;
 struct CPassing {
     enum class Kind : uint8_t {
         direct,    // in its own LLVM type
-        asInteger, // a record of 1, 2, 4 or 8 bytes, as an integer of that size
+        coerced,   // a record whose bytes travel as `type`: an integer, or on arm64 also a few integers or reals
         indirect,  // any other record: a pointer to a copy (for a result: a hidden sret pointer)
     };
     Kind kind = Kind::direct;
@@ -53,6 +53,8 @@ struct CSignature {
     // A C variadic function: how many parameters are fixed (-1: all of them). The others
     // get C's default promotions (small integers and bool to int, real32 to double).
     int fixed = -1;
+    // Apple's arm64: integers under 32 bits are widened by the caller, or for a result by the callee.
+    bool widensIntegers = false;
 };
 
 // Stores of large aggregate values become memset/memcpy/memmove (codegenAggregates.cpp).
@@ -537,6 +539,8 @@ private:
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----
     CPassing cPassing(const Type* type);
+    CPassing cPassingArm64(const Type* type);
+    llvm::AllocaInst* cSlot(const Type* type, const CPassing& passing, const char* name);
     CSignature cSignature(const std::vector<const Type*>& params, const Type* result, int fixed = -1);
     llvm::Value* promoteVariadic(llvm::Value* value, const Type* type);
     void applyCAttributes(llvm::Function* function, const CSignature& signature);

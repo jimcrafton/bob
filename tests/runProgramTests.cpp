@@ -57,7 +57,6 @@ struct NotOnMacos {
 };
 
 constexpr NotOnMacos notOnMacos[] = {
-    {"payloadEnumsManaged", "MX-07", "'Big', a record by value in a C function's signature on macos"},
     {"hardware", "", "'Cpu cpuid:' needs an x86-64 processor"},
     {"trapInterruptBound", "", "'@[interrupt]' needs an x86-64 processor"},
 };

@@ -67,7 +67,7 @@ Tracks beside the phases, each with its own section in §2:
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
 | LX | Linux x86-64 | Under way: steps 0 to 3 are done; LX-12 is next, after TG-04 |
-| MX | macOS on Apple silicon | Under way: steps 0 to 3 are done; MX-07 is next |
+| MX | macOS on Apple silicon | Under way: steps 0 to 4 are done; MX-09 is next |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -433,7 +433,9 @@ From `bob-proposal-macos-port.md`, which has the tasks MX-01 to MX-11, their "Do
 - **Done 2026-12-30:** MX-01 (arm64 versions of the x86 instructions in the shared runtime) and MX-02 (`src/runtime/platform/macos`; building.md "macOS"). The runtime's 22 checks pass in debug and release, and its thread checks 100 times each.
 - **Done 2026-12-30:** MX-03 to MX-05: `bobc` builds and runs on macOS, `--target=macos`, and compile-time code there. 194 of the 205 `run` programs pass; the proposal's §5 says why the others can't yet.
 - **Done 2026-12-30:** MX-06, `bobTests` on macOS: 1025 pass in debug and release, and 35 are skipped, each with its reason. 202 of the 205 `run` programs run, the other three are listed (the proposal's §6).
-- **Next:** step 4, C calls by Apple's arm64 rules: MX-07.
+- **Done 2026-12-30:** MX-07 and MX-08, C calls by Apple's arm64 rules, `@[links:]`, and the generated test: 40,000 signatures agree with clang. 203 of the 205 `run` programs run (the proposal's §7).
+- **To decide:** a union copied by value can lose bytes on Windows and Linux; it's fixed on macOS only (the proposal's §7).
+- **Next:** step 5, ThreadSanitizer and a macOS part in `tools/check.py`: MX-09.
 
 ### Targets and build options (TG)
 From `bob-proposal-target-and-build-options.md`. Its decisions TD2 to TD6 are open.

@@ -41,8 +41,8 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It
 | 2 ✅ | MX-04 | `--target=macos`: arm64 code, Mach-O objects and archives, `ld64.lld`. x86-only messages (`port of:`, most of `Cpu`) are an error on arm64; `vectors` gets an arm64 square-root estimate |
 | 2 ✅ | MX-05 | Compile-time code: `hostedRuntime` for macOS (with LX-16). **Done when:** a hello world compiles, links and runs. **Met:** so do 194 of the 205 `run` programs (§5) |
 | 3 ✅ | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
-| 4 | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack |
-| 4 | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. Until then such signatures are `sema.unsupported` |
+| 4 ✅ | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack. Also `@[links:]` |
+| 4 ✅ | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. **Met** |
 | 5 | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports |
 | 6 | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
 | 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
@@ -83,3 +83,16 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
   `debugInfoTests.cpp` and `debuggerTests.cpp` aren't compiled there (MX-10).
 - **The heap kept too much.** A free chunk keeps its first page, and with 16 KB pages that was a quarter of a 64 KB chunk. A slot is now 16 pages: still 64 KB with 4 KB pages, 256 KB on macOS.
 - **`--explain-generics`** found no sizes, as Mach-O puts an underscore before every symbol.
+
+## 7. What step 4 found
+- **40,000 generated signatures agree with clang**, 10,000 from each of four seeds, each batch built with one side at `-O0` and the other optimized, then the other way (`tests/cSignatureTests.cpp`). bob calls C, C calls bob's exports, and some go through function pointers, blocks or variadic arguments. Every field is checked. Breaking any of four rules on purpose makes it fail. `bobTests` tries 1,000 each time; for more, set `BOB_C_SIGNATURES=10000` and `BOB_C_SEED`.
+- **`bobTests`:** 1038 pass in debug and in release, 33 are skipped. 203 of the 205 `run` programs run; `hardware` and `trapInterruptBound` need x86-64.
+- **Still refused** (`sema.unsupported`):
+  - records with bit-fields, by value or through a pointer: C lays them out in another way there;
+  - an empty record;
+  - a record with vectors as a variadic argument. clang (23.1, and Apple's 21) passes those at another place than its own `va_arg` reads, so there's nothing right to do.
+- **The check for bit-fields missed some.** A message on the program was checked before its records had their fields, so `pointer to:` such a record got through, on Linux too. All C types are now checked at the end.
+- **A union could lose bytes, on every system.** Its LLVM type was its most aligned field's, and copying it by value drops that field's padding, with what another field keeps there. In `@[union] record U { bytes: array of: uint8 by: [0 to: 7]; gap: Gap; }`, where `Gap` is a `uint8` and a `uint32`, 3 of the 8 bytes are lost. On macOS a union is now integers. **Windows and Linux still have the mistake**, as their output mustn't change for a port; the condition to drop is in `Generator::structType`.
+- **Two mistakes of LLVM 23.1 on arm64**, neither about C, are worked around in `codegen/arm64Workarounds.cpp`: an argument of a 4-byte record with small fields could lose all but the first, and at `-O0` a large frame with a variable aligned past 16 bytes could end `bobc`.
+- **clang aligns a 32-byte vector to 16** on Apple's arm64, bob to 32. C that shares a record with a `real32x8` or `real64x4` has to say `aligned(32)`.
+- **`@[links: "z"]`** finds `libz.tbd`, `.dylib` or `.a` beside the source or in `--module-path=`, then the SDK's `.tbd`. `links: "System"` gives all of libSystem, which the stub has only the runtime's part of.

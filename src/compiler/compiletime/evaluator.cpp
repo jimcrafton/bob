@@ -532,6 +532,7 @@ private:
             std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData)));
         if (hostSystem == TargetSystem::macos) {
             codegen::dropComdats(*module);
+            codegen::splitSmallArguments(*module);
         }
         std::string problems;
         llvm::raw_string_ostream stream(problems);

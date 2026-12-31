@@ -330,8 +330,15 @@ private:
     // A capture-free block literal where a C function is expected (design §6.6).
     // Reports what only an x86-64 processor has, when the target's is another. The code is checked as usual after it.
     void refuseX64Only(SourceRange range, const std::string& what);
-    // Reports a type that crosses to C on Linux or macOS in a way bob doesn't generate yet (LP §3.5).
-    bool refuseUnbuiltCType(const Node* node, const Type* type, bool isVariadic = false);
+    // Reports a type that crosses to C on Linux or macOS in a way bob doesn't generate (LP §3.5).
+    void noteCType(const Node* node, const Type* type, bool isVariadic = false);
+    void checkCTypes();
+    struct CTypeUse {
+        SourceRange range;
+        const Type* type;
+        bool isVariadic;
+    };
+    std::vector<CTypeUse> cTypeUses_;
     const Type* checkCFunctionLiteral(const BlockLiteral* block, const Type* cFunction);
     const Type* checkCFunctionInvoke(const Node* send, const Type* cFunction, const std::vector<Node*>& arguments);
     bool requireValueType(const Node* node, const Type* type);

@@ -96,6 +96,7 @@ endif()
 add_executable(bobTests
     ${bobWindowsTestSources}
     astTests.cpp
+    cSignatureTests.cpp
     docTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp

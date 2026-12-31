@@ -1192,23 +1192,69 @@ TEST_F(MacosTarget, SharedClassesAreRegisteredOnce)
     }
 }
 
-// Apple's arm64 passes these differently, and until bob does too they're refused (MX-07, MX-08).
-TEST_F(MacosTarget, UnfinishedCSignaturesAreRefused)
+// What bob can't pass as C does there. The rest is in cSignatureTests.cpp.
+TEST_F(MacosTarget, CSignaturesThatCantAgreeAreRefused)
 {
-    const auto errors = [&](const std::string& signature) {
-        return errorsOf(bob::TargetSystem::macos, "    record Pair { a: int64; b: int64; }\n"
-                                                  "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
-                                                  "    class C { @[extern: \"C\"" + signature + " }\n");
+    const auto errors = [&](const std::string& signature, bool inClass) {
+        const std::string message = "    @[extern: \"C\"" + signature + "\n";
+        return errorsOf(bob::TargetSystem::macos, (inClass ? "class C {\n" + message + "}\n" : message) +
+                                                      "    record Pair { a: int64; b: int64; }\n"
+                                                      "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
+                                                      "    record Holder { flags: Flags; }\n"
+                                                      "    record Nothing { }\n"
+                                                      "    record Lanes { v: real32x4; }\n");
     };
-    for (const char* signature : {"] msg f: (p: Pair);", "] msg f -> Pair;", "] msg f: (n: int8);", "] msg f -> uint16;",
-                                  "] msg f: (p: pointer to: Flags);", "] msg f: (g: cFunction { Pair -> int32 });"}) {
-        const std::string output = errors(signature);
-        EXPECT_NE(output.find("on macos, isn't supported yet"), std::string::npos) << signature << output;
-        EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+    const std::pair<const char*, const char*> refused[] = {
+        {"] msg f: (p: Flags);", "'Flags', a record with bit-fields, can't be in a C function's signature on macos"},
+        {"] msg f -> Holder;", "'Holder', a record with bit-fields"},
+        {"] msg f: (p: pointer to: Flags);", "a record with bit-fields"},
+        {"] msg f: (g: cFunction { Flags -> int32 });", "'Flags', a record with bit-fields"},
+        {"] msg f: (p: Nothing);", "'Nothing', an empty record"},
+        {", variadic: 1] msg f: (n: int32) p: (Lanes);", "'Lanes', a record with vectors, can't be a variadic argument on macos"},
+    };
+    // On the program too: its messages are read before the records have their fields.
+    for (const bool inClass : {true, false}) {
+        for (const auto& [signature, message] : refused) {
+            const std::string output = errors(signature, inClass);
+            EXPECT_NE(output.find(message), std::string::npos) << signature << output;
+            EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+            EXPECT_NE(output.find("1 error\n"), std::string::npos) << signature << output;
+        }
+        for (const char* signature : {"] msg f: (p: Pair) n: (int8) -> uint16;", "] msg f: (g: cFunction { Pair -> Pair });", "] msg f: (p: Lanes) -> Lanes;",
+                                      ", variadic: 1] msg f: (n: int32) p: (Pair);", "] msg f: (s: string) -> int64;"}) {
+            EXPECT_EQ(errors(signature, inClass), "") << signature;
+        }
     }
-    for (const char* signature : {"] msg f: (n: int32) -> int64;", "] msg f: (p: pointer to: Pair);", "] msg f: (s: string);"}) {
-        EXPECT_EQ(errors(signature), "") << signature;
+}
+
+// `@[links: "x"]`: libx.tbd, .dylib or .a in the source's folder or --module-path=, then the SDK's.
+TEST_F(MacosTarget, LinksFindLibraries)
+{
+    if (bob::hostSystem != bob::TargetSystem::macos) {
+        GTEST_SKIP() << "no runtime for macOS here";
     }
+    const std::string body = "{\n    @[extern: \"C\"] msg answer -> int32;\n    msg main: (args: array) -> int32 { return unsafe (self answer) - 42; }\n}\n";
+    write("missing.bob", "@[links: \"nowhere\"] program missing, 1.0.0\n" + body);
+    std::string output;
+    EXPECT_EQ(buildMacos("missing.bob", output), 1);
+    EXPECT_NE(output.find("this unit links 'nowhere', but there's no libnowhere.tbd, .dylib or .a in"), std::string::npos) << output;
+
+    // An archive, here one that bobc makes. Its interface is gone, so only the link can find it.
+    write("kit.bob", "module kit, 1.0.0\n{\n    interface { @[extern: \"C\"] msg answer -> int32 { return 42; } }\n}\n");
+    ASSERT_EQ(buildMacos("kit.bob", output), 0) << output;
+    llvm::sys::fs::remove(workPath("kit.bobi"));
+    write("app.bob", "@[links: \"kit\"] program app, 1.0.0\n" + body);
+    ASSERT_EQ(buildMacos("app.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+
+    if (!bob::driver::Toolchain::findMacosSdkLibrary("libz.tbd", "")) {
+        GTEST_SKIP() << "no macOS SDK on this machine";
+    }
+    write("zip.bob", "@[links: \"z\"] program zip, 1.0.0\n{\n    @[extern: \"C\", symbol: \"crc32\"] msg crc: (start: uint64) text: (string) count: (uint32) -> uint64;\n"
+                     "    msg main: (args: array) -> int32 { return if unsafe (self crc: 0 text: \"123456789\" count: 9) = 0xCBF43926 { 0 } else { 1 }; }\n}\n");
+    ASSERT_EQ(buildMacos("zip.bob", output), 0) << output;
+    EXPECT_EQ(output.find("warning"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("zip.exe")).exitCode, 0);
 }
 
 // Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.
@@ -3367,9 +3413,12 @@ TEST_F(Modules, PluginLoadedAtRunTime)
 // (int8/uint8 to int, real32 to double) and a string converted for a variadic argument.
 TEST_F(Modules, VariadicCFunction)
 {
-    BOB_ONLY_ON_WINDOWS("it calls msvcrt through @[links:], which on macOS is MX-07");
+    const std::string library = bob::hostSystem == bob::TargetSystem::windows ? "msvcrt" : "System";
+    if (library == "System" && !bob::driver::Toolchain::findMacosSdkLibrary("libSystem.tbd", "")) {
+        GTEST_SKIP() << "no macOS SDK on this machine";
+    }
     write("msvcrt.def", "LIBRARY msvcrt.dll\nEXPORTS\n    sprintf\n");
-    write("formats.bob", "@[links: \"msvcrt\"] program formats, 1.0.0\n{\n"
+    write("formats.bob", "@[links: \"" + library + "\"] program formats, 1.0.0\n{\n"
                          "    class Crt {\n"
                          "        @[extern: \"C\", variadic: 2] msg sprintf: (buffer: pointer to: uint8) format: (string) a: (int32) b: (real64) c: (string) "
                          "d: (uint8) e: (real32) f: (int8) -> int32;\n"

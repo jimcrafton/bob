@@ -1,0 +1,35 @@
+# expect-exit: 0
+# Records of 4 bytes with fields under 32 bits, in arguments past the registers: LLVM alone would lose all but the
+# first field (src/compiler/codegen/arm64Workarounds.cpp).
+program smallRecordArguments, 0.1.0
+{
+    record Pair { a: int16; b: int16; }
+    record Four { flag: bool; rest: array of: uint8 by: [0 to: 2]; }
+
+    msg many: (a: int64) b: (int64) c: (int64) d: (int64) e: (int64) f: (int64) g: (int64) h: (int64)
+        pair: (Pair) four: (Four) last: (Pair) times: (n: int64) -> int32 {
+        if n > 0 {
+            return self many: a b: b c: c d: d e: e f: f g: g h: h pair: pair four: four last: last times: n - 1;
+        }
+        mine := pair;
+        other := four;
+        end := last;
+        unsafe {
+            p := mine address;
+            q := other address;
+            r := end address;
+            check that: p.a = 5 and p.b = -77;
+            check that: q.flag and (q.rest at: 0) = 200 and (q.rest at: 2) = 9;
+            check that: r.a = -1 and r.b = 300;
+        }
+        return a asInt32;
+    }
+
+    msg main: (args: array) -> int32 {
+        four: Four;
+        four.flag := true;
+        four.rest at: 0 put: 200;
+        four.rest at: 2 put: 9;
+        return self many: 0 b: 2 c: 3 d: 4 e: 5 f: 6 g: 7 h: 8 pair: (Pair a: 5 b: -77) four: four last: (Pair a: -1 b: 300) times: 3;
+    }
+}

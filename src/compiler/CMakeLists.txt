@@ -43,6 +43,7 @@ add_library(bobCompiler STATIC
     codegen/codegenDebugTypes.cpp
     codegen/debugInfo.cpp
     codegen/natvis.cpp
+    codegen/arm64Workarounds.cpp
     codegen/uniqueArrays.cpp
     compiletime/evaluator.cpp
     driver/driver.cpp

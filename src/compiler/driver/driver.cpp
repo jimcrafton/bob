@@ -113,7 +113,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     std::string outputDirectory = directoryOf(outputPath);
     std::string sourceDirectory = directoryOf(options.inputPath);
     std::map<std::string, std::string> made;  // library name -> the .lib made this run
-    if (options.target != TargetSystem::windows) {
+    if (options.target == TargetSystem::linuxGnu) {
         // Only what gets linked matters: a module records its names for the program that imports it.
         const std::string* linked = nullptr;
         if (needs != nullptr && !isModule) {
@@ -123,8 +123,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
         }
         return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap " +
-                                                              (options.target == TargetSystem::macos ? "MX-07" : "LX-12") + "); " +
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LX-12); "
                                                               "pass the library's .a file");
     }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
@@ -156,10 +155,15 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             needs->links.push_back(name);
         }
     }
-    if (needs == nullptr) {
-        return std::nullopt;
+    const bool isMacos = options.target == TargetSystem::macos;
+    if (needs == nullptr || (isMacos && isModule)) {
+        return std::nullopt;   // a module there makes no import library: the program finds what it links
     }
 
+    // What `name` may be called in a folder: on macOS the kinds the system's linker takes, in its order.
+    auto fileNames = [&](const std::string& name) {
+        return isMacos ? std::vector<std::string>{"lib" + name + ".tbd", "lib" + name + ".dylib", "lib" + name + ".a"} : std::vector<std::string>{name + ".lib"};
+    };
     // A name's library: made this run; a .def beside the source, made fresh; else a .lib in
     // `directories` (an imported module's own directory first), then the Windows SDK.
     auto find = [&](const std::string& name, const std::vector<std::string>& directories, const std::string& who) -> std::optional<std::string> {
@@ -168,7 +172,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             return std::nullopt;
         }
         std::string def = joined(sourceDirectory, name + ".def");
-        if (who.empty() && llvm::sys::fs::exists(def)) {
+        if (!isMacos && who.empty() && llvm::sys::fs::exists(def)) {
             if (std::optional<std::string> error = make(def, name)) {
                 return error;
             }
@@ -177,16 +181,23 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
         }
         std::string searched;
         for (const std::string& directory : directories) {
-            std::string lib = joined(directory, name + ".lib");
-            if (llvm::sys::fs::exists(lib)) {
-                add(lib);
-                return std::nullopt;
+            for (const std::string& fileName : fileNames(name)) {
+                std::string lib = joined(directory, fileName);
+                if (llvm::sys::fs::exists(lib)) {
+                    add(lib);
+                    return std::nullopt;
+                }
             }
             searched += (searched.empty() ? "" : ", ") + directory;
         }
-        if (std::optional<std::string> sdk = Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
+        if (std::optional<std::string> sdk = isMacos ? Toolchain::findMacosSdkLibrary("lib" + name + ".tbd", options.sdkLibPath)
+                                                     : Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
             add(*sdk);
             return std::nullopt;
+        }
+        if (isMacos) {
+            return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no lib" + name + ".tbd, .dylib or .a in " +
+                   searched + ", and no lib" + name + ".tbd in the macOS SDK (pass the .a, or --sdk-lib-path=)";
         }
         return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no " + name + ".def next to " +
                (who.empty() ? options.inputPath : "it") + ", no " + name + ".lib in " + searched +

@@ -181,6 +181,12 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     }
 
     begin("machine code");
+    if (target == TargetSystem::macos) {
+        codegen::splitSmallArguments(module);
+        if (optLevel == 0) {
+            codegen::alignLocalsInCode(module);
+        }
+    }
     std::error_code ec;
     llvm::raw_fd_ostream out(objectPath, ec, llvm::sys::fs::OF_None);
     if (ec) {

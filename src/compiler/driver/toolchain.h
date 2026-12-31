@@ -29,6 +29,9 @@ public:
 
     static std::optional<std::string> findSdkKernel32(const std::string& sdkLibPath);
     // `user32.lib` …: in --sdk-lib-path, else the newest Windows SDK's um/x64.
+    // For macOS `libz.tbd` …: in --sdk-lib-path, else usr/lib of $SDKROOT, of the SDK that xcode-select chose, or of
+    // the command line tools'.
+    static std::optional<std::string> findMacosSdkLibrary(const std::string& fileName, const std::string& sdkLibPath);
     static std::optional<std::string> findSdkLibrary(const std::string& fileName, const std::string& sdkLibPath);
 
 private:

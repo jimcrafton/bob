@@ -488,7 +488,8 @@ const char* driverUsage()
            "  --linker=<path>         lld-link to use, or ld.lld for Linux (default: found at build time, then PATH)\n"
            "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib, or libbobrt.a and libc.so.6 for\n"
            "                          Linux (default: bobc's directory)\n"
-           "  --sdk-lib-path=<dir>    fallback directory holding the Windows SDK kernel32.lib\n"
+           "  --sdk-lib-path=<dir>    fallback directory holding the Windows SDK kernel32.lib;\n"
+           "                          for macOS, the libraries (.tbd) that @[links:] names\n"
            "  --version               print version and front end id\n"
            "  -h, --help              print this help\n";
 }

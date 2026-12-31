@@ -7,6 +7,8 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Support/Program.h>
 
+#include <algorithm>
+
 namespace bob::driver {
 
 // Position-independent, with every address resolved at start and then read-only. Its one library is the
@@ -37,7 +39,14 @@ std::vector<std::string> LinkJob::buildMachOArguments(const ToolchainPaths& path
     if (!debugInfo) {
         args.push_back("-S");   // the runtime's own
     }
-    args.insert(args.end(), objects.begin(), objects.end());
+    for (const std::string& object : objects) {
+        args.push_back(object);
+        // A library of the SDK's names others that are there too (Toolchain::findMacosSdkLibrary).
+        if (const size_t inSdk = object.find(".sdk/usr/lib/"); inSdk != std::string::npos && std::find(args.begin(), args.end(), "-syslibroot") == args.end()) {
+            args.push_back("-syslibroot");
+            args.push_back(object.substr(0, inSdk + 4));
+        }
+    }
     args.push_back(paths.runtimeLibrary);
     args.push_back(paths.libcStub);
     return args;
