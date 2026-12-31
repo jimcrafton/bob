@@ -120,6 +120,7 @@ New source files go in the `CMakeLists.txt` of their folder.
 | [porting.md](porting.md) | what another operating system or processor needs; the state of the Linux port |
 | [roadmap.md](roadmap.md) | phases, decisions and the backlog |
 | [project-tracker.xlsx](project-tracker.xlsx) | every task and its state |
+| [handoff.md](handoff.md) | where the work stands, for carrying on from another machine |
 
 ### Writing tools for bob
 | Document | What's in it |
