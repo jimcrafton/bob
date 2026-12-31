@@ -104,6 +104,7 @@ add_executable(bobTests
     memoryTests.cpp
     parserTests.cpp
     queryTests.cpp
+    referenceCountTests.cpp
     reflectionTests.cpp
     runProgramTests.cpp
     semanticTests.cpp

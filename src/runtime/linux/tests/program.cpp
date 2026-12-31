@@ -195,6 +195,37 @@ bool sendsReachTheirMethods()
     return derived.cache != nullptr && base.cache == nullptr;
 }
 
+// tests/referenceCountTests.cpp tests more of this, on Windows.
+bool countsStopAtTheLimit()
+{
+    static int destroyed = 0;
+    static BobClass counted = derived;
+    counted.destroy = [](void*) { ++destroyed; };
+    using Add = void* (*)(void*);
+    const Add ways[] = {[](void* object) { bobRetain(object); return object; }, &bobWeakLoad};
+    for (const Add add : ways) {
+        destroyed = 0;
+        auto* object = static_cast<BobObjectHeader*>(bobAllocObject(&counted));
+        object->refCount = 0x7FFFFFFE;
+        add(object);
+        const bool counts = object->refCount == 0x7FFFFFFF && (object->flags & bobObjectImmortal) == 0;
+        for (int i = 0; i < 5; ++i) {
+            add(object);
+        }
+        for (int i = 0; i < 10; ++i) {
+            bobRelease(object);
+        }
+        const bool stays = object->refCount == 0x80000000 && destroyed == 0;
+        object->flags = 0;
+        object->refCount = 1;
+        bobRelease(object);
+        if (!counts || !stays || destroyed != 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Two entries as generated code writes them (codegenReflection.cpp), with a zero, which the walk skips.
 struct Name {
     BobObjectHeader header;
@@ -979,6 +1010,9 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "classes")) {
         return !sendsReachTheirMethods() ? 1 : !classesAreListed() ? 2 : 0;
+    }
+    if (is(args[0], "counts")) {
+        return countsStopAtTheLimit() ? 0 : 1;
     }
     if (is(args[0], "files")) {
         return filesWork(args[1], is(args[2], "root"));

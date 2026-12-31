@@ -15,8 +15,8 @@ struct BobObjectHeader {
 
 // `flags` bits.
 enum : uint32_t {
-    // Compile-time constants (string literals) and stack objects: never retained,
-    // released or freed.
+    // Compile-time constants (string literals), stack objects, and objects whose
+    // count reached its limit: never retained, released or freed.
     bobObjectImmortal = 1,
     // Lives in a stack frame (an object placed by escape analysis, or a block's environment).
     bobObjectStack = 2,

@@ -139,6 +139,17 @@ volatile uint32_t* flagsOf(BobObjectHeader* header)
     return &header->flags;
 }
 
+// An object whose count gets here is never freed: retains and releases of it stop counting. Other threads
+// may still add to the count until they see the flag, hence the room above.
+constexpr uint32_t referenceLimit = 0x80000000;
+
+void stopCountingAtLimit(BobObjectHeader* header, uint32_t before)
+{
+    if (before >= referenceLimit - 1) {
+        atomic::fetchOr(flagsOf(header), bobObjectImmortal);
+    }
+}
+
 void freeObject(BobObjectHeader* header)
 {
     BobClass* cls = header->isa;
@@ -218,8 +229,12 @@ void bobPin(void* object)
 // releases `self` can't bring it back or destroy it a second time.
 void bobRetain(void* object)
 {
-    if (object != nullptr && (atomic::load(flagsOf(static_cast<BobObjectHeader*>(object))) & (bobObjectImmortal | bobObjectDestroyed)) == 0) {
-        atomic::fetchAdd(&static_cast<BobObjectHeader*>(object)->refCount, 1);
+    if (object == nullptr) {
+        return;
+    }
+    auto* header = static_cast<BobObjectHeader*>(object);
+    if ((atomic::load(flagsOf(header)) & (bobObjectImmortal | bobObjectDestroyed)) == 0) {
+        stopCountingAtLimit(header, atomic::fetchAdd(&header->refCount, 1));
     }
 }
 
@@ -283,6 +298,7 @@ void* bobWeakLoad(void* object)
     while (seen != 0) {
         uint32_t previous = atomic::compareExchange(count, seen, seen + 1);
         if (previous == seen) {
+            stopCountingAtLimit(header, seen);
             return object;
         }
         seen = previous;
