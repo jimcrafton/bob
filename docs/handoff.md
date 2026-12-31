@@ -5,18 +5,17 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 ## State
 - Nothing is half done.
 - `linux-port` is merged into `main` (`19f5782`): the Linux port's steps 0 to 3, LX-01 to LX-11, are done.
-- Phase 33 is under way. Done: P33-01 (`sema.unusedLocal`, `_ := …`), P33-10 (`--warnings-as-errors`), P33-02 (`sema.alwaysTraps`), P33-03 and P33-11 (the counts of strong and of weak references stop at a limit), P33-04 (the seed of the hashes), P33-07 (where `Library load:` looks for a bare name).
-- Last checks (2026-12-30, with P33-07; ThreadSanitizer with P33-04, the Linux sanitizers and fuzzing with P33-03): bobTests has 1513 tests, debug and release. With QEMU and the bundled Python missing, 5 of them are skipped and the rest pass. bobToolingTests 157/157 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
+- Phase 33 is under way. Done: P33-01 (`sema.unusedLocal`, `_ := …`), P33-10 (`--warnings-as-errors`), P33-02 (`sema.alwaysTraps`), P33-03 and P33-11 (the counts of strong and of weak references stop at a limit), P33-04 (the seed of the hashes), P33-07 (where `Library load:` looks for a bare name), P33-08 (the server's numbers).
+- Last checks (2026-12-30, with P33-08; ThreadSanitizer with P33-04, the Linux sanitizers and fuzzing with P33-03): bobTests has 1515 tests, debug and release. With QEMU and the bundled Python missing, 5 of them are skipped and the rest pass. bobToolingTests 157/157 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
 
 ## What comes next, in the user's order
 Decided 2026-12-30. One task at a time; stop and report after each.
 
-1. **P33-08**: range checks in `bobc --serve`.
-2. **P33-09**: the warning for a stored block that holds `self`.
-3. **TD2 to TD6** of `bob-proposal-target-and-build-options.md`, with the user: one at a time, with a recommendation each. Nothing of TG is built before they're answered.
-4. **TG-01, TG-02, TG-04, TG-06**, in that order. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
-5. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
-6. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+1. **P33-09**: the warning for a stored block that holds `self`.
+2. **TD2 to TD6** of `bob-proposal-target-and-build-options.md`, with the user: one at a time, with a recommendation each. Nothing of TG is built before they're answered.
+3. **TG-01, TG-02, TG-04, TG-06**, in that order. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
+4. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
+5. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
 ## Already decided for phase 33
 In `design.md` §13, "Phase 33 decisions". What was found while preparing them:

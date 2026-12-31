@@ -3,12 +3,14 @@
 #include "bob/tooling/version.h"
 
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <fcntl.h>
 #include <io.h>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -41,29 +43,38 @@ std::string stringParam(const json::Value& params, const char* name)
     return value.asString();
 }
 
-double numberParam(const json::Value& params, const char* name)
+// JSON's numbers are doubles, which hold every whole number up to this one.
+constexpr int64_t largestWhole = (int64_t{1} << 53) - 1;
+
+int64_t wholeNumber(const json::Value& value, const char* name, int64_t lowest, int64_t highest)
 {
-    const json::Value& value = member(params, name);
     if (!value.isNumber()) {
         throw RequestError{"serve.request", std::string("'") + name + "' must be a number"};
     }
-    return value.asNumber();
+    const double number = value.asNumber();
+    // Written so that NaN fails too.
+    if (!(number >= static_cast<double>(lowest) && number <= static_cast<double>(highest)) || number != std::floor(number)) {
+        throw RequestError{"serve.request", std::string("'") + name + "' must be a whole number from " + std::to_string(lowest) + " to " + std::to_string(highest)};
+    }
+    return static_cast<int64_t>(number);
 }
 
+// 0 when there is none, or something else than a number.
 int64_t versionParam(const json::Value& params)
 {
     const json::Value* value = params.find("version");
-    return value != nullptr && value->isNumber() ? static_cast<int64_t>(value->asNumber()) : 0;
+    return value != nullptr && value->isNumber() ? wholeNumber(*value, "version", -largestWhole, largestWhole) : 0;
+}
+
+uint32_t placeParam(const json::Value& params, const char* name)
+{
+    return static_cast<uint32_t>(wholeNumber(member(params, name), name, 1, std::numeric_limits<uint32_t>::max()));
 }
 
 Position positionParam(const json::Value& params)
 {
-    double line = numberParam(params, "line");
-    double column = numberParam(params, "column");
-    if (line < 1 || column < 1) {
-        throw RequestError{"serve.request", "'line' and 'column' start at 1"};
-    }
-    return Position{static_cast<uint32_t>(line), static_cast<uint32_t>(column)};
+    const uint32_t line = placeParam(params, "line");
+    return Position{line, placeParam(params, "column")};
 }
 
 json::Value toJson(const Range& range)
@@ -389,7 +400,8 @@ json::Value toJson(const Rename& rename)
     return result;
 }
 
-// The document a queued message changes, if it changes one.
+// The document a queued message changes, if it changes one: a refused message doesn't, and the diagnostics of the
+// change before it are still wanted.
 std::optional<std::string> changedPath(const json::Value& message)
 {
     const json::Value* method = message.find("method");
@@ -404,6 +416,15 @@ std::optional<std::string> changedPath(const json::Value& message)
     const json::Value* path = params->find("path");
     if (path == nullptr || !path->isString()) {
         return std::nullopt;
+    }
+    if (name != "close") {
+        try {
+            stringParam(*params, "text");
+            versionParam(*params);
+        }
+        catch (const RequestError&) {
+            return std::nullopt;
+        }
     }
     return Workspace::keyOf(path->asString());
 }

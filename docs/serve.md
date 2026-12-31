@@ -182,6 +182,10 @@ is the old format. The driver's own errors (`bobc: error: input file ... not fou
 `serve.parse` (a line that isn't JSON), `serve.request` (a missing or wrong param), `serve.unknownMethod`,
 `serve.unknownDocument` (a path that wasn't opened). An error never ends the server.
 
+Numbers are checked, not rounded or cut off: `line` and `column` are whole numbers from 1 to 4294967295 (a place past the
+end of the text is no error), and `version` is a whole number from -9007199254740991 to 9007199254740991, 0 when it's
+missing. Anything else is `serve.request`, and an `open` or `change` refused for it changes nothing.
+
 ## Not yet
 - Dispatch and effects views (B-5).
 - Incremental analysis: each change parses and analyzes the whole unit again. Each analysis also writes the interface

@@ -207,6 +207,73 @@ TEST(ServeServer, AnswersRequestsAndPushesDiagnostics)
     EXPECT_TRUE(lines[9].find("result")->isNull());
 }
 
+// P33-08: a number that doesn't fit is refused, not converted.
+TEST(ServeServer, RefusesNumbersOutOfRange)
+{
+    Workspace workspace;
+    bob::serve::Server server(workspace);
+    auto answer = [&](const std::string& line) {
+        std::vector<json::Value> out = server.handle(parsed(line), false);
+        return out.empty() ? json::Value() : out[0];
+    };
+    auto refusal = [](const json::Value& answered) {
+        const json::Value* error = answered.find("error");
+        return error == nullptr ? std::string() : error->find("code")->asString() + ": " + error->find("message")->asString();
+    };
+    auto change = [](const std::string& method, const std::string& version) {
+        return R"({"id": 1, "method": ")" + method + R"(", "params": {"path": "shop.bob", "text": "", "version": )" + version + "}}";
+    };
+    const std::string wrongVersion = "serve.request: 'version' must be a whole number from -9007199254740991 to 9007199254740991";
+    const char* const wrongVersions[] = {"1e300", "-1e300", "1.5", "9007199254740992", "9223372036854775808"};
+    for (const char* version : wrongVersions) {
+        EXPECT_EQ(refusal(answer(change("open", version))), wrongVersion) << version;
+        EXPECT_FALSE(workspace.isOpen("shop.bob")) << version;
+    }
+    ASSERT_EQ(refusal(answer(request(1, "open", document("shop.bob", kShop, 3)))), "");
+    for (const char* version : wrongVersions) {
+        EXPECT_EQ(refusal(answer(change("change", version))), wrongVersion) << version;
+        EXPECT_EQ(workspace.version("shop.bob"), 3) << version;
+    }
+    for (const char* method : {"definition", "hover", "complete", "references", "prepareRename", "rename"}) {
+        auto ask = [&](const std::string& line, const std::string& column) {
+            return refusal(answer(R"({"id": 1, "method": ")" + std::string(method) + R"(", "params": {"path": "shop.bob", "newName": "other", "line": )" + line +
+                                  R"(, "column": )" + column + "}}"));
+        };
+        for (const char* number : {"0", "-1", "0.5", "1.5", "4294967296", "4294967297", "1e300", "-1e300"}) {
+            EXPECT_EQ(ask(number, "1"), "serve.request: 'line' must be a whole number from 1 to 4294967295") << method << " " << number;
+            EXPECT_EQ(ask("1", number), "serve.request: 'column' must be a whole number from 1 to 4294967295") << method << " " << number;
+        }
+        EXPECT_EQ(ask("\"1\"", "1"), "serve.request: 'line' must be a number") << method;
+        // Past the end isn't an error.
+        EXPECT_EQ(ask("4294967295", "4294967295"), "") << method;
+        EXPECT_EQ(ask("1", "4294967295"), "") << method;
+        EXPECT_EQ(ask("1.0", "1e0"), "") << method;
+    }
+    for (const auto& [text, version] : {std::pair("9007199254740991", 9007199254740991), std::pair("-9007199254740991", -9007199254740991), std::pair("null", int64_t{0})}) {
+        EXPECT_EQ(refusal(answer(change("change", text))), "") << text;
+        EXPECT_EQ(workspace.version("shop.bob"), version) << text;
+    }
+    std::string error;
+    EXPECT_FALSE(json::parse("1e999", error)) << "no infinity";
+    EXPECT_FALSE(json::parse("NaN", error));
+}
+
+// The diagnostics of a change wait for a later one of the document, but not for one that's refused.
+TEST(ServeServer, RefusedChangeDoesntReplaceTheOneBefore)
+{
+    for (const std::string refused : {R"({"method": "change", "params": {"path": "shop.bob", "text": "", "version": 1e300}})",
+                                      R"({"method": "change", "params": {"path": "shop.bob", "version": 3}})"}) {
+        Workspace workspace;
+        const std::string input = request(0, "open", document("shop.bob", kShop, 1)) + request(0, "change", document("shop.bob", kShop, 2)) + refused + "\n";
+        const std::vector<json::Value> lines = runServer(input, workspace);
+        ASSERT_GE(lines.size(), 2u);
+        const json::Value& last = lines[lines.size() - 2];
+        EXPECT_EQ(last.find("method")->asString(), "diagnostics") << refused;
+        EXPECT_EQ(last.find("params")->find("version")->asNumber(), 2) << refused;
+        EXPECT_EQ(lines.back().find("params")->find("code")->asString(), "serve.request") << refused;
+    }
+}
+
 TEST(ServeServer, SourceGivesTheTextOfTheCore)
 {
     Workspace workspace;
