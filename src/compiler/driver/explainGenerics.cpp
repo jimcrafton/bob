@@ -91,7 +91,8 @@ bool explainGenerics(const sema::SemanticModel& model, const SourceFile& file, c
         llvm::Expected<llvm::object::SymbolRef::Type> type = symbol.getType();
         llvm::Expected<llvm::StringRef> name = symbol.getName();
         if (type && name && *type == llvm::object::SymbolRef::ST_Function && size > 0) {
-            functions.emplace(name->str(), size);
+            // Mach-O has an underscore before every symbol.
+            functions.emplace((object->getBinary()->isMachO() ? name->drop_front() : *name).str(), size);
         }
         llvm::consumeError(type.takeError());
         llvm::consumeError(name.takeError());

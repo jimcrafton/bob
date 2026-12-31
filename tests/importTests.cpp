@@ -2,6 +2,7 @@
 #include "import/headerImporter.h"
 #include "import/importNames.h"
 #include "import/metadataImporter.h"
+#include "hostSystem.h"
 
 #include <gtest/gtest.h>
 #include <llvm/Support/FileSystem.h>
@@ -244,6 +245,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_EQ(result.functionCount, 9);
     EXPECT_TRUE(has(bob, "@[links: \"sample\"] module sample, 1.0.0")) << bob;
 
+    BOB_ONLY_ON_WINDOWS("records by value to C on macOS are MX-07");
     write("sample.bob", bob);
     write("sample.def", result.libraries[0].defText);
     std::string output;

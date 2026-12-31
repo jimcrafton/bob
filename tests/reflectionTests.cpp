@@ -56,6 +56,9 @@ TEST(Reflection, MsgSendReachesMethodsThroughTheirThunks)
     std::unique_ptr<llvm::Module> module =
         bob::codegen::generateModule(parsed.unit, model, *context, (*jit)->getDataLayout().getStringRepresentation());
     module->setTargetTriple((*jit)->getTargetTriple());
+    if (bob::hostSystem == bob::TargetSystem::macos) {
+        bob::codegen::dropComdats(*module);
+    }
     ASSERT_FALSE(static_cast<bool>((*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(context)))));
 
     auto lookup = [&](const char* name) -> void* {

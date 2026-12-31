@@ -164,7 +164,7 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
 ### 3.4 macOS arm64
-`bobc` runs on a Mac and makes programs for it; 194 of the 205 `run` programs pass (`bob-proposal-macos-port.md`, §5). Still missing: records by value and small integers to C (refused, MX-07), `@[links:]`, `bobTests` (MX-06), `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+`bobc` runs on a Mac and makes programs for it; 202 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §6). Still missing: records by value and small integers to C (refused, MX-07), `@[links:]`, `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
 - `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.
@@ -232,7 +232,7 @@ The 9e rule (no allocation and no ARC in interrupt handlers) and freestanding `P
    - the AAPCS / RISC-V C ABI;
    - ELF output and linker scripts (a vector table at a fixed address, `.data` copied from flash, `.bss` zeroed by a reset handler);
    - `abi.h` layouts, which assume 8-byte pointers in places: object header, `BobClass` offsets, the 48-byte cache offset used by `msgSend`.
-2. **The allocator's page size.** `pageHeap.cpp` works in 64 KB slots (a 64 KB slot map, chunks of at least one slot, regions of at least one slot plus up to 60 KB of alignment slack), far more than many microcontrollers have. The page size and chunk size need to be per target, for example 256-byte pages and a 4 KB chunk, or a single fixed arena from the linker script.
+2. **The allocator's page size.** `pageHeap.cpp` works in slots of 16 pages, 64 KB with 4 KB pages (a 64 KB slot map, chunks of at least one slot, regions of at least one slot plus up to 60 KB of alignment slack), far more than many microcontrollers have. The page size and chunk size need to be per target, for example 256-byte pages and a 4 KB chunk, or a single fixed arena from the linker script.
 3. **Per-CPU hardware messages.**
    - **Cortex-M:** `Cpu` becomes `wfi`, `cpsid i`/`cpsie i`, `dsb`/`isb`. `@[interrupt]` needs no stub, because the hardware saves registers and handlers are plain AAPCS functions placed in the vector table.
    - **RISC-V:** `wfi`, `csrr`/`csrw`, and a stub that saves the caller-saved registers and ends in `mret`.

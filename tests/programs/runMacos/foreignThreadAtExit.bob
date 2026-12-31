@@ -1,0 +1,65 @@
+# expect-exit: 0
+# A thread of C's that's still there when the program ends, with values of its own: nothing waits for it.
+program foreignThreadAtExit, 1.0.0
+{
+    type Pause := cFunction { -> int32 };
+    type Body := cFunction { uint64 -> uint64 };
+    type OnSemaphore := cFunction { uint64 -> int64 };
+    type WaitOnSemaphore := cFunction { uint64, uint64 -> int64 };
+    type MakeSemaphore := cFunction { int64 -> uint64 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[threadLocal] names: array of: string;
+
+    # A function of libSystem's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0xFFFFFFFFFFFFFFFE name: name;   # RTLD_DEFAULT
+        check that: found <> 0;
+        return found;
+    }
+    # A semaphore of the system's own: macOS has no sem_init.
+    unsafe msg makeSemaphore -> uint64 {
+        make := MakeSemaphore fromValue: (self libc: "dispatch_semaphore_create");
+        check that: make <> nil;
+        made := make run: 0;
+        check that: made <> 0;
+        return made;
+    }
+    unsafe msg post: (semaphore: uint64) {
+        call := OnSemaphore fromValue: (self libc: "dispatch_semaphore_signal");
+        check that: call <> nil;
+        call run: semaphore;
+    }
+    # Whether it was posted before `timeout`: 0 is now, and `forEver` waits.
+    unsafe msg take: (semaphore: uint64) timeout: (timeout: uint64) -> bool {
+        call := WaitOnSemaphore fromValue: (self libc: "dispatch_semaphore_wait");
+        check that: call <> nil;
+        return (call run: [semaphore, timeout]) = 0;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    msg stay: (ready: uint64) {
+        names add: "kept " + ready printString;
+        unsafe {
+            self post: ready;
+            pause := Pause fromValue: (self libc: "pause");
+            check that: pause <> nil;
+            pause run;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            ready := self makeSemaphore;
+            self startThread: { [ready] foreignThreadAtExit stay: ready; return 0; } argument: ready;
+            check that: (self take: ready timeout: 0xFFFFFFFFFFFFFFFF);
+        }
+        t := { return 2; } start;
+        check that: t wait = 2;
+        return 0;
+    }
+}

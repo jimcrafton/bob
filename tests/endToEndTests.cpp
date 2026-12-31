@@ -3,11 +3,13 @@
 #include "driver/linker.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
+#include "hostSystem.h"
 
 #include <gtest/gtest.h>
 
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -15,9 +17,11 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 
@@ -52,7 +56,7 @@ protected:
     std::string workPath(const char* name) const
     {
         llvm::SmallString<260> path(workDir_);
-        llvm::sys::path::append(path, name);
+        llvm::sys::path::append(path, hostFile(name));
         return std::string(path);
     }
 
@@ -73,6 +77,8 @@ protected:
         RunResult result;
         std::string outPath = workPath("stdout.txt");
         std::string errPath = workPath("stderr.txt");
+        llvm::sys::fs::remove(outPath);   // LLVM empties a file that is there only on Windows
+        llvm::sys::fs::remove(errPath);
         llvm::StringRef outRef(outPath);
         std::optional<llvm::StringRef> redirects[] = {std::nullopt, outRef, withErrors ? std::optional<llvm::StringRef>(errPath) : std::nullopt};
         llvm::StringRef args[] = {exePath};
@@ -485,6 +491,7 @@ TEST_F(EndToEnd, PortsAndCpuMessagesAreFixedInlineAsm)
     for (int optLevel : {0, 2}) {
         bob::driver::DriverOptions options;
         options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/hardwareInstructions.bob";
+        options.target = bob::TargetSystem::windows;   // x86-64
         options.dumpLlvm = true;
         options.optLevel = optLevel;
         std::string output;
@@ -517,8 +524,17 @@ TEST_F(EndToEnd, PortsAndCpuMessagesAreFixedInlineAsm)
         }
     }
     // The asm text must assemble: build the executable (it is never run, the instructions are privileged).
+    // An object is enough elsewhere: only Windows has the runtime to link with.
+    bob::driver::DriverOptions options;
+    options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/hardwareInstructions.bob";
+    options.target = bob::TargetSystem::windows;
+    options.compileOnly = bob::hostSystem != bob::TargetSystem::windows;
+    options.outputPath = std::string(workDir_) + (options.compileOnly ? "/hardware.obj" : "/hardware.exe");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
     std::string diagnostics;
-    EXPECT_EQ(compile("hardwareInstructions.bob", workPath("hardware.exe"), diagnostics), 0) << diagnostics;
+    llvm::raw_string_ostream err(diagnostics);
+    bob::driver::Driver driver(err, err);
+    EXPECT_EQ(driver.run(options), 0) << diagnostics;
 }
 
 TEST_F(EndToEnd, LintWarnsAndFixesInPlace)
@@ -761,7 +777,8 @@ TEST_F(Modules, MakeBuildsImportedModulesInOrder)
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("geometry.bobi"), false, false, true);
     ASSERT_TRUE(static_cast<bool>(written));
     std::string interface = std::string((*written)->getBuffer());
-    EXPECT_NE(interface.find("built: \"O0 cpu=baseline profile=hosted reflect=invoke contracts=on traces=on compiler=" + std::string(bob::driver::compilerId()) + "\""), std::string::npos)
+    const std::string target = bob::hostSystem == bob::TargetSystem::windows ? "" : std::string(" target=") + bob::targetName(bob::hostSystem);
+    EXPECT_NE(interface.find("built: \"O0 cpu=baseline profile=hosted" + target + " reflect=invoke contracts=on traces=on compiler=" + std::string(bob::driver::compilerId()) + "\""), std::string::npos)
         << interface;
 
     // Nothing changed: nothing is compiled again.
@@ -854,7 +871,7 @@ TEST_F(LinuxTarget, ObjectsAndArchivesAreElf)
         EXPECT_NE(library.find("geometry.o/"), std::string::npos);
         EXPECT_NE(library.find("\x7F" "ELF"), std::string::npos);
         EXPECT_NE(readWork("geometry.bobi").find(" target=linux "), std::string::npos);
-        EXPECT_FALSE(llvm::sys::fs::exists(workPath("geometry.lib")));
+        EXPECT_FALSE(llvm::sys::fs::exists(workPath("") + "/geometry.lib"));
         EXPECT_FALSE(llvm::sys::fs::exists(workPath("libgeometry.bobi")));
     }
 
@@ -1015,7 +1032,7 @@ TEST_F(LinuxTarget, MakeKeepsTheProgramsObject)
                 options.unitOutputDir = workPath(folder.c_str());
                 if (parallel) {
                     options.jobs = 4;
-                    options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+                    options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
                 }
             });
         };
@@ -1058,6 +1075,160 @@ TEST_F(LinuxTarget, UnfinishedCSignaturesAreRefused)
                                   ", variadic: 1] msg f: (s: string) n: (n: int16);"}) {
         EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output)) << signature << output;
     }
+}
+
+// `--target=macos` (docs/bob-proposal-macos-port.md). Homebrew's LLVM makes arm64 code; Windows' build has x86-64 only.
+class MacosTarget : public LinuxTarget {
+protected:
+    void SetUp() override
+    {
+        LinuxTarget::SetUp();
+        std::string error;
+        if (bob::driver::targetDataLayout(bob::TargetSystem::macos, error).empty()) {
+            GTEST_SKIP() << error;
+        }
+    }
+
+    int buildMacos(const std::string& name, std::string& output, const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        return buildFor(bob::TargetSystem::macos, name, output, configure);
+    }
+
+    // The errors of a program with `declarations`, compiled for `target`; empty when there are none.
+    std::string errorsOf(bob::TargetSystem target, const std::string& declarations)
+    {
+        write("app.bob", "program app, 1.0.0\n{\n" + declarations + "    msg main: (args: array) -> int32 { return 0; }\n}\n");
+        std::string output;
+        const int code = buildFor(target, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; });
+        return code == 0 ? std::string() : output;
+    }
+};
+
+TEST_F(MacosTarget, ObjectsAndArchivesAreMachO)
+{
+    writeModuleProgram();
+    std::string output;
+    // 64-bit, little-endian, arm64.
+    const std::string machO("\xCF\xFA\xED\xFE\x0C\0\0\x01", 8);
+    for (int level : {0, 2}) {
+        ASSERT_EQ(buildMacos("app.bob", output,
+                             [&](bob::driver::DriverOptions& options) {
+                                 options.make = true;
+                                 options.compileOnly = true;
+                                 options.optLevel = level;
+                             }),
+                  0)
+            << output;
+        EXPECT_EQ(readWork("app.o").substr(0, 8), machO);
+        const std::string library = readWork("libgeometry.a");
+        EXPECT_EQ(library.substr(0, 8), "!<arch>\n");
+        EXPECT_NE(library.find("geometry.o"), std::string::npos);
+        EXPECT_NE(library.find(machO), std::string::npos);
+        EXPECT_NE(readWork("geometry.bobi").find(" target=macos "), std::string::npos);
+    }
+}
+
+// ld64.lld makes a program for macOS 14.4 that needs libSystem only, and signs it.
+TEST_F(MacosTarget, LinksWithLd64Lld)
+{
+    bob::driver::LinkJob job;
+    job.target = bob::TargetSystem::macos;
+    for (bool debugInfo : {false, true}) {
+        job.debugInfo = debugInfo;
+        const std::vector<std::string> args = job.buildArguments({});
+        EXPECT_EQ(std::count(args.begin(), args.end(), "-S"), debugInfo ? 0 : 1);
+    }
+
+    ASSERT_FALSE(llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/hello.ll", workPath("hello.ll")));
+    std::string output;
+    EXPECT_NE(buildMacos("hello.ll", output, [&](bob::driver::DriverOptions& options) { options.runtimeDir = workPath(""); }), 0);
+    EXPECT_NE(output.find("no bob runtime for macos: '"), std::string::npos) << output;
+    if (bob::hostSystem != bob::TargetSystem::macos) {
+        return;   // no runtime
+    }
+    ASSERT_EQ(buildMacos("hello.ll", output), 0) << output;
+    const std::string image = readWork("hello");
+    EXPECT_EQ(image.substr(0, 4), "\xCF\xFA\xED\xFE");
+    EXPECT_EQ(image.substr(12, 4), std::string("\x02\0\0\0", 4));   // MH_EXECUTE
+    EXPECT_NE(image.find("/usr/lib/libSystem.B.dylib"), std::string::npos);
+    EXPECT_EQ(image.find(".dylib", image.find("/usr/lib/libSystem.B.dylib") + 26), std::string::npos) << "another library";
+    llvm::StringRef args[] = {"/usr/bin/codesign", "--verify", "--strict", image};
+    const std::string path = workPath("hello");
+    args[3] = path;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait("/usr/bin/codesign", args), 0);
+}
+
+// As InvokeClassesAreInTheTargetsRegistry. Two units with one generic class: the linker keeps one entry of it.
+TEST_F(MacosTarget, SharedClassesAreRegisteredOnce)
+{
+    if (bob::hostSystem != bob::TargetSystem::macos) {
+        GTEST_SKIP() << "no runtime for macOS here";
+    }
+    write("kit.bob", "module kit, 1.0.0\n{\n    interface {\n"
+                     "        generic [T: type] { @[reflect: invoke] class Box { public { value: T?; } } }\n    }\n}\n");
+    write("other.bob", "module other, 1.0.0\nimport kit;\n{\n    interface { msg make { b: kit.Box of: int32; } }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport kit;\nimport other;\n{\n"
+                     "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n        b: kit.Box of: int32;\n        other make;\n"
+                     "        return if (Class named: \"kit.Box of: int32\") <> nil and (Class named: \"Box of: int32\") <> nil { 0 } else { 1 };\n    }\n}\n");
+    for (int level : {0, 2}) {
+        std::string output;
+        ASSERT_EQ(buildMacos("app.bob", output,
+                             [&](bob::driver::DriverOptions& options) {
+                                 options.make = true;
+                                 options.optLevel = level;
+                             }),
+                  0)
+            << output;
+        EXPECT_EQ(runExe(workPath("app")).exitCode, 0);
+        auto object = llvm::object::ObjectFile::createObjectFile(workPath("app"));
+        ASSERT_TRUE(static_cast<bool>(object)) << llvm::toString(object.takeError());
+        uint64_t bytes = 0;
+        for (const llvm::object::SectionRef& section : object->getBinary()->sections()) {
+            llvm::Expected<llvm::StringRef> name = section.getName();
+            ASSERT_TRUE(static_cast<bool>(name));
+            bytes += *name == "__bobcls" ? section.getSize() : 0;
+        }
+        EXPECT_EQ(bytes, 8u) << "-O" << level;
+    }
+}
+
+// Apple's arm64 passes these differently, and until bob does too they're refused (MX-07, MX-08).
+TEST_F(MacosTarget, UnfinishedCSignaturesAreRefused)
+{
+    const auto errors = [&](const std::string& signature) {
+        return errorsOf(bob::TargetSystem::macos, "    record Pair { a: int64; b: int64; }\n"
+                                                  "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
+                                                  "    class C { @[extern: \"C\"" + signature + " }\n");
+    };
+    for (const char* signature : {"] msg f: (p: Pair);", "] msg f -> Pair;", "] msg f: (n: int8);", "] msg f -> uint16;",
+                                  "] msg f: (p: pointer to: Flags);", "] msg f: (g: cFunction { Pair -> int32 });"}) {
+        const std::string output = errors(signature);
+        EXPECT_NE(output.find("on macos, isn't supported yet"), std::string::npos) << signature << output;
+        EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+    }
+    for (const char* signature : {"] msg f: (n: int32) -> int64;", "] msg f: (p: pointer to: Pair);", "] msg f: (s: string);"}) {
+        EXPECT_EQ(errors(signature), "") << signature;
+    }
+}
+
+// Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.
+TEST_F(MacosTarget, X64OnlyFeaturesAreRefused)
+{
+    const std::pair<const char*, const char*> cases[] = {
+        {"    msg f { a := Cpu cpuid: 1; check that: a.eax <> 0; }\n", "'Cpu cpuid:' needs an x86-64 processor, and macos runs on arm64"},
+        {"    msg f -> uint64 { return Cpu timestamp; }\n", "'Cpu timestamp' needs"},
+        {"    unsafe msg f: (p: port of: uint8) -> uint8 { return p contents; }\n", "a port's 'contents' needs"},
+        {"    unsafe msg f: (p: port of: uint8) { p contents := 1; }\n", "a port's 'contents :=' needs"},
+        {"    class K { @[interrupt, static] msg irq: (frame: pointer to: InterruptFrame) { } }\n", "'@[interrupt]' needs"},
+    };
+    for (const auto& [code, message] : cases) {
+        const std::string output = errorsOf(bob::TargetSystem::macos, code);
+        EXPECT_NE(output.find(message), std::string::npos) << code << output;
+        EXPECT_NE(output.find("[sema.notOnTarget]"), std::string::npos) << code << output;
+        EXPECT_NE(output.find("1 error\n"), std::string::npos) << output;
+        EXPECT_EQ(errorsOf(bob::TargetSystem::windows, code), "") << code;
+    }
+    EXPECT_EQ(errorsOf(bob::TargetSystem::macos, "    msg f { Cpu pause; }\n"), "");
 }
 
 // A module another bobc built may not fit this one's classes and runtime, whatever its interface says.
@@ -1115,6 +1286,7 @@ TEST_F(Modules, WarnsAboutAnImportAnotherCompilerBuilt)
 // A module built with --dll=bob stays a DLL when --make compiles it again, for the same reasons as any other.
 TEST_F(Modules, MakeKeepsBobDlls)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto writeApi = [&](const std::string& name, const std::string& answer) {
         write(name + ".bob", "module " + name + ", 1.0.0\n{\n    interface {\n        class Box { public { size: int32 := 1; } }\n"
                              "        msg answer -> int32 { return " + answer + "; }\n    }\n}\n");
@@ -1162,7 +1334,7 @@ TEST_F(Modules, MakeKeepsBobDlls)
                   options.optLevel = 2;
                   options.buildAll = true;
                   options.jobs = 4;
-                  options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+                  options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
               }),
               0)
         << output;
@@ -1189,7 +1361,7 @@ TEST_F(Modules, MakeCompilesModulesInParallel)
     std::string output;
     auto parallel = [&](bob::driver::DriverOptions& options) {
         options.jobs = 4;
-        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
         options.unitOutputDir = workPath("units");
         options.depFile = workPath("top.d");
     };
@@ -1251,7 +1423,7 @@ TEST_F(Modules, MakeBuildsAChain)
     auto configure = [&](const char* folder, unsigned jobs) {
         return [&, folder, jobs](bob::driver::DriverOptions& options) {
             options.jobs = jobs;
-            options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+            options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
             options.unitOutputDir = workPath(folder);
         };
     };
@@ -1410,7 +1582,7 @@ TEST_F(Modules, MakeFollowsCompileTimeCodeIntoModules)
             options.unitOutputDir = workPath(parallel ? "together" : "apart");
             if (parallel) {
                 options.jobs = 4;
-                options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+                options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
             }
         };
         const std::string folder = parallel ? "together/" : "apart/";
@@ -1442,7 +1614,7 @@ TEST_F(Modules, MakeFinishesAnInterruptedBuild)
     std::string output;
     const auto parallel = [&](bob::driver::DriverOptions& options) {
         options.jobs = 4;
-        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
     };
     ASSERT_EQ(make("app.bob", output, parallel), 0) << output;
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
@@ -1582,6 +1754,7 @@ TEST_F(Modules, ReflectionAcrossModules)
 // the program as any trap does.
 TEST_F(Modules, BobDllLinkedAtBuildTime)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -1675,7 +1848,7 @@ TEST_F(Modules, ExecutorOfALibrary)
                      "        shapes.deep.unused run: { async self other; };\n        return 0;\n    }\n}\n");
     write("off.bob", "program off\nimport shapes;\n{\n    msg main -> int32 { return (shapes plain: 1) asInt32; }\n}\n");
     std::string output;
-    for (const bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         ASSERT_EQ(buildWith("shapes.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
         const RunResult run = runExe(workPath("app.exe"));
@@ -1706,7 +1879,7 @@ TEST_F(Modules, ExecutorOfALibrary)
                       "            canvas.ui runUntilStopped;\n            return worker wait;\n        };\n"
                       "        check that: sum = 4 + 24;\n        return 0;\n    }\n}\n");
     write("offCanvas.bob", "program offCanvas\nimport canvas;\n{\n    msg f: (c: canvas.Canvas) -> int64 { return c width; }\n    msg main -> int32 { return 0; }\n}\n");
-    for (const bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         ASSERT_EQ(buildWith("canvas.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("draw.bob", false, output), 0) << output;
         const RunResult run = runExe(workPath("draw.exe"));
@@ -1789,7 +1962,7 @@ TEST_F(Modules, SettersCrossModules)
                      "        check that: f frame = \"label box\" and (meters read: l) = \"label box\";\n"
                      "        check that: b frame = \"set in the module\" and (meters read: b) = b frame;\n"
                      "        return 0;\n    }\n}\n");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("meters.bob", bobDll, output), 0) << output;
         llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("meters.bobi"));
@@ -1835,7 +2008,7 @@ TEST_F(Modules, AccessorOverridesCrossModules)
                      "        a legs := 5;\n        a legs incr;\n        plain legs incr;\n"
                      "        check that: a legs = 22 and plain legs = 5 and d wag = 1;\n"
                      "        return 0;\n    }\n}\n");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
@@ -1875,7 +2048,7 @@ TEST_F(Modules, ClassSideInheritanceCrossesModules)
                      "        if m <> nil {\n            check that: m say = \"dog Bo\";\n        }\n"
                      "        return 0;\n    }\n}\n");
     write("bad.bob", "program bad, 1.0.0\nimport zoo;\n{\n    msg main: (args: array) -> int32 { t := Tagged maybe: \"x\"; return 0; }\n}\n");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
@@ -1985,7 +2158,7 @@ import zoo;
     }
 }
 )bob");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
@@ -2076,7 +2249,7 @@ import sz;
     msg main: (args: array) -> int32 { return 0; }
 }
 )bob");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("sz.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("sa.bob", false, output), 0) << output;
@@ -2133,7 +2306,7 @@ import kz;
     }
 }
 )bob");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("kz.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("ka.bob", false, output), 0) << output;
@@ -2191,7 +2364,7 @@ TEST_F(Modules, NoallocCrossModules)
                      "    class Probe { public { c: Counter; } @[noalloc] msg poke -> int64 { return c count; } }\n"
                      "    class Meter implements Sink { msg put: (v: int64) { t := v printString; } }\n"
                      "    msg main: (args: array) -> int32 { return 0; }\n}\n");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         std::string output;
         ASSERT_EQ(buildWith("sensors.bob", bobDll, output), 0) << output;
         llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("sensors.bobi"));
@@ -2225,7 +2398,7 @@ TEST_F(Modules, ManagedPayloadEnumsCrossModules)
         bob::driver::Driver driver(out, out);
         return driver.run(options);
     };
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
         write("events.bob", std::string(bobDll ? "lib" : "module") +
                                 " events, 1.0.0\n{\n    interface {\n"
@@ -2286,7 +2459,7 @@ TEST_F(Modules, TuplesCrossModules)
         bob::driver::Driver driver(out, out);
         return driver.run(options);
     };
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
         write("shapes.bob", std::string(bobDll ? "lib" : "module") +
                                 " shapes, 1.0.0\n{\n    interface {\n"
@@ -2401,7 +2574,7 @@ import ui;
     msg main: (args: array) -> int32 { return 0; }
 }
 )bob");
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
         std::string output;
         ASSERT_EQ(buildWith("ui.bob", bobDll, output), 0) << output;
@@ -2591,6 +2764,9 @@ import ui;
         bool midDll;
     };
     for (const Form& form : {Form{"static modules", false, false}, Form{"bob DLLs", true, true}, Form{"a static module on a bob DLL", true, false}}) {
+        if ((form.uiDll || form.midDll) && !hostHasDlls) {
+            continue;
+        }
         SCOPED_TRACE(form.name);
         std::string output;
         ASSERT_EQ(buildWith("ui.bob", form.uiDll, 0, output), 0) << output;
@@ -2722,7 +2898,7 @@ import meters;
         bob::driver::Driver driver(out, out);
         return driver.run(options);
     };
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
         for (const auto& [module, program] : {std::pair<std::string, std::string>{"lib", "app"}, {"meters", "queue"}}) {
             std::string output;
@@ -2778,7 +2954,7 @@ TEST_F(Modules, DestroyCrossModules)
         bob::driver::Driver driver(out, out);
         return driver.run(options);
     };
-    for (bool bobDll : {false, true}) {
+    for (const bool bobDll : moduleForms()) {
         SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
         write("pool.bob", std::string(bobDll ? "lib" : "module") +
                               " pool, 1.0.0\n{\n    interface {\n"
@@ -2829,6 +3005,7 @@ TEST_F(Modules, DestroyCrossModules)
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.
 TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -2871,6 +3048,7 @@ TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
 // use the overrides it adds, and don't load when a class they depend on is laid out otherwise.
 TEST_F(Modules, NewVersionsOfBobDlls)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, int optLevel, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -3013,10 +3191,12 @@ import mid;
             write("base.bob", with(second, {{from, to}}));
             ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
             EXPECT_NE(output.find("warning: programs built with 'base' 1.1.0 may not work with this one: 'View'"), std::string::npos) << output;
+#ifdef _WIN32
             // Windows shows a message box otherwise.
             const UINT shown = SetErrorMode(SEM_FAILCRITICALERRORS);
             run = runExe(workPath("app.exe"));
             SetErrorMode(shown);
+#endif
             EXPECT_EQ(static_cast<uint32_t>(run.exitCode), 0xC0000139u) << run.stdOut;   // STATUS_ENTRYPOINT_NOT_FOUND
             EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 1);
             write("base.bob", second);
@@ -3028,6 +3208,7 @@ import mid;
 // --compare-interface: what a new version of a bob DLL may not change (P28-03).
 TEST_F(Modules, BreakingChangesOfBobDlls)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     const std::string first = R"bob(module kit, 1.2.0
 {
     interface {
@@ -3142,6 +3323,7 @@ TEST_F(Modules, BreakingChangesOfBobDlls)
 // both sides import, and `c new` makes them. A missing DLL fails with IoError notFound.
 TEST_F(Modules, PluginLoadedAtRunTime)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     write("pluginApi.bob", "lib pluginApi, 1.0.0\n{\n    interface {\n"
                            "        @[protocol] class Plugin { msg name -> string; msg run: (n: int64) -> int64; }\n    }\n}\n");
     write("doubler.bob", "lib doubler, 1.0.0\nimport pluginApi;\n{\n    implementation {\n"
@@ -3185,6 +3367,7 @@ TEST_F(Modules, PluginLoadedAtRunTime)
 // (int8/uint8 to int, real32 to double) and a string converted for a variadic argument.
 TEST_F(Modules, VariadicCFunction)
 {
+    BOB_ONLY_ON_WINDOWS("it calls msvcrt through @[links:], which on macOS is MX-07");
     write("msvcrt.def", "LIBRARY msvcrt.dll\nEXPORTS\n    sprintf\n");
     write("formats.bob", "@[links: \"msvcrt\"] program formats, 1.0.0\n{\n"
                          "    class Crt {\n"
@@ -3214,6 +3397,7 @@ TEST_F(Modules, VariadicCFunction)
 // (P26-03): the handle is closed then, and nothing of the DLL is called when the thread ends.
 TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
 {
+    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
     write("hand.bob", "module hand, 1.0.0\n"
                       "{\n"
                       "    interface {\n"
@@ -3270,6 +3454,7 @@ TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
 // values, given back when it ends. Unloading gives everything else back, so it can be done over and over.
 TEST_F(Modules, DllCalledFromManyThreads)
 {
+    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
     write("many.bob", "module many, 1.0.0\n"
                       "{\n"
                       "    @[threadLocal] calls := 0;\n"
@@ -3298,6 +3483,7 @@ TEST_F(Modules, DllCalledFromManyThreads)
         bob::driver::Driver driver(out, out);
         ASSERT_EQ(driver.run(options), 0) << output;
     }
+#ifdef _WIN32
     const std::string path = workPath("many.dll");
     using Work = int32_t (*)(int32_t);
     for (int round = 0; round < 3; ++round) {
@@ -3334,10 +3520,12 @@ TEST_F(Modules, DllCalledFromManyThreads)
         ASSERT_EQ(reinterpret_cast<Work>(GetProcAddress(library, "manyWork"))(1), 1) << round;
         FreeLibrary(library);
     }
+#endif
 }
 
 TEST_F(Modules, DllWithCExports)
 {
+    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
     write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface {\n"
                          "        record Point { x: int32; y: int32; }\n"
                          "        enum Mode : uint8 { add; multiply; }\n"
@@ -3464,6 +3652,7 @@ TEST_F(Modules, DllWithCExports)
 // unit or a .def input, and a module's links reach the programs that import it.
 TEST_F(Modules, ImportLibrariesFromDefFiles)
 {
+    BOB_ONLY_ON_WINDOWS(".def files describe Windows DLLs");
     std::string output;
     write("user32.def", "LIBRARY user32.dll\nEXPORTS\n    GetSystemMetrics\n");
     const std::string user32 = "    class User32 { @[extern: \"C\"] msg GetSystemMetrics: (index: int32) -> int32; }\n";
@@ -3621,8 +3810,8 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     ASSERT_EQ(build("useAsm.bob", output), 0) << output;
     EXPECT_EQ(runExe(workPath("useAsm.exe")).exitCode, 0);
 
-    EXPECT_NE(build("asmLib.bob", output, false, {"kernel32.lib"}), 0);
-    EXPECT_NE(output.find("a module's static library takes .obj files only"), std::string::npos) << output;
+    EXPECT_NE(build("asmLib.bob", output, false, {hostFile("kernel32.lib")}), 0);
+    EXPECT_NE(output.find("a module's static library takes " + std::string(bob::objectExtension(bob::hostSystem)) + " files only"), std::string::npos) << output;
 }
 
 // The stubs can't take a real interrupt in user mode, but iretq to the same
@@ -3637,6 +3826,7 @@ TEST_F(Modules, InterruptHandlersRunThroughTheirStubs)
     for (int optLevel : {0, 2}) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath("interrupts.bob");
+        options.target = bob::TargetSystem::windows;   // x86-64
         options.runtimeDir = BOB_TEST_RUNTIME_DIR;
         options.optLevel = optLevel;
         options.dumpLlvm = true;
@@ -3653,6 +3843,9 @@ TEST_F(Modules, InterruptHandlersRunThroughTheirStubs)
         EXPECT_NE(ir.find("cld\\0A\\09leaq 64(%rbp), %rcx"), std::string::npos) << ir;
         EXPECT_NE(ir.find("naked"), std::string::npos) << ir;
 
+        if (bob::hostSystem != bob::TargetSystem::windows) {
+            continue;   // it can't run here
+        }
         options.dumpLlvm = false;
         options.outputPath = workPath(optLevel == 0 ? "interrupts0.exe" : "interrupts2.exe");
         options.linkInputs = {BOB_TEST_INTERRUPT_OBJECT};
@@ -3670,6 +3863,7 @@ TEST_F(Modules, InterruptHandlersRunThroughTheirStubs)
 // bound object as self, ahead of the frame and error code.
 TEST_F(Modules, BoundInterruptHandlersRunThroughTheirStubs)
 {
+    BOB_ONLY_ON_WINDOWS("x86-64 interrupts");
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> source =
         llvm::MemoryBuffer::getFile(std::string(BOB_TEST_PROGRAMS_DIR) + "/boundInterrupts.bob");
     ASSERT_TRUE(static_cast<bool>(source));
@@ -3694,6 +3888,7 @@ TEST_F(Modules, BoundInterruptHandlersRunThroughTheirStubs)
 // An exported handler keeps its attribute in the interface; an importer takes its stub's address.
 TEST_F(Modules, InterruptHandlersInAnInterface)
 {
+    BOB_ONLY_ON_WINDOWS("x86-64 interrupts");
     std::string output;
     write("irqs.bob", "module irqs, 1.0.0\n{\n    interface {\n"
                       "        class Handlers { @[interrupt: 13, static] msg protection: (frame: pointer to: InterruptFrame) errorCode: (uint64) { } }\n"
@@ -4093,6 +4288,7 @@ TEST_F(Modules, GenericInterfaceRules)
 // A DLL may export a generic block, but not a class made from one: each side would have its own.
 TEST_F(Modules, GenericClassesAndBobDlls)
 {
+    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildDll = [&](const std::string& name, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -4869,6 +5065,8 @@ TEST_F(EndToEnd, ErrorReturnTraces)
         }
         std::string outPath = workPath("traces.out");
         std::string errPath = workPath("traces.err");
+        llvm::sys::fs::remove(outPath);   // as in runExe
+        llvm::sys::fs::remove(errPath);
         std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(outPath), llvm::StringRef(errPath)};
         llvm::StringRef args[] = {options.outputPath};
         std::string error;
@@ -4906,9 +5104,11 @@ TEST_F(EndToEnd, ConsoleFileAndClock)
         }
         std::string outPath = workPath("io.out");
         std::string errPath = workPath("io.err");
+        llvm::sys::fs::remove(outPath);   // as in runExe
+        llvm::sys::fs::remove(errPath);
         std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(input), llvm::StringRef(outPath), llvm::StringRef(errPath)};
         std::string directory(workDir_);
-        llvm::StringRef args[] = {options.outputPath, directory, "exclusive"};
+        llvm::StringRef args[] = {options.outputPath, directory, bob::hostSystem == bob::TargetSystem::windows ? "exclusive" : "shared"};
         std::string error;
         int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
         auto read = [](const std::string& path) {

@@ -521,7 +521,7 @@ How a heap object is laid out and allocated (`platform/common/pageHeap.cpp`, `co
 - **Every object has a 16-byte header:** class pointer, 32-bit reference count, 32-bit flags (immortal, weak count, destroyed). This is the price of type-checked dispatch, reflection, weak references and the leak report, and it stays. Unlike C and C++, the runtime always knows what a block holds.
 - **Small and medium blocks (up to 256 KB) have no block header of their own.**
   - **Size classes** are 16-byte steps up to 128 bytes, then four per power of two (160, 192, 224, 256, 320 …) up to 256 KB, 52 classes in all. A block wastes under a fifth of itself (the jemalloc/mimalloc scheme).
-  - **Chunks:** each class carves its blocks from chunks made of whole 64 KB slots (one slot, or enough for four blocks). Chunks are cut from 64 KB-aligned regions of 1 MB, growing to 16 MB as the program does.
+  - **Chunks:** each class carves its blocks from chunks made of whole 64 KB slots (256 KB on macOS, whose pages are 16 KB; one slot, or enough for four blocks). Chunks are cut from 64 KB-aligned regions of 1 MB, growing to 16 MB as the program does.
   - **The slot map:** one byte per 64 KB slot (per 4 GB window of addresses, a 64 KB table) says which class a slot's blocks belong to. Freeing a block, or asking its size, looks its class up there; no header is read.
   - **Fast paths:** a class hands out freed blocks first (a free list), then fresh ones from its current chunk (a bump pointer, so untouched memory stays untouched).
 - **Large blocks (over 256 KB)** are page runs of their own with a 16-byte header, straight from the page source. They grow in place where it can (`HeapReAlloc`).

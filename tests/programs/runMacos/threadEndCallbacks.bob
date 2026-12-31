@@ -1,0 +1,108 @@
+# expect-exit: 0
+# A C library's `pthread_key` destructor may call bob as a thread ends (docs/semantics.md "Threads that C
+# started"), on bob's threads and on C's, before bob's own clean-up and after it.
+program threadEndCallbacks, 1.0.0
+{
+    type Ended := cFunction { uint64 };
+    type Body := cFunction { uint64 -> uint64 };
+    type OnSemaphore := cFunction { uint64 -> int64 };
+    type WaitOnSemaphore := cFunction { uint64, uint64 -> int64 };
+    type MakeSemaphore := cFunction { int64 -> uint64 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "pthread_join"] msg join: (thread: uint64) result: (result: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "pthread_key_create"] msg createKey: (key: pointer to: uint64) ended: (ended: Ended) -> int32;
+    @[extern: "C", symbol: "pthread_setspecific"] msg set: (key: uint64) to: (value: uint64) -> int32;
+
+    # A function of libSystem's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0xFFFFFFFFFFFFFFFE name: name;   # RTLD_DEFAULT
+        check that: found <> 0;
+        return found;
+    }
+    # A semaphore of the system's own: macOS has no sem_init.
+    unsafe msg makeSemaphore -> uint64 {
+        make := MakeSemaphore fromValue: (self libc: "dispatch_semaphore_create");
+        check that: make <> nil;
+        made := make run: 0;
+        check that: made <> 0;
+        return made;
+    }
+    unsafe msg post: (semaphore: uint64) {
+        call := OnSemaphore fromValue: (self libc: "dispatch_semaphore_signal");
+        check that: call <> nil;
+        call run: semaphore;
+    }
+    # Whether it was posted before `timeout`: 0 is now, and `forEver` waits.
+    unsafe msg take: (semaphore: uint64) timeout: (timeout: uint64) -> bool {
+        call := WaitOnSemaphore fromValue: (self libc: "dispatch_semaphore_wait");
+        check that: call <> nil;
+        return (call run: [semaphore, timeout]) = 0;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    @[shareable] class Watcher {
+        public { gone: uint64 := 0; }
+        msg destroy { unsafe (threadEndCallbacks post: gone); }
+    }
+    @[threadLocal] watcher: Watcher?;
+    record Library { key: uint64; gone: uint64; }
+
+    # What the library's destructor does: ordinary work, and a value of the thread's own.
+    msg cleanUp: (gone: uint64) {
+        watcher := Watcher gone: gone;
+        words: array of: string;
+        for i in 1 to: 200 { words add: "a string that isn't kept inline " + i printString; }
+        check that: words count = 200;
+    }
+
+    msg begin: (at: uint64) {
+        unsafe {
+            library: pointer to: Library := at asPointer;
+            check that: (self set: library.key to: library.gone) = 0;
+        }
+    }
+
+    unsafe msg newKey -> uint64 {
+        key: uint64 := 0;
+        check that: (self createKey: key address ended: { [value] threadEndCallbacks cleanUp: value; }) = 0;
+        return key;
+    }
+
+    # Each thread's value is released: the destructor's own, however late it was made.
+    msg endThreads: (key: uint64) gone: (gone: uint64) {
+        library := Library key: key gone: gone;
+        unsafe {
+            at := library address asUIntPtr asUInt64;
+            for i in 1 to: 20 {
+                t := { self begin: at; return i; } startOnNewThread;
+                check that: t wait = i;
+                check that: (self take: gone timeout: 0xFFFFFFFFFFFFFFFF);
+            }
+            for i in 1 to: 20 {
+                thread := self startThread: { [at] threadEndCallbacks begin: at; return 0; } argument: at;
+                check that: (self join: thread result: 0) = 0;
+                check that: (self take: gone timeout: 0);
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            gone := self makeSemaphore;
+            # macOS goes by key too: this one comes before bob's, which it makes for the first C thread, and the next
+            # one after it.
+            before := self newKey;
+            self endThreads: before gone: gone;
+            after := self newKey;
+            check that: after > before;
+            self endThreads: after gone: gone;
+            check that: (self take: gone timeout: 0) isFalse;
+        }
+        return 0;
+    }
+}

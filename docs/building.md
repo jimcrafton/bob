@@ -141,12 +141,13 @@ The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.m
 ## macOS
 bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos-port.md`). It needs Xcode's command line tools, CMake 3.30 or later, and `brew install llvm lld ninja`. LLVM comes from `/opt/homebrew/opt/llvm`, or from `BOB_LLVM_ROOT` in the environment (`BOB_LLVM_DEBUG_ROOT` for a debug build; the same LLVM does for both here).
 
-- **`bobc` and `bobimport`**, with the runtime beside them (presets `mac-release` and `mac-debug`):
+- **`bobc`, `bobimport` and `bobTests`**, with the runtime beside them (presets `mac-release` and `mac-debug`):
   ```text
   cmake --preset mac-release && cmake --build --preset mac-release
+  out/build/mac-release/bin/bobTests
   out/build/mac-release/bin/bobc hello.bob && ./hello
   ```
-  `bobTests` and the benchmarks don't build there yet (MX-06). `--dll`, `-g`, `@[links:]` and records by value to C are refused, with the task that brings them.
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `--dll`, `-g`, `@[links:]` and records by value to C are refused, with the task that brings them.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON

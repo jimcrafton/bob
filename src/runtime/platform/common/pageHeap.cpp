@@ -11,7 +11,7 @@
 // "The object heap"). Shared by every platform that has a page source.
 //
 // - Small and medium blocks (up to 256 KB) have no header. They're carved from
-//   chunks of whole 64 KB slots inside 64 KB-aligned regions. A slot map with one
+//   chunks of whole slots (64 KB, or 256 KB with 16 KB pages) inside slot-aligned regions. A slot map with one
 //   entry per slot gives a block's size class and how far back its chunk starts.
 // - Classes are 16-byte steps up to 128, then four per power of two, so a block
 //   wastes under a fifth of itself.
@@ -38,8 +38,10 @@ using namespace bob::runtime;
 namespace atomic = bob::runtime::atomic;
 
 constexpr uint64_t pageSize = bob::abi::platformPageSize;
-constexpr uint64_t slotShift = 16;
-constexpr uint64_t slotSize = uint64_t(1) << slotShift;
+// A slot is 16 pages: a free chunk keeps its first page, which should stay a small part of it.
+constexpr uint64_t slotSize = pageSize * 16;
+constexpr uint64_t slotShift = slotSize == uint64_t(64) * 1024 ? 16 : 18;
+static_assert(slotSize == uint64_t(1) << slotShift);
 constexpr uint32_t classCount = 52;
 constexpr uint64_t largestClass = uint64_t(256) * 1024;
 constexpr uint32_t largeMagic = 0xB0B0B10Cu;
@@ -95,7 +97,7 @@ uint32_t classFor(uint64_t size)
     return 8 + (exponent - 7) * 4 + static_cast<uint32_t>((n >> (exponent - 2)) & 3);
 }
 
-// A chunk holds its header and a class's blocks: one 64 KB slot, or enough slots for four blocks.
+// A chunk holds its header and a class's blocks: one slot, or enough slots for four blocks.
 uint64_t chunkBytes(uint32_t sizeClass)
 {
     uint64_t needed = chunkHeaderSize + classSize(sizeClass) * 4;
@@ -148,7 +150,7 @@ uint64_t pooledCommitted = 0;
 // threshold works the same way).
 uint64_t poolKeep = uint64_t(4) << 20;
 
-// The slot map: per 4 GB window of addresses, a table of one entry per 64 KB slot,
+// The slot map: per 4 GB window of addresses, a table of one entry per slot,
 // `slots back to the chunk's start << 8 | class + 1` (0: not a chunk). Programs touch
 // few windows. A window, once published, never changes, so lookups need no lock.
 struct Window {
@@ -156,7 +158,9 @@ struct Window {
     uint32_t* entries;
 };
 constexpr uint32_t windowCount = 64;
-constexpr uint64_t windowTableBytes = (uint64_t(1) << 16) * sizeof(uint32_t);
+constexpr uint64_t windowSlots = (uint64_t(1) << 32) / slotSize;
+constexpr uint64_t windowTableBytes = windowSlots * sizeof(uint32_t);
+static_assert(windowTableBytes % pageSize == 0);
 Window windows[windowCount];
 volatile uint32_t windowsUsed = 0;
 Window* volatile lastWindow = nullptr;
@@ -191,7 +195,7 @@ uint32_t slotEntry(const void* block)
 {
     auto address = reinterpret_cast<uint64_t>(block);
     const uint32_t* entries = windowFor(address, false);
-    return entries != nullptr ? entries[(address >> slotShift) & 0xFFFF] : 0;
+    return entries != nullptr ? entries[(address >> slotShift) & (windowSlots - 1)] : 0;
 }
 
 Chunk* chunkOf(const void* block, uint32_t entry)
@@ -200,7 +204,7 @@ Chunk* chunkOf(const void* block, uint32_t entry)
     return reinterpret_cast<Chunk*>(slot - uint64_t(entry >> 8) * slotSize);
 }
 
-// Regions: 64 KB-aligned runs that chunks are cut from, growing as the program does.
+// Regions: slot-aligned runs that chunks are cut from, growing as the program does.
 uint8_t* regionNext = nullptr;
 uint8_t* regionEnd = nullptr;
 uint64_t regionTarget = uint64_t(1) << 20;
@@ -271,7 +275,7 @@ Chunk* newChunk(ThreadHeap* heap, uint32_t sizeClass)
         if (entries == nullptr) {
             return nullptr;
         }
-        entries[(address >> slotShift) & 0xFFFF] = i << 8 | (sizeClass + 1);
+        entries[(address >> slotShift) & (windowSlots - 1)] = i << 8 | (sizeClass + 1);
     }
     if (fresh) {
         regionNext += bytes;

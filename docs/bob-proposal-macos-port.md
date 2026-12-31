@@ -40,7 +40,7 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It
 | 2 ✅ | MX-03 | `bobc` built on macOS: CMake without MSVC, and what `src/compiler` and `src/import` assume about Windows |
 | 2 ✅ | MX-04 | `--target=macos`: arm64 code, Mach-O objects and archives, `ld64.lld`. x86-only messages (`port of:`, most of `Cpu`) are an error on arm64; `vectors` gets an arm64 square-root estimate |
 | 2 ✅ | MX-05 | Compile-time code: `hostedRuntime` for macOS (with LX-16). **Done when:** a hello world compiles, links and runs. **Met:** so do 194 of the 205 `run` programs (§5) |
-| 3 | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
+| 3 ✅ | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
 | 4 | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack |
 | 4 | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. Until then such signatures are `sema.unsupported` |
 | 5 | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports |
@@ -63,3 +63,23 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
 - **A trap in compile-time code** returns with `longjmp`. **A time limit** can't end the thread, so it's reported, no more compile-time code runs, and the thread goes when `bobc` does.
 - **Homebrew's LLVM** has every target, so `bobc` on a Mac also makes Windows and Linux objects (`-c`). Freestanding and UEFI programs need their runtime, which only MSVC builds.
 - **`bobimport`** builds and reads C headers, but as Windows' (`x86_64-pc-windows-msvc`): bindings for macOS headers need it to know the target. `3rdparty/winmd` has one change, for libc++.
+
+## 6. What step 3 found
+- **`bobTests` on an M4:** 1025 pass in debug and in release, 35 are skipped, none fails. 202 of the 205 `run` programs run at `-O0` and `-O2`.
+- **Programs that call the system** have a version of the same name in `tests/programs/runMacos`: `foreignThreadAtExit`, `foreignThreads`, `nativeHandles`, `threadEndCallbacks` and `threadOptions`. `externC`, `threadIds` and `trapForeignThread` use the one in `runLinux`.
+- **The exceptions** are in `notOnMacos` (`tests/runProgramTests.cpp`), with the error each has to fail with: `payloadEnumsManaged` (MX-07), and `hardware` and `trapInterruptBound`, which need x86-64. `MacosPrograms.ExceptionsAreRefused` fails once one compiles.
+- **The skipped tests** say why:
+
+| Tests | Why | Until |
+|---|---|---|
+| 10 | DLLs and bob DLLs. Tests that build a module both ways do the static one | MX-11 |
+| 2 | `@[links:]`, and records by value to C | MX-07 |
+| 7 | The freestanding runtime, which MSVC builds | |
+| 3 | x86-64 interrupts, `.def` files | |
+| 9 | The Windows SDK or its metadata | |
+| 3 | The runtime for Linux isn't built on a Mac | |
+| 1 | The Python module isn't built here | |
+
+  `debugInfoTests.cpp` and `debuggerTests.cpp` aren't compiled there (MX-10).
+- **The heap kept too much.** A free chunk keeps its first page, and with 16 KB pages that was a quarter of a 64 KB chunk. A slot is now 16 pages: still 64 KB with 4 KB pages, 256 KB on macOS.
+- **`--explain-generics`** found no sizes, as Mach-O puts an underscore before every symbol.
