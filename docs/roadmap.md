@@ -428,7 +428,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. A bare name has to be found beside the program too, as on Windows (P33-07): `dlopen` alone looks only in the system's directories and `LD_LIBRARY_PATH`. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
 
 ### Targets and build options (TG)
-From `bob-proposal-target-and-build-options.md`. TD2 is decided (2026-12-31, `design.md` §13); TD3 to TD6 are open.
+From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2 to TD6 on 2026-12-31 (`design.md` §13).
 
 | ID | Task | When |
 |---|---|---|
@@ -438,7 +438,7 @@ From `bob-proposal-target-and-build-options.md`. TD2 is decided (2026-12-31, `de
 | TG-04 | Platform folders, `.bobi` files included | Before LX step 4 |
 | TG-05 | `buildOption`, `--option=`, `--list-options` | With TG-01 to TG-04 |
 | TG-06 | Linux values for `Target`, and `sema.notOnTarget`. It was planned with LX-03, which is built without it | After TG-01 and TG-02 |
-| TG-07 | `--check-targets=`, comparing the versions of each platform module | After TG-04 and the Linux target |
+| TG-07 | `--check-targets=`, comparing the versions of each platform module by the rule of TD6, and run by `tools/check.py` | After TG-06 |
 
 ### Debugging (DBG)
 Steps 2 to 8 of `bob-proposal-debugging.md` §7, as DBG-2 to DBG-8. Step 1 is built (P12-38, P12-40).
@@ -535,7 +535,6 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | 40 | NB-8-1, dynamic values or splicing; the default reflection level | `bob-newui-port-plan.md`; design §8.1 |
 | 41 | The rule for stored blocks: its wording, and which existing APIs change | R31 §2a; semantics.md |
 | 44 | L2, L7, L5 with L3, L9 | RV §2 |
-| TG | TD3 to TD6; TD2 is decided (2026-12-31) | `bob-proposal-target-and-build-options.md` |
 | CS | What `--jobs=` means with threads in one unit; the everyday pipeline | R31 §3 C |
 
 The Linux port's decisions, LD1 to LD6, are in the table above; only LD6 is open.

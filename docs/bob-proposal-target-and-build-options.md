@@ -173,6 +173,8 @@ For each folder searched today, `import clipboard` looks in this order and takes
 5. `platform/<architecture>/`
 6. the folder itself, as today
 
+A match in 5 as well as in 2, 3 or 4, with none in 1, is an error (TD3, decided 2026-12-31): neither folder is more specific. The error names both files, and the one to use goes in `platform/<os>/<architecture>/`.
+
 ```
 app.bob                          # import clipboard;
 platform/windows/clipboard.bob
@@ -206,7 +208,7 @@ Building for Windows can't see that the Linux `clipboard` lacks a message. Two t
 - **`bobc --check-targets=windows,linux app.bob`** checks the program for each target in turn, without generating code. Errors name the target.
 - **`tools/check.py`** runs it before a push, so a missing message is found without a Linux machine.
 
-It also needs to compare the versions' exported interfaces, since a message nobody calls yet would otherwise go unnoticed. The comparison behind `--compare-interface` can do that. A message meant for one system only goes in a module with another name.
+It also needs to compare the versions' exported interfaces, since a message nobody calls yet would otherwise go unnoticed. The rule is TD6's (`design.md` §13): everything a caller can write must match. The comparison behind `--compare-interface` is a start, but too strict as it is: it rejects a `CLong` that differs and every message that uses it, as interfaces write aliases out. A message meant for one system only goes in a module with another name.
 
 ### 5.4 Output folders
 Modules' `.lib` and `.bobi` files go beside their source by default. Shared modules built for two targets would overwrite each other and be rebuilt every time. Use a folder per target: `--unit-output-dir=out/linux`.
@@ -220,7 +222,7 @@ Modules' `.lib` and `.bobi` files go beside their source by default. Shared modu
 bobc --make app.bob --option=layout.TRACE_LAYOUT=true --option=app.MAX_CLIENTS=500
 bobc --list-options app.bob
 ```
-- **Types:** `bool`, whole numbers, `string` and plain enums. The type is written, and the default is a literal or an enum member.
+- **Types:** `bool`, whole numbers, ranges of them (`1 to: 10000`), `string` and plain enums. `buildOption` without `constant` is an error with a fix-it (TD5). The type is written, and the default is a literal or an enum member.
 - **Mistakes are errors:** an unknown module or option, a wrong type, or a value out of range. The error lists the module's options.
 - **One value per build.** A module can't have different values for two importers.
 - **It's an ordinary constant otherwise,** so an `if` on it follows §4. `string` options work everywhere, but aren't part of deciding an `if`.
@@ -235,10 +237,10 @@ There's no built-in "is this a debug build". `-O` and `-g` are separate switches
 |---|---|---|
 | TD1 | Name of the built-in | **Decided:** `Target` |
 | TD2 | Which systems must a `case` without `else` cover? | **Decided 2026-12-31:** every member, as for any enum. Each name is added when its port arrives, so there's no special rule. (The first pick was to have all the names from the start, and to ask only for those this `bobc` can build for) |
-| TD3 | Folder order when several match | Most specific first (§5.1) |
-| TD4 | Is `@[noalloc]` checked in the unused side? | Yes, so a mistake shows on every target |
-| TD5 | `buildOption` as an attribute on a constant | Yes |
-| TD6 | Must versions of a platform module match exactly? | Yes, checked by `--check-targets` |
+| TD3 | Folder order when several match | **Decided 2026-12-31:** most specific first, and an error when a system's or family's folder and a processor's folder both match (§5.1) |
+| TD4 | Is `@[noalloc]` checked in the unused side? | **Decided 2026-12-31:** yes, so the promise is the same on every target and a mistake shows on each |
+| TD5 | `buildOption` as an attribute on a constant | **Decided 2026-12-31:** yes, written `@[constant, buildOption]`; ranges are allowed as a type too |
+| TD6 | Must versions of a platform module match exactly? | **Decided 2026-12-31:** in everything a caller can write, extra exports included, checked by `--check-targets`. What a type name stands for, a constant's value and private fields may differ (`design.md` §13) |
 
 ## 8. Left out, and why
 | Idea | Why |
@@ -257,7 +259,7 @@ S is a day or less, M a few days.
 | **TG-01** | `Target` with its enums, for Windows x64 and the three profiles | M | Every message in §3 has a test, at run time and compile time |
 | **TG-02** | Deciding conditions (§4.1), dropping the unused side, and one function for "not on this target" | M | At `-O0`, an unused side's C function isn't in the object file, and `File` in one is accepted in a freestanding program |
 | **TG-03** | Record the actual features for `--cpu=native` in `built:` | S | Stamps for two feature sets differ, and `--make` rebuilds |
-| **TG-04** | Platform folders (§5.1), `.bobi` files included | M | Each step of the order has a test, and so does the "found it for windows" error |
+| **TG-04** | Platform folders (§5.1), `.bobi` files included | M | Each step of the order has a test, and so do the tie error (TD3) and the "found it for windows" error |
 | **TG-05** | `buildOption`, `--option=`, `--list-options` | M | Each mistake in §6 has a test. Changing an option rebuilds only what depends on it |
 | **TG-06** | Linux values for `Target`, and `sema.notOnTarget` | S | With the Linux port's step 1 (LX-03) |
 | **TG-07** | `--check-targets=`, comparing the versions of each platform module | M | A message missing from the Linux version is reported on Windows |

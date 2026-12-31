@@ -13,8 +13,10 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 ## What comes next, in the user's order
 Decided 2026-12-30. One task at a time; stop and report after each.
 
-1. **TD3 to TD6** of `bob-proposal-target-and-build-options.md` (TD2 was decided 2026-12-31, `design.md` §13), with the user: one at a time, with a recommendation each. Nothing of TG is built before they're answered.
-2. **TG-01, TG-02, TG-04, TG-06**, in that order. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
+TD2 to TD6 are decided (2026-12-31, `design.md` §13), so nothing holds TG up but the merge.
+
+1. **Merge `mac-port` into `main`** (added by the user 2026-12-31), so that `Target` is built once for all three systems.
+2. **TG-01, TG-02, TG-04, TG-06, TG-07**, in that order (TG-07 added by the user 2026-12-31). TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
 3. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
 4. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
