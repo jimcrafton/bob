@@ -83,8 +83,9 @@ struct AnalyzeOptions {
     // The system the unit is compiled for (`bobc --target=`): an import compiled for another one is
     // `sema.otherTarget`, C signatures for Linux and macOS that bob can't pass yet are refused, and so is what the
     // target's processor hasn't. Empty, as in
-    // tools: neither is checked, and `Target` answers for Windows.
+    // tools: neither is checked, and `Target` and platform folders follow `assumedTarget`.
     std::optional<TargetSystem> target;
+    TargetSystem assumedTarget = TargetSystem::windows;
     // What `--cpu=` allows, for `Target`.
     TargetProcessor processor;
     // Interfaces by module name, used before any `.bobi` on disk.

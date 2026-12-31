@@ -29,7 +29,7 @@ for cls in unit.classes:
 
 ## What it does and doesn't do
 - **Parse and analyze, nothing more.** No code is generated and no compile-time code runs, so constants' values aren't available, though their uses are typed.
-- Imports are found next to the source file, then in `module_paths`, as with `bobc --module-path=`. They need their `.bobi` interfaces to exist, so build modules with `bobc` first.
+- Imports are found next to the source file, then in `module_paths`, as with `bobc --module-path=`, platform folders included (`semantics.md`, "Platform folders"): for the system of the file's own platform folder, else the one Python runs on. They need their `.bobi` interfaces to exist, so build modules with `bobc` first.
 - **Analysis always completes.** A unit with errors still has a (partial) model. Check `unit.ok` and `unit.diagnostics`.
 - **Read-only.** Nothing in the model can be changed from Python.
 - Every object keeps the analysis it came from alive, so values stay valid for as long as Python holds them.

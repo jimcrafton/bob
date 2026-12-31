@@ -39,6 +39,7 @@ add_library(bobSemantic STATIC
     analyzerConstantTraps.cpp
     analyzerUnused.cpp
     analyzerKeptBlocks.cpp
+    moduleSearch.cpp
     interfaceChanges.cpp
     interfaceWriter.cpp
     cHeaderWriter.cpp

@@ -97,7 +97,7 @@ void Analyzer::ensureBuiltinType(const std::string& name, const Node* where)
         }
         return;
     }
-    ensureThreadType(name, where);
+    ensureThreadType(name);
     ensureIoType(name, where);
 }
 

@@ -1,4 +1,5 @@
 #include "query.h"
+#include "moduleSearch.h"
 
 #include "ast/ast.h"
 #include "source/pathText.h"
@@ -56,7 +57,9 @@ std::shared_ptr<Session> Session::analyzeFile(const std::string& path, sema::Ana
     std::string directory = path;
     size_t slash = directory.find_last_of("/\\");
     directory = slash == std::string::npos ? "." : directory.substr(0, slash);
-    options.modulePaths.insert(options.modulePaths.begin(), directory);
+    const std::vector<std::string> folders = sema::importFolders(directory);
+    options.modulePaths.insert(options.modulePaths.begin(), folders.begin(), folders.end());
+    options.assumedTarget = sema::systemOfFile(path, options.assumedTarget);
     return analyzeSource(text.str(), path, std::move(options));
 }
 

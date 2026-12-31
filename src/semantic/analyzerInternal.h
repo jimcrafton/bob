@@ -1288,7 +1288,7 @@ private:
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
     // Creates ThreadOptions, its enums or NativeThread when `name` is one of them, unless the unit declares it.
-    void ensureThreadType(const std::string& name, const Node* where);
+    void ensureThreadType(const std::string& name);
     void makeThreadOptions();
     void makeNativeThread();
     // `nativeHandle` and `duplicateNativeHandle` of a task, of `Thread current` and of a NativeThread;

@@ -2,6 +2,7 @@
 // sections, name clashes between imports, and what an interface may expose.
 
 #include "analyzerInternal.h"
+#include "moduleSearch.h"
 #include "source/pathText.h"
 
 #include <algorithm>
@@ -230,10 +231,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     }
 
     // `core.io` -> core.io.bobi, in the importer's directory first, then the module paths.
-    std::vector<std::string> directories;
-    if (!directory.empty()) {
-        directories.push_back(directory);
-    }
+    std::vector<std::string> directories = directory.empty() ? std::vector<std::string>() : importFolders(directory);
     directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
     // An interface given as text (bobc --serve) first, then one pinned to a path (--make), then the search.
     const auto given = options_.interfaces.find(import->name);
@@ -244,17 +242,20 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
             found = pathFromUtf8(pinned->second);
         }
     }
-    for (const std::string& dir : directories) {
-        if (!found.empty()) {
-            break;
+    const ModulePlatform platform{options_.target.value_or(options_.assumedTarget), !options_.freestanding};
+    if (found.empty()) {
+        const FoundModule searched = findModule(import->name, directories, platform, ModuleFiles::interfaces);
+        if (!searched.rival.empty()) {
+            error(import->nameRange, "sema.ambiguousImport", rivalText(import->name, searched, platform));
+            return nullptr;
         }
-        std::filesystem::path candidate = pathFromUtf8(dir) / (import->name + ".bobi");
-        if (fileExists(candidate)) {
-            found = candidate;
-            break;
-        }
+        found = pathFromUtf8(searched.path);
     }
     if (found.empty()) {
+        if (const std::string others = otherPlatformsText(import->name, directories, platform); !others.empty()) {
+            error(import->nameRange, "sema.importNotFound", others);
+            return nullptr;
+        }
         std::string searched;
         for (const std::string& dir : directories) {
             searched += (searched.empty() ? "" : ", ") + dir;

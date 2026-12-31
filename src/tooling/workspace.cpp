@@ -1032,18 +1032,36 @@ int64_t Workspace::version(const std::string& path) const
     return impl_->document(path).version;
 }
 
-Workspace::Impl::Document* Workspace::Impl::provider(const std::string& name)
+sema::ModulePlatform Workspace::Impl::platformOf(const Document& document)
 {
-    const auto found = modules_.find(name);
-    return found == modules_.end() ? nullptr : &documents_.at(*found->second.rbegin());
+    return {sema::systemOfFile(document.path, hostSystem), document.options.profile != "freestanding" && document.options.profile != "uefi"};
+}
+
+// Of the open versions of a module, the one for the platform, as sema::findModule chooses among files.
+Workspace::Impl::Document* Workspace::Impl::provider(const std::string& name, const sema::ModulePlatform& platform)
+{
+    Document* best = nullptr;
+    int bestRank = 0;
+    if (const auto found = modules_.find(name); found != modules_.end()) {
+        for (const std::string& key : found->second) {
+            Document& document = documents_.at(key);
+            const std::optional<int> rank = sema::platformRank(document.path, platform);
+            if (rank && (best == nullptr || *rank <= bestRank)) {
+                best = &document;
+                bestRank = *rank;
+            }
+        }
+    }
+    return best;
 }
 
 std::vector<Workspace::Impl::Document*> Workspace::Impl::importedBy(const Document& document)
 {
     std::vector<Document*> result;
+    const sema::ModulePlatform platform = platformOf(document);
     for (const std::set<std::string>* names : {&document.imports, &document.extraImports}) {
         for (const std::string& name : *names) {
-            Document* imported = provider(name);
+            Document* imported = provider(name, platform);
             if (imported != nullptr && imported != &document) {
                 result.push_back(imported);
             }
@@ -1150,7 +1168,8 @@ std::shared_ptr<query::Session> Workspace::Impl::analyzeText(const Document& doc
 {
     sema::AnalyzeOptions options;
     size_t slash = document.path.find_last_of("/\\");
-    options.modulePaths.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
+    options.modulePaths = sema::importFolders(slash == std::string::npos ? "." : document.path.substr(0, slash));
+    options.assumedTarget = platformOf(document).system;
     options.modulePaths.insert(options.modulePaths.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
     sema::parseReflectLevel(document.options.reflectMax, options.reflectMax);
     options.freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
@@ -1168,13 +1187,13 @@ std::shared_ptr<query::Session> Workspace::Impl::analyzeText(const Document& doc
     return query::Session::analyzeSource(text, document.path, std::move(options));
 }
 
-std::set<std::string> Workspace::Impl::modulesOf(const query::Session& session, const std::set<const Document*>& reached,
+std::set<std::string> Workspace::Impl::modulesOf(const Document& document, const query::Session& session, const std::set<const Document*>& reached,
                                                  std::set<std::string>& missed)
 {
     std::set<std::string> loaded;
     for (const auto& module : session.model().modules) {
         loaded.insert(module->name);
-        const Document* open = provider(module->name);
+        const Document* open = provider(module->name, platformOf(document));
         if (open != nullptr && reached.count(open) == 0) {
             missed.insert(module->name);
         }
@@ -1187,7 +1206,7 @@ bool Workspace::Impl::analyze(Document& document, const Plan& plan)
     std::set<const Document*> reached;
     std::shared_ptr<query::Session> session = analyzeText(document, document.text, plan, reached);
     std::set<std::string> missed;
-    std::set<std::string> loaded = modulesOf(*session, reached, missed);
+    std::set<std::string> loaded = modulesOf(document, *session, reached, missed);
     const std::string key = keyOf(document.path);
     removeNames(key, document);
     document.loaded = std::move(loaded);
@@ -1226,7 +1245,7 @@ std::shared_ptr<query::Session> Workspace::Impl::analyzeCopy(Document& document,
             std::set<const Document*> reached;
             std::shared_ptr<query::Session> session = analyzeText(document, text, plan, reached);
             std::set<std::string> missed;
-            loaded = modulesOf(*session, reached, missed);
+            loaded = modulesOf(document, *session, reached, missed);
             const size_t known = document.extraImports.size();
             document.extraImports.insert(missed.begin(), missed.end());
             if (document.extraImports.size() == known) {
@@ -1314,7 +1333,10 @@ std::map<std::string, sema::InterfaceText> Workspace::Impl::interfacesFor(const 
         const size_t dot = interfacePath.find_last_of('.');
         const size_t slash = interfacePath.find_last_of("/\\");
         interfacePath = (dot != std::string::npos && (slash == std::string::npos || dot > slash) ? interfacePath.substr(0, dot) : interfacePath) + ".bobi";
-        result[other.moduleName] = sema::InterfaceText{interfacePath, *other.interfaceText, other.path};
+        // Files of two platforms can reach two versions of a module: the document's own platform decides.
+        if (result.count(other.moduleName) == 0 || provider(other.moduleName, platformOf(document)) == &other) {
+            result[other.moduleName] = sema::InterfaceText{interfacePath, *other.interfaceText, other.path};
+        }
     }
     return result;
 }
@@ -1357,16 +1379,12 @@ std::optional<Location> Workspace::Impl::inSource(const Document& document, cons
     std::string sourcePath = module.sourcePath;
     if (sourcePath.empty() || !fileExists(pathFromUtf8(sourcePath))) {
         sourcePath.clear();
-        std::vector<std::string> folders;
         const size_t slash = document.path.find_last_of("/\\");
-        folders.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
+        std::vector<std::string> folders = sema::importFolders(slash == std::string::npos ? "." : document.path.substr(0, slash));
         folders.insert(folders.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
-        for (const std::string& folder : folders) {
-            const std::filesystem::path candidate = pathFromUtf8(folder) / (module.name + ".bob");
-            if (fileExists(candidate)) {
-                sourcePath = utf8FromPath(candidate);
-                break;
-            }
+        const sema::FoundModule found = sema::findModule(module.name, folders, platformOf(document), sema::ModuleFiles::sourcesOrInterfaces);
+        if (found.path.size() > 4 && found.path.substr(found.path.size() - 4) == ".bob") {
+            sourcePath = found.path;
         }
     }
     if (sourcePath.empty()) {

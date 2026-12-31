@@ -953,7 +953,7 @@ The model is Object Pascal's units (design §11.5).
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
 **Importing**
-- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`) When the name is one of the unit's own namespaces (or a namespace inside one), the error says namespaces are opened with `use`.
+- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`), each with its platform folders first (below). When the name is one of the unit's own namespaces (or a namespace inside one), the error says namespaces are opened with `use`.
 - `import x, 1.4;` accepts 1.4.0 and later with the same major version (`sema.importVersion`).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
@@ -962,6 +962,33 @@ The model is Object Pascal's units (design §11.5).
 - **`sema.notOnTarget`** (MX-04): the target's processor doesn't have it. On macOS, whose processor is arm64: a port's `contents`, `@[interrupt]`, and every `Cpu` message but `pause`.
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
+
+**Platform folders (TG-04)**
+
+A module can have a version for each system or processor, in a folder named `platform`. `moduleSearch.cpp` chooses for the analyzer, `--make` and the tools alike.
+```text
+app.bob                          # import clipboard;
+platform/windows/clipboard.bob
+platform/linux/clipboard.bob
+platform/unix/paths.bob          # Linux and macOS share one
+```
+- **The order.** In each folder searched, the first of these that has the module is taken, before the next folder is looked at:
+  1. `platform/<os>/<architecture>/`
+  2. `platform/<os>/`
+  3. `platform/apple/`, for macOS
+  4. `platform/unix/`, for Linux and macOS
+  5. `platform/<architecture>/`
+  6. the folder itself
+- **The names** are the members of `TargetOs` and `TargetArchitecture`, in lower case: `windows`, `linux`, `macos`, `none`; `x64`, `arm64`. A freestanding or UEFI program looks in `platform/none/`, never in `platform/windows/`.
+- **A tie is an error, `sema.ambiguousImport`** (TD3): a module in 5 as well as in 2, 3 or 4, and not in 1. Neither folder is more specific. The error names both files; put the one to use in `platform/<os>/<architecture>/`.
+- **Which files count.** With `--make`, in each of these folders `name.bob`, else `name.bobi`. Without it, only `name.bobi`, so compile the version you mean first: one that isn't compiled is passed over.
+- **A file inside a platform folder** looks in the folder that holds `platform` first, platform folders included, and then in its own. So it can import shared modules, and gets the same version of a platform module as the rest of the program.
+- **Only for other systems:** `sema.importNotFound` says so: "there's no 'clipboard' for linux; found it for windows".
+- **The other versions aren't opened,** so their mistakes don't show, and their compile-time code doesn't run.
+- **`--make -v`** says which file each module is. With `--unit-output-dir=`, the versions share one `.lib` and `.bobi`: `--make` compiles the module again when the version it was built from isn't the one it now means.
+- **Tools** have no `--target=`. A document in a platform folder is for that system; any other is for the system the tool runs on. Of several open versions of a module, each document gets the one for its own system. A rename changes only the version it reaches.
+
+Tests: `PlatformFolders.*`, `ToolingOrder.OfAPlatformsVersionsTheRightOneIsMeant`.
 
 **Names**
 - An imported module's top-level names are used unqualified.
@@ -1427,7 +1454,7 @@ What the program is **built for**: `--target=`, `--profile=` and `--cpu=`. (`Cpu
 | `baseline` on macOS | `hasNeon`, `hasLse`, `hasCrc32`, `hasCrc32c`, `hasAes`, `hasSha`, `hasDotProduct`, `hasFp16`. `hasSve` and `hasSve2` are false |
 
 - **Modules:** a module's answers are those of its own build. `--make` builds every module for the same target and `--cpu=`, and builds one again when they change. With `native` it can't tell two machines apart yet (TG-03).
-- **In tools** there's no `--target=` or `--cpu=`: `Target` answers for Windows and x64's baseline, with the document's profile.
+- **In tools** there's no `--target=` or `--cpu=`: `Target` answers for the system of the document's platform folder, else the one the tool runs on, with the baseline processor and the document's profile.
 
 ## Conditions decided when compiling (TG-02)
 The compiler works out some conditions itself. The side that then never runs, the **unused side**, is checked but has no code, at any `-O`. So it may use what this target doesn't have. Checked in `analyzerDecided.cpp`.

@@ -204,6 +204,7 @@ sema::AnalyzeOptions optionsFrom(std::vector<std::string> modulePaths, bool free
     options.modulePaths = std::move(modulePaths);
     options.freestanding = freestanding;
     options.entrySymbol = std::move(entry);
+    options.assumedTarget = hostSystem;
     return options;
 }
 

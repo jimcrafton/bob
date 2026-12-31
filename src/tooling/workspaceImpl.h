@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bob/tooling/workspace.h"
+#include "moduleSearch.h"
 #include "query.h"
 #include "uses.h"
 
@@ -74,8 +75,10 @@ struct Workspace::Impl {
     };
 
     Document& document(const std::string& path);
-    // The open document `import name;` means, or null. Of two with one module name, the last by key.
-    Document* provider(const std::string& name);
+    // What a document is for: its platform folder's system, else this machine's.
+    static sema::ModulePlatform platformOf(const Document& document);
+    // The open document `import name;` means, or null. Of two as good for the platform, the last by key.
+    Document* provider(const std::string& name, const sema::ModulePlatform& platform = {hostSystem, true});
     std::vector<Document*> importedBy(const Document& document);
     // Its entries in `modules_` and `importers_`; removed before its names change and added after.
     void addNames(const std::string& key, const Document& document);
@@ -95,7 +98,7 @@ struct Workspace::Impl {
     std::shared_ptr<query::Session> analyzeText(const Document& document, const std::string& text, const Plan& plan,
                                                 std::set<const Document*>& reached);
     // The modules `session` read; `missed` gets the open ones not in `reached`.
-    std::set<std::string> modulesOf(const query::Session& session, const std::set<const Document*>& reached, std::set<std::string>& missed);
+    std::set<std::string> modulesOf(const Document& document, const query::Session& session, const std::set<const Document*>& reached, std::set<std::string>& missed);
     // The analysis of `text`, something else than the document's own, and in `loaded` the modules it read.
     std::shared_ptr<query::Session> analyzeCopy(Document& document, const std::string& text, std::set<std::string>& loaded);
     // `clean` with its analysis; null when there's none.

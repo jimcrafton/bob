@@ -9,13 +9,11 @@ namespace bob::sema::detail {
 
 namespace {
 
+// In the order of targetOsNames and targetArchitectureNames.
 enum class Os : uint8_t { windows, linux_, macos, none };
 enum class Architecture : uint8_t { x64, arm64 };
 enum class ProgramProfile : uint8_t { hosted, freestanding, uefi };
 
-// Only what this bobc can build for: a port adds its names (TD2, docs/design.md §13).
-constexpr const char* osNames[] = {"windows", "linux", "macos", "none"};
-constexpr const char* architectureNames[] = {"x64", "arm64"};
 constexpr const char* profileNames[] = {"hosted", "freestanding", "uefi"};
 
 Os osOf(TargetSystem system)
@@ -29,13 +27,13 @@ EnumInfo* Analyzer::targetEnum(const std::string& name)
 {
     if (name == "TargetOs") {
         if (model_.targetOsEnum == nullptr) {
-            model_.targetOsEnum = builtinEnum("TargetOs", osNames, std::size(osNames));
+            model_.targetOsEnum = builtinEnum("TargetOs", targetOsNames, std::size(targetOsNames));
         }
         return model_.targetOsEnum;
     }
     if (name == "TargetArchitecture") {
         if (model_.targetArchitectureEnum == nullptr) {
-            model_.targetArchitectureEnum = builtinEnum("TargetArchitecture", architectureNames, std::size(architectureNames));
+            model_.targetArchitectureEnum = builtinEnum("TargetArchitecture", targetArchitectureNames, std::size(targetArchitectureNames));
         }
         return model_.targetArchitectureEnum;
     }
@@ -54,7 +52,7 @@ std::optional<Analyzer::TypeConstant> Analyzer::targetAnswer(const std::string& 
     if (message == nullptr) {
         return std::nullopt;
     }
-    const TargetSystem system = options_.target.value_or(TargetSystem::windows);
+    const TargetSystem system = options_.target.value_or(options_.assumedTarget);
     const Os os = options_.freestanding ? Os::none : osOf(system);
     const bool isWindows = system == TargetSystem::windows;
     const std::string answer = resultType(*message, types_.target());

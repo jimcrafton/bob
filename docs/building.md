@@ -271,13 +271,14 @@ bobc --build-all app.bob                     # rebuild every module that has sou
 bobc --make --depfile=app.d app.bob          # also write a Makefile rule naming every file read (Ninja, CMake)
 bobc --make -v app.bob                       # or --verbose: say what is compiled and why, and what is up to date
 ```
-- **Finding modules.** `import geometry` looks in the importing file's directory, then in each `--module-path`, for `geometry.bob`, else `geometry.bobi`. A module with source can be rebuilt. One with only an interface (a shipped library, a `--dll=bob` lib) is used as it is.
+- **Finding modules.** `import geometry` looks in the importing file's directory, then in each `--module-path`, for `geometry.bob`, else `geometry.bobi`. In each of them, the platform folders come first (`platform/linux/geometry.bob`; `semantics.md`, "Platform folders"). `-v` says which file each module is. A module with source can be rebuilt. One with only an interface (a shipped library, a `--dll=bob` lib) is used as it is.
 - **What is out of date.** A module is compiled again when:
   - its `.lib` or `.bobi` is missing;
   - its source, or a `.def` it links, is newer than its `.lib`;
   - an interface it was compiled against now has another fingerprint, its imports' imports included (what would otherwise be `sema.staleModule`);
   - it imports a module it didn't before;
   - its compile-time code ran a module that was built again. The interface records which (`runs: "geometry"`, outside the fingerprint): a changed body there can change a constant here, with no interface saying so.
+  - it was built from another platform folder's version, which matters with `--unit-output-dir=`;
   - it was built with other options, or by another `bobc`. The interface records both as `built: "O2 cpu=baseline profile=hosted … compiler=e94ad2080872a082"`, outside the fingerprint. The compiler's id is a hash of the sources that decide a module's code: the front end, the code generator, `src/shared`, the runtime and the LLVM version (`cmake/compilerId.cmake`). Debug and release builds of the same sources have the same id.
 
   Fingerprints decide, not file times. A change to a module's implementation only rebuilds that module, and its `.bobi` is left untouched (`bobc` never rewrites an interface with the same text), so nothing that imports it is rebuilt.

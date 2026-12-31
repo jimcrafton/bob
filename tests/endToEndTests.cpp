@@ -1,6 +1,7 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
 #include "driver/linker.h"
+#include "moduleSearch.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "hostSystem.h"
@@ -1547,6 +1548,257 @@ TEST_F(LinuxTarget, DecidedByAnotherModulesConstants)
     EXPECT_EQ(object.find("onWindows"), std::string::npos);
     EXPECT_EQ(object.find("whenCounted"), std::string::npos);
     EXPECT_NE(object.find("onlyForOne"), std::string::npos);
+}
+
+class PlatformFolders : public LinuxTarget {
+protected:
+    // A module that says where it is, in `folder` of the work folder ("" for itself).
+    void writeVersion(const std::string& folder, const std::string& name = "clipboard", const std::string& imports = "")
+    {
+        llvm::sys::fs::create_directories(workPath(folder.c_str()));
+        write((folder.empty() ? "" : folder + "/") + name + ".bob",
+              "module " + name + ", 1.0.0\n" + imports + "{\n    interface { msg place -> string { return \"" + (folder.empty() ? "plain" : folder) + "\"; } }\n}\n");
+    }
+
+    void writeApp(const std::string& name = "clipboard")
+    {
+        write("app.bob", "program app, 1.0.0\nimport " + name + ";\n{\n    msg main: (args: array) -> int32 { Console printLine: " + name + " place; return 0; }\n}\n");
+    }
+
+    int makeFor(bob::TargetSystem target, std::string& output, const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        return buildFor(target, "app.bob", output, [&](bob::driver::DriverOptions& options) {
+            options.make = true;
+            options.verbose = true;
+            options.compileOnly = true;
+            if (configure) {
+                configure(options);
+            }
+        });
+    }
+
+    // The folder make mode took `name` from, with `/` between its parts.
+    std::string takenFrom(const std::string& output, const std::string& name = "clipboard")
+    {
+        const std::string start = "bobc: '" + name + "' is " + workPath("");
+        const size_t at = output.find(start);
+        if (at == std::string::npos) {
+            return "nowhere: " + output;
+        }
+        std::string file = output.substr(at + start.size(), output.find('\n', at) - at - start.size());
+        std::replace(file.begin(), file.end(), '\\', '/');
+        file.erase(0, file.find_first_not_of('/'));
+        const size_t slash = file.rfind('/');
+        return slash == std::string::npos ? "" : file.substr(0, slash);
+    }
+};
+
+TEST_F(PlatformFolders, TheMostSpecificWins)
+{
+    using bob::TargetSystem;
+    writeApp();
+    const std::pair<TargetSystem, std::vector<std::string>> orders[] = {
+        {TargetSystem::windows, {"platform/windows/x64", "platform/windows", ""}},
+        {TargetSystem::linuxGnu, {"platform/linux/x64", "platform/linux", "platform/unix", ""}},
+        {TargetSystem::windows, {"platform/windows/x64", "platform/x64", ""}},
+        {TargetSystem::linuxGnu, {"platform/x64", ""}},
+    };
+    for (const auto& [target, order] : orders) {
+        // From the least specific on, each one takes over from the one before; the others' never count.
+        llvm::sys::fs::remove_directories(workPath("platform"));
+        for (const char* other : {"platform/macos", "platform/apple", "platform/arm64", "platform/none", "platform/windows/arm64", "platform/linux/arm64"}) {
+            writeVersion(other);
+        }
+        for (auto folder = order.rbegin(); folder != order.rend(); ++folder) {
+            writeVersion(*folder);
+            std::string output;
+            ASSERT_EQ(makeFor(target, output), 0) << output;
+            EXPECT_EQ(takenFrom(output), *folder) << output;
+            // Without make mode, its interface is found the same way.
+            ASSERT_EQ(buildFor(target, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }), 0) << output;
+        }
+        // Interfaces without source, too.
+        for (const std::string& folder : order) {
+            llvm::sys::fs::remove(workPath((folder + (folder.empty() ? "" : "/") + "clipboard.bob").c_str()));
+        }
+        std::string output;
+        ASSERT_EQ(makeFor(target, output), 0) << output;
+        EXPECT_EQ(takenFrom(output), order.front()) << output;
+    }
+}
+
+TEST_F(PlatformFolders, NeitherASystemNorAProcessorIsMoreSpecific)
+{
+    using bob::TargetSystem;
+    writeApp();
+    writeVersion("");
+    writeVersion("platform/x64");
+    for (const char* rival : {"platform/linux", "platform/unix"}) {
+        writeVersion(rival);
+        std::string output;
+        ASSERT_EQ(buildLinux((std::string(rival) + "/clipboard.bob").c_str(), output), 0) << output;
+        ASSERT_EQ(buildLinux("platform/x64/clipboard.bob", output), 0) << output;
+        for (const bool isMake : {true, false}) {
+            EXPECT_EQ(makeFor(TargetSystem::linuxGnu, output, [&](bob::driver::DriverOptions& options) { options.make = isMake; }), 1) << output;
+            std::replace(output.begin(), output.end(), '\\', '/');
+            EXPECT_NE(output.find("'clipboard' is in both '"), std::string::npos) << output;
+            EXPECT_NE(output.find(std::string(rival) + "/clipboard.bob"), std::string::npos) << output;
+            EXPECT_NE(output.find("platform/x64/clipboard.bob"), std::string::npos) << output;
+            EXPECT_NE(output.find("put the one to use in platform/linux/x64"), std::string::npos) << output;
+            EXPECT_EQ(output.find("[sema.ambiguousImport]") != std::string::npos, !isMake) << output;
+        }
+        // Only the processor's is for Windows.
+        ASSERT_EQ(makeFor(TargetSystem::windows, output), 0) << output;
+        EXPECT_EQ(takenFrom(output), "platform/x64");
+        llvm::sys::fs::remove_directories(workPath(rival));
+    }
+    writeVersion("platform/linux");
+    writeVersion("platform/linux/x64");
+    std::string output;
+    ASSERT_EQ(makeFor(TargetSystem::linuxGnu, output), 0) << output;
+    EXPECT_EQ(takenFrom(output), "platform/linux/x64");
+}
+
+TEST_F(PlatformFolders, SaysWhichPlatformsHaveIt)
+{
+    using bob::TargetSystem;
+    writeApp();
+    writeVersion("platform/windows");
+    for (const bool isMake : {true, false}) {
+        const auto missing = [&](TargetSystem target, bob::driver::Profile profile) {
+            std::string output;
+            EXPECT_EQ(makeFor(target, output, [&](bob::driver::DriverOptions& options) {
+                          options.make = isMake;
+                          options.profile = profile;
+                      }),
+                      1);
+            EXPECT_NE(output.find("[sema.importNotFound]"), std::string::npos) << output;
+            return output;
+        };
+        using bob::driver::Profile;
+        std::string output = missing(TargetSystem::linuxGnu, Profile::hosted);
+        EXPECT_NE(output.find("there's no 'clipboard' for linux; found it for windows [sema"), std::string::npos) << output;
+        // Windows' object format doesn't make it a program for Windows.
+        output = missing(TargetSystem::windows, Profile::freestanding);
+        EXPECT_NE(output.find("there's no 'clipboard' for freestanding programs; found it for windows [sema"), std::string::npos) << output;
+        writeVersion("platform/macos/arm64");
+        writeVersion("platform/none");
+        output = missing(TargetSystem::linuxGnu, Profile::hosted);
+        EXPECT_NE(output.find("there's no 'clipboard' for linux on x64; found it for windows, macos on arm64 and freestanding programs"), std::string::npos) << output;
+        llvm::sys::fs::remove_directories(workPath("platform/macos"));
+        llvm::sys::fs::remove_directories(workPath("platform/none"));
+    }
+    // There, but not compiled: the ordinary error.
+    std::string output;
+    EXPECT_EQ(buildFor(TargetSystem::windows, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }), 1);
+    EXPECT_NE(output.find("can't find module 'clipboard': no clipboard.bobi in"), std::string::npos) << output;
+}
+
+TEST_F(PlatformFolders, TheirFilesImportWhatIsBesidePlatform)
+{
+    using bob::TargetSystem;
+    writeApp();
+    const std::string imports = "import common;\nimport handles;\n";
+    for (const char* folder : {"platform/unix", "platform/windows/x64"}) {
+        writeVersion(folder, "clipboard", imports);
+    }
+    writeVersion("", "common");
+    writeVersion("platform/unix", "handles");
+    writeVersion("platform/linux", "handles");
+    writeVersion("platform/windows", "handles");
+    std::string output;
+    // `handles` is the program's version of it, not the one beside the importer.
+    ASSERT_EQ(makeFor(TargetSystem::linuxGnu, output), 0) << output;
+    EXPECT_EQ(takenFrom(output), "platform/unix");
+    EXPECT_EQ(takenFrom(output, "handles"), "platform/linux");
+    EXPECT_EQ(takenFrom(output, "common"), "");
+    ASSERT_EQ(buildLinux("platform/unix/clipboard.bob", output), 0) << output;
+    ASSERT_EQ(makeFor(TargetSystem::windows, output), 0) << output;
+    EXPECT_EQ(takenFrom(output, "handles"), "platform/windows");
+    ASSERT_EQ(buildFor(TargetSystem::windows, "platform/windows/x64/clipboard.bob", output), 0) << output;
+}
+
+// Asked directly: only an LLVM with arm64 can build for macOS.
+TEST_F(PlatformFolders, MacosHasTwoFamilies)
+{
+    const bob::sema::ModulePlatform macos{bob::TargetSystem::macos, true};
+    const std::vector<std::string> folders = {workPath("")};
+    const auto found = [&] { return bob::sema::findModule("clipboard", folders, macos, bob::sema::ModuleFiles::sourcesOrInterfaces); };
+    writeVersion("platform/linux");
+    writeVersion("platform/x64");
+    EXPECT_EQ(found().path, "");
+    EXPECT_EQ(bob::sema::otherPlatformsText("clipboard", folders, macos), "there's no 'clipboard' for macos on arm64; found it for linux and x64");
+    int expectedRank = 5;
+    for (const std::string folder : {"", "platform/unix", "platform/apple", "platform/macos", "platform/macos/arm64"}) {
+        writeVersion(folder);
+        const bob::sema::FoundModule module = found();
+        EXPECT_EQ(bob::sema::platformPartOf(module.path), folder);
+        EXPECT_EQ(module.rival, "");
+        const std::optional<int> rank = bob::sema::platformRank(module.path, macos);
+        ASSERT_TRUE(rank);
+        EXPECT_LE(*rank, expectedRank) << folder;
+        expectedRank = *rank - 1;
+    }
+    llvm::sys::fs::remove_directories(workPath("platform/macos"));
+    writeVersion("platform/arm64");
+    EXPECT_EQ(bob::sema::platformPartOf(found().path), "platform/apple");
+    EXPECT_EQ(bob::sema::platformPartOf(found().rival), "platform/arm64");
+
+    using bob::TargetSystem;
+    EXPECT_EQ(bob::sema::systemOfFile("a/platform/apple/x.bob", TargetSystem::windows), TargetSystem::macos);
+    EXPECT_EQ(bob::sema::systemOfFile("a/platform/unix/x.bob", TargetSystem::macos), TargetSystem::macos);
+    EXPECT_EQ(bob::sema::systemOfFile("a/platform/linux/x64/x.bob", TargetSystem::windows), TargetSystem::linuxGnu);
+    EXPECT_EQ(bob::sema::systemOfFile("a/platforms/linux/x.bob", TargetSystem::windows), TargetSystem::windows);
+}
+
+// A searched folder is finished, its platform folders included, before the next one.
+TEST_F(PlatformFolders, ModulePathsHaveThemToo)
+{
+    using bob::TargetSystem;
+    writeApp();
+    writeVersion("libs/platform/windows");
+    writeVersion("libs");
+    writeVersion("more/platform/linux");
+    const auto withPaths = [&](bob::driver::DriverOptions& options) { options.modulePaths = {workPath("libs"), workPath("more")}; };
+    std::string output;
+    ASSERT_EQ(makeFor(TargetSystem::windows, output, withPaths), 0) << output;
+    EXPECT_EQ(takenFrom(output), "libs/platform/windows");
+    ASSERT_EQ(makeFor(TargetSystem::linuxGnu, output, withPaths), 0) << output;
+    EXPECT_EQ(takenFrom(output), "libs");
+}
+
+// All of a module's versions have one name in --unit-output-dir=.
+TEST_F(PlatformFolders, MakeNoticesAnotherVersion)
+{
+    writeApp();
+    writeVersion("platform/unix");
+    writeVersion("platform/linux");
+    writeVersion("");
+    const auto intoOut = [&](bob::driver::DriverOptions& options) { options.unitOutputDir = workPath("out"); };
+    std::string output;
+    ASSERT_EQ(makeFor(bob::TargetSystem::linuxGnu, output, intoOut), 0) << output;
+    ASSERT_EQ(makeFor(bob::TargetSystem::linuxGnu, output, intoOut), 0) << output;
+    EXPECT_NE(output.find("'clipboard' is up to date"), std::string::npos) << output;
+    for (const char* gone : {"platform/linux", "platform/unix"}) {
+        llvm::sys::fs::remove_directories(workPath(gone));
+        ASSERT_EQ(makeFor(bob::TargetSystem::linuxGnu, output, intoOut), 0) << output;
+        EXPECT_NE(output.find("compiling 'clipboard' (it was built from '"), std::string::npos) << output;
+    }
+    ASSERT_EQ(makeFor(bob::TargetSystem::linuxGnu, output, intoOut), 0) << output;
+    EXPECT_NE(output.find("'clipboard' is up to date"), std::string::npos) << output;
+}
+
+TEST_F(PlatformFolders, TheProgramRunsThisSystemsVersion)
+{
+    writeApp();
+    for (const char* folder : {"platform/windows", "platform/linux", "platform/macos", ""}) {
+        writeVersion(folder);
+    }
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    const RunResult result = runExe(workPath("app.exe"));
+    EXPECT_EQ(result.exitCode, 0);
+    EXPECT_NE(result.stdOut.find(std::string("platform/") + bob::targetName(bob::hostSystem)), std::string::npos) << result.stdOut;
 }
 
 // Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.

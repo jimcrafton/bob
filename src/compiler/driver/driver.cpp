@@ -9,6 +9,7 @@
 #include "driver/explainGenerics.h"
 #include "explainDispatch.h"
 #include "lint/lint.h"
+#include "moduleSearch.h"
 #include "driver/importLibrary.h"
 #include "driver/linker.h"
 #include "driver/natvisFile.h"
@@ -569,9 +570,7 @@ int Driver::runBobSource(const DriverOptions& options)
 
     sema::SemanticModel model;
     sema::AnalyzeOptions analyzeOptions;
-    llvm::SmallString<260> sourceDirectory(options.inputPath);
-    llvm::sys::path::remove_filename(sourceDirectory);
-    analyzeOptions.modulePaths.push_back(sourceDirectory.empty() ? "." : std::string(sourceDirectory));
+    analyzeOptions.modulePaths = sema::importFolders(directoryOf(options.inputPath));
     analyzeOptions.modulePaths.insert(analyzeOptions.modulePaths.end(), options.modulePaths.begin(), options.modulePaths.end());
     for (const auto& [name, interfacePath] : options.moduleInterfaces) {
         analyzeOptions.interfacePaths.emplace(name, interfacePath);
@@ -1050,7 +1049,7 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
             continue;
         }
         header.version = line.rsplit(", ").second.str();
-        // `key: "value"` pairs up to the closing `]`; the values hold no quotes.
+        // `key: "value"` pairs up to the closing `]`; only `source` has escapes.
         llvm::StringRef attributes = line.drop_front(2);
         while (true) {
             attributes = attributes.ltrim(" ,");
@@ -1060,6 +1059,9 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
             size_t colon = attributes.find(':');
             size_t open = colon == llvm::StringRef::npos ? colon : attributes.find('"', colon);
             size_t close = open == llvm::StringRef::npos ? open : attributes.find('"', open + 1);
+            while (close != llvm::StringRef::npos && (close - attributes.take_front(close).rtrim('\\').size()) % 2 == 1) {
+                close = attributes.find('"', close + 1);   // `\"`, in a path
+            }
             if (close == llvm::StringRef::npos) {
                 break;
             }
@@ -1072,6 +1074,12 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
             }
             else if (key == "built") {
                 header.built = value.str();
+            }
+            else if (key == "source") {
+                for (size_t i = 0; i < value.size(); ++i) {
+                    i += value[i] == '\\' && i + 1 < value.size() ? 1 : 0;
+                    header.source += value[i];
+                }
             }
             else if (key == "dll") {
                 header.dll = value.str();
@@ -1332,20 +1340,17 @@ private:
         }
 
         // The importer's directory, then the module paths: its source, else its interface.
-        std::vector<std::string> directories = {directory};
+        std::vector<std::string> directories = sema::importFolders(directory);
         directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
         Module module;
         module.name = name;
-        for (const std::string& searched : directories) {
-            if (std::string source = joined(searched, name + ".bob"); llvm::sys::fs::exists(source)) {
-                module.source = source;
-                break;
-            }
-            if (std::string interfacePath = joined(searched, name + ".bobi"); llvm::sys::fs::exists(interfacePath)) {
-                module.interfacePath = interfacePath;
-                break;
-            }
+        const sema::ModulePlatform platform{options_.target, !isFreestanding(options_)};
+        const sema::FoundModule found = sema::findModule(name, directories, platform, sema::ModuleFiles::sourcesOrInterfaces);
+        if (!found.rival.empty()) {
+            error(sema::rivalText(name, found, platform));
+            return notFound;
         }
+        (llvm::sys::path::extension(found.path) == ".bob" ? module.source : module.interfacePath) = found.path;
         if (module.source.empty() && module.interfacePath.empty() && !options_.unitOutputDir.empty()) {
             if (std::string interfacePath = joined(options_.unitOutputDir, name + ".bobi"); llvm::sys::fs::exists(interfacePath)) {
                 module.interfacePath = interfacePath;
@@ -1353,6 +1358,9 @@ private:
         }
         if (module.source.empty() && module.interfacePath.empty()) {
             return notFound;
+        }
+        if (options_.verbose) {
+            err_ << "bobc: '" << name << "' is " << (module.source.empty() ? module.interfacePath : module.source) << "\n";
         }
         if (module.source.empty()) {
             module.libraryPath = joined(directoryOf(module.interfacePath), linkedLibraryName(options_.target, name, readInterfaceHeader(module.interfacePath).dll));
@@ -1437,6 +1445,10 @@ private:
         InterfaceHeader header = readInterfaceHeader(module.interfacePath);
         if (!header.found) {
             return "'" + module.interfacePath + "' isn't an interface";
+        }
+        // With --unit-output-dir=, each platform's version of a module has the same `.lib`.
+        if (!header.source.empty() && sema::platformPartOf(header.source) != sema::platformPartOf(module.source)) {
+            return "it was built from '" + header.source + "'";
         }
         const auto [builtOptions, builtBy] = llvm::StringRef(header.built).split(" compiler=");
         if (builtBy != compilerId()) {

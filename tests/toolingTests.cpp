@@ -280,6 +280,29 @@ TEST(ToolingOrder, OfTwoWithOneNameTheLastPathWins)
     }
 }
 
+// Of the versions of a platform module, each document gets its own platform's (docs/semantics.md "Platform folders").
+TEST(ToolingOrder, OfAPlatformsVersionsTheRightOneIsMeant)
+{
+    const std::string host = bob::targetName(bob::hostSystem);
+    const std::string other = host == "linux" ? "windows" : "linux";
+    const auto in = [](const std::string& system, const char* name) { return kFolder + "platform/" + system + "/" + name + ".bob"; };
+    const std::string app = pathOf("app");
+    for (const bool hostFirst : {false, true}) {
+        Workspace workspace;
+        workspace.open(app, programText("shapes"), 1);
+        workspace.open(in(hostFirst ? host : other, "shapes"), moduleText("shapes", {}, hostFirst ? "size" : "late"), 1);
+        workspace.open(in(hostFirst ? other : host, "shapes"), moduleText("shapes", {}, hostFirst ? "late" : "size"), 1);
+        workspace.open(pathOf("shapes"), moduleText("shapes", {}, "plain"), 1);
+        workspace.open(in(other, "user"), programText("shapes", "late"), 1);
+        EXPECT_EQ(answersOf(workspace, app), "");
+        EXPECT_EQ(answersOf(workspace, in(other, "user")), "") << "a file of the other platform gets that one's";
+        workspace.close(in(host, "shapes"));
+        EXPECT_NE(answersOf(workspace, app), "") << "the plain folder's";
+        workspace.close(pathOf("shapes"));
+        EXPECT_NE(answersOf(workspace, app).find("sema.importNotFound"), std::string::npos) << "the other platform's doesn't count";
+    }
+}
+
 using Paths = std::vector<std::string>;
 
 TEST(ToolingChanges, ReturnTheDocumentsThatImportThem)

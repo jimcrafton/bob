@@ -169,7 +169,7 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
     }
 }
 
-void Analyzer::ensureThreadType(const std::string& name, const Node* where)
+void Analyzer::ensureThreadType(const std::string& name)
 {
     if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment" && name != "NativeThread") {
         return;

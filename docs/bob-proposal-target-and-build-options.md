@@ -1,6 +1,6 @@
 # bob — proposal: `Target`, platform modules and build options
 
-Status: draft, 2026-12-28, against `25cb6d9`. Everything is **[Proposed]** unless marked **[Decided]**. It belongs with `bob-proposal-linux-port.md`, whose LD3 and LD4 it settles. TG-01 (§3) is built since 2026-12-31: `semantics.md`, "`Target`", says how it works. So is TG-02 (§4): "Conditions decided when compiling" there. Build options (§6) are still to come.
+Status: draft, 2026-12-28, against `25cb6d9`. Everything is **[Proposed]** unless marked **[Decided]**. It belongs with `bob-proposal-linux-port.md`, whose LD3 and LD4 it settles. TG-01 (§3) is built since 2026-12-31: `semantics.md`, "`Target`", says how it works. So is TG-02 (§4): "Conditions decided when compiling" there. TG-04 (§5.1) is built too: "Platform folders" there. A freestanding program uses `platform/none/`, and a file in a platform folder searches the folder holding `platform` first. Build options (§6) are still to come.
 
 **How it was checked.** I read the analyzer, code generator, driver and docs. The CPU feature lists (§3.4) and C type facts (§3.5) come from asking clang 18 for each target. The bob examples haven't been compiled.
 

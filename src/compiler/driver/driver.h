@@ -64,6 +64,7 @@ struct InterfaceHeader {
     bool found = false;
     std::string fingerprint;
     std::string built;
+    std::string source;
     std::string dll;
     std::string version;
     std::vector<std::pair<std::string, std::string>> depends;

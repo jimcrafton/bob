@@ -24,6 +24,11 @@ inline constexpr TargetSystem hostSystem = TargetSystem::macos;
 inline constexpr TargetSystem hostSystem = TargetSystem::linuxGnu;
 #endif
 
+// The members of `TargetOs` and `TargetArchitecture`, which platform folders are named after. Only what this bobc can
+// build for: a port adds its names (TD2, docs/design.md §13).
+inline constexpr const char* targetOsNames[] = {"windows", "linux", "macos", "none"};
+inline constexpr const char* targetArchitectureNames[] = {"x64", "arm64"};
+
 // As `--target=` takes it.
 inline constexpr const char* targetName(TargetSystem target)
 {

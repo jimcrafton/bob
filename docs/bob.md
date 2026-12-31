@@ -2556,7 +2556,16 @@ else { ticks := unsafe (self monotonicTicks); }
 ```
 It's still checked: a misspelt name or a wrong type there is an error on every system. This works for conditions the compiler can decide by itself: `Target`, whole numbers, `true` and `false`, enum members and constants made of them, with comparisons, arithmetic, `and`, `or` and `isFalse`. `bobc --explain-dispatch` marks each side it left out, with the reason. The rules are in `semantics.md`, "Conditions decided when compiling".
 
-**Not yet:** a separate version of a module for each system is planned. The full list of messages is in `semantics.md`, "`Target`".
+When a whole module differs, give each system its own version, in a folder named `platform`:
+```text
+app.bob                          # import clipboard;
+platform/windows/clipboard.bob
+platform/linux/clipboard.bob
+platform/unix/paths.bob          # Linux and macOS share one
+```
+`import clipboard` takes the most specific one: `platform/<os>/<architecture>/`, then `<os>`, `apple`, `unix` or `<architecture>`, then the plain folder. The other versions aren't opened at all. If only another system has the module, the error says so: "there's no 'clipboard' for linux; found it for windows". `bobc --make -v` shows which file was taken. Freestanding programs use `platform/none/`.
+
+The full list of messages is in `semantics.md`, "`Target`".
 
 ### How do I write an interrupt handler?
 Mark a message `@[interrupt]`, and bind it to the object it serves:
@@ -2728,6 +2737,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.otherTarget` | a module was compiled for the other system; compile it with this program's `--target=` |
 | `sema.notOnTarget` | the target's processor doesn't have it: ports, interrupts and most of `Cpu` are for x86-64 |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
+| `sema.ambiguousImport` | a module is in a system's platform folder and in a processor's, and neither is more specific; put the one to use in `platform/<os>/<architecture>/` |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
 | `compiletime.otherTarget` | compile-time code needs an imported module that was compiled for another system than `bobc` runs on |
