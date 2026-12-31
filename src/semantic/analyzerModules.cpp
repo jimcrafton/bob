@@ -550,6 +550,7 @@ void Analyzer::noteName(const Node* name, const Declaration& declared)
     const Node* declaration = declarationNode(declared);
     if (declared) {
         checkPrivateUse(name->range, declared);
+        noteSystemType(name, declared);
     }
     // In its own block a class's name means the copy that is being looked at.
     if (const GenericCopy* copy = declared ? declared.origin->copy : nullptr; copy != nullptr && copy->tree == declaration) {

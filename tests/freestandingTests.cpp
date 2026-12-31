@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <fstream>
 #include <regex>
 #include <set>
 #include <string>
@@ -209,6 +210,51 @@ TEST(RuntimeExports, ListEveryRuntimeFunctionCodegenCalls)
         }
     }
     EXPECT_GT(files, 5u);
+}
+
+// A module's source can serve hosted and freestanding programs: what needs a system goes on a side that isn't used here.
+TEST_F(Freestanding, UnusedSidesMayUseTheSystem)
+{
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
+    const std::string source = workPath("both.bob");
+    std::ofstream(source) << R"(program both, 1.0.0
+{
+    @[extern: "C"] unsafe msg hostOnly: (n: int32) -> int32;
+    extends Platform {
+        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return nil; }
+        unsafe msg freePages: (p: pointer to: uint8) count: (count: uint64) { }
+        msg write: (b: slice of: uint8) stream: (s: int32) { }
+        msg halt: (reason: int32) { }
+    }
+    msg save: (text: string) -> bool {
+        if Target profile = TargetProfile hosted {
+            file := File open: "a" mode: FileMode read ifFailed { return false; };
+            _ := file;
+            File write: text to: "log.txt" ifFailed { return false; };
+            _ := { return 1; } startOnNewThread: (ThreadOptions name: "a" apartment: ComApartment sta);
+            _ := unsafe (Thread current duplicateNativeHandle);
+            return unsafe (self hostOnly: 1) = 1;
+        }
+        return false;
+    }
+    @[extern: "C"] msg kernelStart: (info: uint64) -> uint64 {
+        return if self save: "x" { info } else { 0 };
+    }
+}
+)";
+    for (int level : {0, 2}) {
+        bob::driver::DriverOptions options;
+        options.inputPath = source;
+        options.outputPath = workPath("both.exe");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.profile = bob::driver::Profile::freestanding;
+        options.entrySymbol = "kernelStart";
+        options.optLevel = level;
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        EXPECT_EQ(driver.run(options), 0) << output;
+    }
 }
 
 // The image an EFI loader accepts: a PE32+ EFI application with no imports at all.

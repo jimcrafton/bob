@@ -319,6 +319,7 @@ private:
     void emitStatement(const Node* statement);
     void emitGroup(const Node* group);
     void emitIf(const IfStmt* statement);
+    void emitDecided(const Node* condition, const sema::SemanticModel::DecidedCondition& decided);
     void emitFor(const ForStmt* statement);
     // `for x in obj` through obj's `do:` (design §5.5, D19), and the body's block function.
     void emitForDo(const sema::ForDoInfo* forDo);

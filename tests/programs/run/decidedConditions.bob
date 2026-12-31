@@ -1,0 +1,113 @@
+# expect-exit: 0
+# Conditions decided when compiling (docs/semantics.md "Conditions decided when compiling"): the program does what it
+# would if they were worked out as it runs, whichever side is left out.
+program decidedConditions, 0.1.0
+{
+    enum Level: uint8 { low := 10; middle := 20; high := 30; }
+
+    enum Shuffled: int32 { first := 30; second := -5; third := 10; }
+
+    @[constant] LANES := Target vectorSize / 8;
+    @[constant] IS_WIDE := LANES >= 1;
+    @[constant] LEVEL := Level middle;
+    @[constant] SHUFFLED := Shuffled second;
+    @[constant] RETRIES: int32 := 3;
+    @[constant] CHOSEN := if Target pointerSize = 8 { "wide" } else { "narrow" };
+
+    class Counter {
+        public { hits: int32 := 0; }
+        msg hit: (answer: bool) -> bool { hits := hits + 1; return answer; }
+        msg failing -> int32 { fail IoError other; }
+    }
+
+    msg pointerBits -> int32 {
+        if Target pointerSize = 8 { return 64; } else { return 32; }
+    }
+
+    msg afterReturn -> int32 {
+        if IS_WIDE { return 1; }
+        return 2;
+    }
+
+    msg chain -> string {
+        if Target pointerSize = 2 { return "two"; }
+        else if Target pointerSize = 4 { return "four"; }
+        else if Target pointerSize = 8 { return "eight"; }
+        else { return "other"; }
+    }
+
+    msg levelOf -> int32 {
+        case LEVEL of {
+            Level low: { return 1; }
+            Level middle: { return 2; }
+            Level high: { return 3; }
+        }
+    }
+
+    msg failOrNot -> int32 {
+        return if Target pointerSize = 8 { fail IoError notFound; } else { 1 };
+    }
+
+    msg main: (args: array) -> int32 {
+        check that: self pointerBits = 64;
+        check that: self afterReturn = 1;
+        check that: self chain = "eight";
+        check that: self levelOf = 2;
+        check that: CHOSEN = "wide";
+        check that: (self failOrNot ifFailed { 7 }) = 7;
+
+        # Enums compare by value, numbers with their sign; a `case` range goes by position.
+        check that: (if SHUFFLED < Shuffled first and SHUFFLED < Shuffled third { 1 } else { 0 }) = 1;
+        shuffled := case SHUFFLED of { (Shuffled first to: Shuffled second): { 1 } Shuffled third: { 2 } };
+        check that: shuffled = 1;
+        order := if LEVEL > Level low and LEVEL < Level high { "between" } else { "outside" };
+        check that: order = "between";
+        check that: (if RETRIES - 5 < 0 { 1 } else { 0 }) = 1;
+        check that: (if (Target os = TargetOs none) isFalse { 1 } else { 0 }) = 1;
+
+        found := case RETRIES of { 1: { "one" } (2 to: 4): { "few" } } else { "many" };
+        check that: found = "few";
+        missed := case RETRIES + 10 of { 1: { "one" } (2 to: 4): { "few" } } else { "many" };
+        check that: missed = "many";
+
+        # What isn't decided still runs, once, and what can't be reached doesn't.
+        counter: Counter;
+        if (counter hit: true) and Target pointerSize = 4 { check that: false; }
+        check that: counter hits = 1;
+        if (counter hit: false) or Target pointerSize = 8 { counter hit: true; }
+        check that: counter hits = 3;
+        if Target pointerSize = 4 and (counter hit: true) { check that: false; }
+        if Target pointerSize = 8 or (counter hit: true) { counter hit: true; }
+        check that: counter hits = 4;
+        both := Target pointerSize = 8 and (counter hit: true);
+        check that: both and counter hits = 5;
+        neither := Target pointerSize = 4 and (counter hit: true);
+        check that: neither isFalse and counter hits = 5;
+
+        # Scopes, owned values and jumps of the side that's kept.
+        names: array of: string;
+        for i in 1 to: 4 {
+            if Target pointerSize = 8 {
+                defer { names add: "end \(i)"; }
+                if i = 2 { continue; }
+                if i = 4 { break; }
+                names add: "body \(i)";
+            }
+            else { names add: "never"; }
+            names add: "after \(i)";
+        }
+        check that: names count = 8;
+        check that: names last = "end 4";
+
+        # The unused side is still checked, and its variables, blocks and loops cost nothing.
+        if Target pointerSize = 4 {
+            words: array of: string;
+            words add: "unused";
+            work := { words add: "more"; };
+            work run;
+            check that: words count = 2;
+            @[compiletime] { compiler error: "an unused side's compile-time code doesn't run"; }
+        }
+        return 0;
+    }
+}

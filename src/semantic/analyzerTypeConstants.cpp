@@ -13,8 +13,14 @@ namespace {
 constexpr int64_t kLowest = INT64_MIN;
 constexpr int64_t kHighest = INT64_MAX;
 
-// `/` and `%` round toward zero, as bob's do. Null when the result needs more than an int64.
-std::optional<int64_t> combined(char op, int64_t a, int64_t b)
+bool isArithmetic(const std::string& selector)
+{
+    return selector.size() == 1 && std::string_view("+-*/%").find(selector) != std::string_view::npos;
+}
+
+}
+
+std::optional<int64_t> Analyzer::foldArithmetic(char op, int64_t a, int64_t b)
 {
     switch (op) {
     case '+':
@@ -36,13 +42,6 @@ std::optional<int64_t> combined(char op, int64_t a, int64_t b)
     default:
         return b == -1 ? 0 : a % b;
     }
-}
-
-bool isArithmetic(const std::string& selector)
-{
-    return selector.size() == 1 && std::string_view("+-*/%").find(selector) != std::string_view::npos;
-}
-
 }
 
 std::string Analyzer::constantName(const Node* node)
@@ -139,7 +138,7 @@ std::optional<Analyzer::TypeConstant> Analyzer::foldConstant(const Node* node, c
         if ((op == '/' || op == '%') && right->value == 0) {
             return refuse(node, "this divides by zero");
         }
-        const std::optional<int64_t> value = combined(op, left->value, right->value);
+        const std::optional<int64_t> value = foldArithmetic(op, left->value, right->value);
         if (!value) {
             return refuse(node, "this works out to more than an int64 holds");
         }

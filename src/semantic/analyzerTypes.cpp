@@ -9,8 +9,6 @@
 
 namespace bob::sema::detail {
 
-namespace {
-
 int64_t signedValue(uint64_t bits, const Type* storage)
 {
     if (!storage->isSigned || storage->bits == 64) {
@@ -21,6 +19,8 @@ int64_t signedValue(uint64_t bits, const Type* storage)
     bits &= mask;
     return static_cast<int64_t>((bits ^ sign) - sign);
 }
+
+namespace {
 
 uint64_t literalBits(const IntegerLiteral* literal)
 {
@@ -1491,6 +1491,8 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
     auto toBits = [&](int64_t p) {
         return ordinal ? info->members[static_cast<size_t>(p)].value : static_cast<uint64_t>(p);
     };
+    const std::optional<Decided> decided = decidedValue(statement->subject);
+    const CaseEntry* taken = nullptr;
 
     for (const Node* node : statement->entries) {
         auto entry = nodeCast<CaseEntry>(node);
@@ -1527,6 +1529,9 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
                 continue;
             }
             covered.push_back({low, high});
+            if (decided && low <= decided->value && decided->value <= high) {
+                taken = entry;
+            }
             if (ordinal) {
                 for (int64_t p = low; p <= high; ++p) {
                     ranges.push_back({toBits(p), toBits(p)});
@@ -1542,6 +1547,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
             if (!body->params.empty()) {
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
+            UnusedSide side(*this, body, decided && taken != entry, statement->subject);
             beginBranch();
             pushScope(&body->statements);
             checkCaseBody(statement, body->statements);
@@ -1571,7 +1577,11 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
     if (complete) {
         model_.exhaustiveCases.insert(statement->id);
     }
+    if (decided) {
+        model_.decidedCases[statement->id] = taken;
+    }
     if (statement->elseBody != nullptr) {
+        UnusedSide side(*this, statement->elseBody, taken != nullptr, statement->subject);
         beginBranch();
         checkCaseElse(statement);
     }

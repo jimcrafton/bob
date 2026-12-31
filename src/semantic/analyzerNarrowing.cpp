@@ -410,23 +410,29 @@ bool Analyzer::leavesPath(const Node* statement) const
 void Analyzer::checkIfStatement(const IfStmt* statement)
 {
     checkCondition(statement->condition, "if");
+    const std::optional<bool> decided = decideCondition(statement->condition);
     NarrowFacts facts = narrowFacts(statement->condition);
     NarrowSet before = context_.narrowed;
 
     addFacts(facts.whenTrue);
-    checkGroup(statement->thenBody);
+    {
+        UnusedSide side(*this, statement->thenBody, decided == false, statement->condition);
+        checkGroup(statement->thenBody);
+    }
     NarrowSet afterThen = std::move(context_.narrowed);
     bool thenLeaves = leavesPath(statement->thenBody);
 
     context_.narrowed = before;
     addFacts(facts.whenFalse);
     bool elseLeaves = false;
-    if (statement->elseBody != nullptr && statement->elseBody->kind == NodeKind::ifStmt) {
-        checkStatement(statement->elseBody);
-        elseLeaves = leavesPath(statement->elseBody);
-    }
-    else if (statement->elseBody != nullptr) {
-        checkGroup(statement->elseBody);
+    if (statement->elseBody != nullptr) {
+        UnusedSide side(*this, statement->elseBody, decided == true, statement->condition);
+        if (statement->elseBody->kind == NodeKind::ifStmt) {
+            checkStatement(statement->elseBody);
+        }
+        else {
+            checkGroup(statement->elseBody);
+        }
         elseLeaves = leavesPath(statement->elseBody);
     }
     NarrowSet afterElse = std::move(context_.narrowed);
@@ -451,13 +457,18 @@ const Type* Analyzer::checkIfExpression(const IfExpr* expression, const Type* ex
 {
     killAssignedIn(expression);
     checkCondition(expression->condition, "if");
+    const std::optional<bool> decided = decideCondition(expression->condition);
     NarrowFacts facts = narrowFacts(expression->condition);
     NarrowSet before = context_.narrowed;
+    const auto arm = [&](const Node* value, bool isUnused) {
+        UnusedSide side(*this, value, isUnused, expression->condition);
+        return checkValueArm(value, expected);
+    };
     addFacts(facts.whenTrue);
-    const Type* thenType = checkValueArm(expression->thenValue, expected);
+    const Type* thenType = arm(expression->thenValue, decided == false);
     context_.narrowed = before;
     addFacts(facts.whenFalse);
-    const Type* elseType = checkValueArm(expression->elseValue, expected);
+    const Type* elseType = arm(expression->elseValue, decided == true);
     context_.narrowed = before;
     return armsType(expression, {{expression->thenValue, thenType}, {expression->elseValue, elseType}}, expected, "if");
 }
@@ -614,6 +625,8 @@ const Type* Analyzer::checkLogical(const BinarySend* send, const std::string& op
     NarrowFacts facts = narrowFacts(send->receiver);
     NarrowSet before = context_.narrowed;
     addFacts(op == "and" ? facts.whenTrue : op == "or" ? facts.whenFalse : std::vector<NarrowFact>{});
+    const std::optional<bool> decided = op == "xor" ? std::nullopt : decideCondition(send->receiver);
+    UnusedSide side(*this, send->argument, decided && *decided == (op == "or"), send->receiver);
     const Type* right = check(send->argument, types_.boolType());
     context_.narrowed = intersect(before, context_.narrowed);
     return right;

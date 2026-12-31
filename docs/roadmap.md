@@ -455,7 +455,7 @@ From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2
 | ID | Task | When |
 |---|---|---|
 | TG-01 ✅ | `Target` with its enums, for Windows, Linux, macOS and the three profiles. **Done 2026-12-31** (semantics.md "`Target`"; `analyzerTarget.cpp`, `shared/targetFeatures.h`). The macOS answers for processor features haven't been tried with an LLVM that makes arm64 code | Any time |
-| TG-02 | Conditions decided when compiling, dropping the unused side, and one function for "not on this target" | Any time |
+| TG-02 ✅ | Conditions decided when compiling, dropping the unused side, and one function for "not on this target". **Done 2026-12-31** (semantics.md "Conditions decided when compiling"; `analyzerDecided.cpp`). The editor doesn't grey an unused side out yet | Any time |
 | TG-03 | The real processor features recorded in `built:` for `--cpu=native`, which writes only `cpu=native` today | Any time |
 | TG-04 | Platform folders, `.bobi` files included | Before LX step 4 |
 | TG-05 | `buildOption`, `--option=`, `--list-options` | With TG-01 to TG-04 |

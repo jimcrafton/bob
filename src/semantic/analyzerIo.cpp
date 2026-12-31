@@ -60,9 +60,6 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
         ensureIoType("IoError", nullptr);
         return;
     }
-    if (options_.freestanding && where != nullptr) {
-        error(where, "sema.platformHosted", "'File' needs an operating system; a freestanding program has none");
-    }
     ClassInfo* file = synthesizeMetaClass("File", {{"handle", types_.int64()}});
     file->fields[0].isPublic = false;
     file->reflectLevel = ReflectLevel::none;
@@ -174,11 +171,11 @@ const Type* Analyzer::checkLibraryKeyword(const KeywordSend* send, const Type* r
         else {
             checkArgument(args[0], types_.string());
         }
-        if (fromBytes != options_.freestanding) {
-            error(selectorRange, "sema.platformHosted",
-                  fromBytes ? "'Library loadImage:' is for freestanding programs, which have no files; a hosted program uses 'Library load: path'"
-                            : "'Library load:' reads a DLL through the operating system, and a freestanding program has none; "
-                              "put the DLL file's bytes in memory and use 'Library loadImage: bytes'");
+        if (fromBytes != options_.freestanding &&
+            reportNotOnTarget(selectorRange, "sema.platformHosted",
+                              fromBytes ? "'Library loadImage:' is for freestanding programs, which have no files; a hosted program uses 'Library load: path'"
+                                        : "'Library load:' reads a DLL through the operating system, and a freestanding program has none; "
+                                          "put the DLL file's bytes in memory and use 'Library loadImage: bytes'")) {
             return types_.error();
         }
         if (!noteInvokeUse(send, "'Library " + selector + "'")) {

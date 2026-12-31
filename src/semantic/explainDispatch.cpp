@@ -335,6 +335,23 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
         lines.push_back({node->range.begin, text});
     }
 
+    // An unused side has no code, so nothing in it is explained but why.
+    std::vector<Line> unused;
+    std::vector<SourceRange> ranges;
+    for (const auto& [id, side] : model.unusedSides) {
+        if (arena.byId(id) == side.side) {
+            ranges.push_back(side.side->range);
+            unused.push_back({side.side->range.begin, position(side.side->range.begin) + "not compiled: " + side.why});
+        }
+    }
+    const auto isUnused = [&](uint32_t offset, bool isSide) {
+        return std::any_of(ranges.begin(), ranges.end(),
+                           [&](const SourceRange& range) { return (isSide ? range.begin < offset : range.begin <= offset) && offset < range.end; });
+    };
+    std::erase_if(lines, [&](const Line& line) { return isUnused(line.offset, false); });
+    std::erase_if(unused, [&](const Line& line) { return isUnused(line.offset, true); });
+    lines.insert(lines.end(), unused.begin(), unused.end());
+
     std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.offset < b.offset; });
     std::string out;
     for (const Line& line : lines) {

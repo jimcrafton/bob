@@ -497,6 +497,12 @@ const SendInfo* SemanticModel::sendOf(const ast::Node* node) const
     return it == sends.end() ? nullptr : &it->second;
 }
 
+const SemanticModel::DecidedCondition* SemanticModel::decidedCondition(const ast::Node* condition) const
+{
+    auto it = decidedConditions.find(condition->id);
+    return it == decidedConditions.end() ? nullptr : &it->second;
+}
+
 bool MessageInfo::declaresFailure() const
 {
     return failureFixed && !imported && (owner == nullptr || !owner->isProtocol);

@@ -1475,6 +1475,80 @@ TEST_F(LinuxTarget, TargetAnswersWhileCompiling)
     EXPECT_EQ(buildLinux("app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }), 0) << output;
 }
 
+// The side of a condition that never runs has no code, at -O0 too, so what it calls needn't exist on this target.
+TEST_F(LinuxTarget, UnusedSidesHaveNoCode)
+{
+    using bob::TargetSystem;
+    write("app.bob", "program app, 1.0.0\n{\n"
+                     "    @[extern: \"C\"] unsafe msg onlyOnWindows: (n: int32) -> int32;\n"
+                     "    @[extern: \"C\"] unsafe msg onlyOnLinux: (n: int32) -> int32;\n"
+                     "    @[extern: \"C\"] unsafe msg neverCalled: (n: int32) -> int32;\n"
+                     "    msg pick -> int32 {\n"
+                     "        return case Target os of { TargetOs windows: { unsafe (self onlyOnWindows: 1) } } else { unsafe (self onlyOnLinux: 1) };\n"
+                     "    }\n"
+                     "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
+                     "        if Target os = TargetOs windows {\n"
+                     "            _ := Library load: \"a.dll\" ifFailed { return 1; };\n"
+                     "            @[compiletime] { if Target isUnix { compiler error: \"never runs\"; } }\n"
+                     "        }\n"
+                     "        else { @[compiletime] { if Target isUnix isFalse { compiler error: \"never runs\"; } } }\n"
+                     "        if Target os = TargetOs linux and (unsafe (self onlyOnLinux: 2)) = 2 { return 2; }\n"
+                     "        n := if Target isUnix { unsafe (self onlyOnLinux: 3) } else { unsafe (self onlyOnWindows: 3) };\n"
+                     "        return n + self pick;\n"
+                     "    }\n}\n");
+    for (TargetSystem target : {TargetSystem::windows, TargetSystem::linuxGnu}) {
+        const bool isWindows = target == TargetSystem::windows;
+        for (int level : {0, 2}) {
+            std::string output;
+            ASSERT_EQ(buildFor(target, "app.bob", output,
+                               [&](bob::driver::DriverOptions& options) {
+                                   options.compileOnly = true;
+                                   options.optLevel = level;
+                                   options.explainDispatch = level == 0;
+                               }),
+                      0)
+                << output;
+            const std::string object = readWork((std::string("app") + bob::objectExtension(target)).c_str());
+            const auto has = [&](const char* name) { return object.find(name) != std::string::npos; };
+            EXPECT_EQ(has("onlyOnWindows"), isWindows) << level;
+            EXPECT_EQ(has("onlyOnLinux"), !isWindows) << level;
+            EXPECT_EQ(has("bobLibraryLoad"), isWindows) << level;
+            EXPECT_FALSE(has("neverCalled")) << level;
+            if (level != 0) {
+                continue;
+            }
+            EXPECT_NE(output.find(isWindows ? "not compiled: 'Target os' is TargetOs windows\n" : "not compiled: 'Target os' is TargetOs linux\n"), std::string::npos) << output;
+            EXPECT_NE(output.find(isWindows ? "not compiled: 'Target isUnix' is false\n" : "not compiled: 'Target os = TargetOs windows' is false\n"), std::string::npos) << output;
+            EXPECT_EQ(output.find("'onlyOnLinux:' ->") != std::string::npos, !isWindows) << output;
+        }
+    }
+}
+
+// An imported constant is what its interface says; a generic class's value blank decides nothing.
+TEST_F(LinuxTarget, DecidedByAnotherModulesConstants)
+{
+    write("facts.bob", "module facts, 1.0.0\n{\n    interface {\n        @[constant] HAS_WINDOWS := Target os = TargetOs windows;\n        @[constant] COUNTED := facts count: 3;\n"
+                       "        msg count: (n: int32) -> int32 { return n * 2; }\n"
+                       "        generic [N: int32] { class Few { msg pick -> int32 { if N = 1 { return unsafe (facts onlyForOne: 1); } return 0; } } }\n"
+                       "        @[extern: \"C\"] unsafe msg onlyForOne: (n: int32) -> int32;\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport facts;\n{\n    @[extern: \"C\"] unsafe msg onWindows: (n: int32) -> int32;\n    @[extern: \"C\"] unsafe msg whenCounted: (n: int32) -> int32;\n"
+                     "    msg main: (args: array) -> int32 {\n        few: facts.Few of: 2;\n        if facts.HAS_WINDOWS { return unsafe (self onWindows: 1); }\n"
+                     "        if facts.COUNTED <> 6 { return unsafe (self whenCounted: 1); }\n        return few pick;\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(buildLinux("facts.bob", output), 0) << output;
+    ASSERT_EQ(buildLinux("app.bob", output,
+                         [](bob::driver::DriverOptions& options) {
+                             options.compileOnly = true;
+                             options.optLevel = 0;
+                         }),
+              0)
+        << output;
+    const std::string object = readWork("app.o");
+    EXPECT_EQ(object.find("onWindows"), std::string::npos);
+    EXPECT_EQ(object.find("whenCounted"), std::string::npos);
+    EXPECT_NE(object.find("onlyForOne"), std::string::npos);
+}
+
 // Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.
 TEST_F(MacosTarget, X64OnlyFeaturesAreRefused)
 {
@@ -1493,6 +1567,7 @@ TEST_F(MacosTarget, X64OnlyFeaturesAreRefused)
         EXPECT_EQ(errorsOf(bob::TargetSystem::windows, code), "") << code;
     }
     EXPECT_EQ(errorsOf(bob::TargetSystem::macos, "    msg f { Cpu pause; }\n"), "");
+    EXPECT_EQ(errorsOf(bob::TargetSystem::macos, "    msg f { if Target architecture = TargetArchitecture x64 { a := Cpu cpuid: 1; check that: a.eax <> 0; } }\n"), "");
 }
 
 // A module another bobc built may not fit this one's classes and runtime, whatever its interface says.

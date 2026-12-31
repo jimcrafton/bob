@@ -320,7 +320,7 @@ public:
         llvm::InitializeNativeTargetAsmPrinter();
         llvm::InitializeNativeTargetAsmParser();
         for (const auto& item : model_.compileTimeItems) {
-            if (!evaluate(item.get())) {
+            if (!item->isUnused && !evaluate(item.get())) {
                 return false;
             }
         }
@@ -367,7 +367,7 @@ private:
                 result.push_back(constant->item);
             }
             for (CompileTimeItem* nested : message->itemsUsed) {
-                if (nested != item) {
+                if (nested != item && !nested->isUnused) {
                     result.push_back(nested);
                 }
             }

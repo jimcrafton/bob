@@ -2549,7 +2549,14 @@ Every answer is a constant, so it costs nothing, and works in types and compile-
 
 A `case` with no `else` has to cover every system. When a later `bobc` supports another one, the compiler shows you each `case` that needs a decision.
 
-**Not yet:** both sides of such an `if` are compiled for every system, so neither can call what only one of them has, such as a Windows function. A separate version of a module for each system is planned too. The full list of messages is in `semantics.md`, "`Target`".
+**The other side has no code**, even at `-O0`, so each side can call what only its system has:
+```bob
+if Target os = TargetOs windows { ticks := unsafe (self GetTickCount64); }
+else { ticks := unsafe (self monotonicTicks); }
+```
+It's still checked: a misspelt name or a wrong type there is an error on every system. This works for conditions the compiler can decide by itself: `Target`, whole numbers, `true` and `false`, enum members and constants made of them, with comparisons, arithmetic, `and`, `or` and `isFalse`. `bobc --explain-dispatch` marks each side it left out, with the reason. The rules are in `semantics.md`, "Conditions decided when compiling".
+
+**Not yet:** a separate version of a module for each system is planned. The full list of messages is in `semantics.md`, "`Target`".
 
 ### How do I write an interrupt handler?
 Mark a message `@[interrupt]`, and bind it to the object it serves:

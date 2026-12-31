@@ -548,6 +548,7 @@ struct CompileTimeItem {
     const Type* type = nullptr;
     const ConstValue* value = nullptr;
     bool evaluated = false;
+    bool isUnused = false;   // on an unused side, so it isn't run
     // Where a unit-level block is declared (its namespace), for looking up its names.
     Origin origin;
 };
@@ -1107,8 +1108,9 @@ public:
     // unit declares those names itself.
     ClassInfo* fileClass = nullptr;
     // The built-in `Library` (design §6.9): a loaded bob DLL, one private `handle: int64`
-    // (its image). A unit that uses it loads DLLs at run time, so it shares the runtime.
+    // (its image). A unit whose code uses it loads DLLs at run time, so it shares the runtime.
     ClassInfo* libraryClass = nullptr;
+    bool loadsLibraries = false;
     EnumInfo* ioErrorEnum = nullptr;
     EnumInfo* fileModeEnum = nullptr;
     // `ThreadOptions` and the enums of its fields, `ThreadPriority` and `ComApartment`
@@ -1188,6 +1190,21 @@ public:
     std::unordered_set<ast::NodeId> implicitDeclarations;
     // `case` statements that cover every value of their subject (no `else` needed).
     std::unordered_set<ast::NodeId> exhaustiveCases;
+    // Conditions decided when compiling (analyzerDecided.cpp): those of an `if`, and the left sides of `and` and `or`.
+    struct DecidedCondition {
+        bool value = false;
+        bool isConstant = true;   // false: part of it still has to run
+    };
+    std::unordered_map<ast::NodeId, DecidedCondition> decidedConditions;
+    const DecidedCondition* decidedCondition(const ast::Node* condition) const;
+    // The entry a decided `case` always takes; null for its `else`.
+    std::unordered_map<ast::NodeId, const ast::CaseEntry*> decidedCases;
+    // The sides that never run, so have no code, and why.
+    struct UnusedSide {
+        const ast::Node* side = nullptr;
+        std::string why;
+    };
+    std::unordered_map<ast::NodeId, UnusedSide> unusedSides;
     // A `case` whose arms name types over an error with only one possible type: its
     // entries' ranges are 0, and nothing is tested.
     std::unordered_set<ast::NodeId> singleErrorCases;

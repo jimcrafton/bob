@@ -3099,6 +3099,134 @@ TEST(Semantic, ThreadOptionsNeedAnOperatingSystem)
     EXPECT_TRUE(kernel->hasCode("sema.platformHosted")) << kernel->text();
 }
 
+TEST(Semantic, ConditionsDecidedWhenCompiling)
+{
+    const std::string items = "enum Level: uint8 { low := 10; middle := 20; high := 30; }\n"
+                              "@[constant] LEVEL := Level middle;\n@[constant] SIZE: int32 := 4;\n@[constant] DOUBLE := SIZE * 2;\n"
+                              "@[constant] TOP: int32 := 2147483647;\n@[constant] IS_WINDOWS := Target os = TargetOs windows;\n"
+                              "@[constant] RUN := self slow;\nmsg slow -> int32 { return 4; }\nmsg ask -> bool { return true; }\n";
+    const std::pair<const char*, std::optional<bool>> cases[] = {
+        {"Target os = TargetOs windows", true},
+        {"Target os = TargetOs linux", false},
+        {"Target isUnix", false},
+        {"Target isUnix isFalse", true},
+        {"IS_WINDOWS", true},
+        {"true", true},
+        {"Target pointerSize * 8 = 64", true},
+        {"Target pointerSize % 3 <= 1", false},
+        {"DOUBLE = 8", true},
+        {"SIZE negated < 0", true},
+        {"LEVEL < Level high", true},
+        {"LEVEL >= Level high", false},
+        {"Target isUnix and self ask", false},
+        {"self ask and Target isUnix", false},
+        {"self ask or IS_WINDOWS", true},
+        {"IS_WINDOWS and DOUBLE = 8", true},
+        // Ordinary conditions.
+        {"IS_WINDOWS and self ask", std::nullopt},
+        {"self ask", std::nullopt},
+        {"args count = 0", std::nullopt},
+        {"RUN = 4", std::nullopt},
+        {"TOP + SIZE > 0", std::nullopt},   // traps as it runs
+        {"1.5 < 2.5", std::nullopt},
+        {"\"a\" = \"a\"", std::nullopt},
+        {"(SIZE shl 1) = 8", std::nullopt},
+    };
+    for (const auto& [condition, expected] : cases) {
+        const std::string text = condition;
+        for (const std::string& body : {"if " + text + " { return 1; } return 0;", "return if " + text + " { 1 } else { 0 };"}) {
+            auto a = analyzeMain(body, "", items);
+            EXPECT_TRUE(expected || a->diagnostics.errorCount() == 0 || a->hasCode("sema.alwaysTraps")) << a->text();
+            std::optional<bool> decided;
+            for (const auto& [id, found] : a->model.decidedConditions) {
+                const bob::SourceRange range = a->parsed.arena->byId(id)->range;
+                const size_t start = a->source.rfind("if " + text) + 3;
+                if (range.begin <= start + (text[0] == '(' ? 1 : 0) && range.end + 1 >= start + text.size()) {
+                    decided = found.value;
+                }
+            }
+            EXPECT_EQ(decided, expected) << body;
+        }
+    }
+
+    // A `case` takes one entry, or its `else`.
+    auto taken = analyzeMain("case LEVEL of { Level low: { return 1; } Level middle: { return 2; } Level high: { return 3; } }", "", items);
+    ASSERT_EQ(taken->model.decidedCases.size(), 1u) << taken->text();
+    const bob::ast::CaseEntry* entry = taken->model.decidedCases.begin()->second;
+    ASSERT_NE(entry, nullptr);
+    EXPECT_NE(taken->source.substr(entry->range.begin, entry->range.end - entry->range.begin).find("return 2"), std::string::npos);
+    EXPECT_EQ(taken->model.unusedSides.size(), 2u);
+    auto rest = analyzeMain("case SIZE of { 1: { return 1; } (5 to: 9): { return 2; } } else { return 3; }", "", items);
+    ASSERT_EQ(rest->model.decidedCases.size(), 1u) << rest->text();
+    EXPECT_EQ(rest->model.decidedCases.begin()->second, nullptr);
+    EXPECT_EQ(rest->model.unusedSides.size(), 2u);
+}
+
+TEST(Semantic, UnusedSidesAreCheckedButForTheTarget)
+{
+    // Ordinary mistakes show whatever the target.
+    const std::pair<const char*, const char*> mistakes[] = {
+        {"nobody;", "sema.undeclared"},
+        {"n: int32 := \"text\"; check that: n = 1;", "sema.typeMismatch"},
+        {"p: [pointer to: int32]? := nil; if p <> nil { check that: p contents = 1; }", "sema.unsafeRequired"},
+        {"check that: (File readText: \"a\") = \"\";", "sema.unhandledFailure"},
+    };
+    for (const auto& [code, expected] : mistakes) {
+        auto a = analyzeMain(std::string("if Target isUnix { ") + code + " } return 0;");
+        EXPECT_TRUE(a->hasCode(expected)) << a->text();
+    }
+    auto returns = analyzeMain("return 0;", "msg f -> int32 { if Target isUnix isFalse { return 1; } else { } }");
+    EXPECT_TRUE(returns->hasCode("sema.missingReturn")) << returns->text();
+    auto allocates = analyzeMain("return 0;", "@[noalloc] msg f { if Target isUnix { t := 3 printString; check that: t = \"3\"; } }");
+    EXPECT_TRUE(allocates->hasCode("sema.noalloc.allocates")) << allocates->text();
+
+    const auto kernel = [](const std::string& body, const std::string& items = "") {
+        return analyzeFreestanding("extends Platform {\n    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return nil; }\n"
+                                   "    unsafe msg freePages: (p: pointer to: uint8) count: (count: uint64) { }\n"
+                                   "    msg write: (b: slice of: uint8) stream: (s: int32) { }\n    msg halt: (reason: int32) { }\n}\n" + items,
+                                   "msg use {\n" + body + "\n}\n" + kernelEntry);
+    };
+    const std::string hosted = "Target profile = TargetProfile hosted";
+    const std::string file = "_ := File readText: \"a\" ifFailed { \"\" };";
+    const char* const needsSystem[] = {
+        "_ := File readText: \"a\" ifFailed { \"\" };",
+        "f: File? := nil; check that: f = nil;",
+        "_ := { return 1; } startOnNewThread: (ThreadOptions name: \"a\" apartment: ComApartment sta);",
+        "_ := unsafe (Thread current nativeHandle);",
+    };
+    for (const std::string code : needsSystem) {
+        auto kept = kernel(code);
+        EXPECT_TRUE(kept->hasCode("sema.platformHosted")) << kept->text();
+        for (const std::string& body : {"if " + hosted + " { " + code + " }", "if Target os = TargetOs none { } else { " + code + " }",
+                                        "case Target profile of { TargetProfile hosted: { " + code + " } } else { }",
+                                        "if " + hosted + " { w := { " + code + " }; w run; }", "if " + hosted + " { defer { " + code + " } }"}) {
+            auto unused = kernel(body);
+            EXPECT_EQ(unused->diagnostics.errorCount(), 0u) << unused->text();
+        }
+        // The side that's kept, and a condition nobody can decide.
+        for (const std::string& body : {"if " + hosted + " { } else { " + code + " }", "if Console readLine = nil { " + code + " }"}) {
+            auto used = kernel(body);
+            EXPECT_TRUE(used->hasCode("sema.platformHosted")) << body << used->text();
+        }
+    }
+
+    // Kept code is told, also when an unused side was first to name the type.
+    auto after = kernel("if " + hosted + " { " + file + " }\n" + file);
+    EXPECT_TRUE(after->hasCode("sema.platformHosted")) << after->text();
+    // What an unused side uses isn't on it: another message, a generic class.
+    auto message = kernel("if " + hosted + " { self other; }", "msg other { " + file + " }\n");
+    EXPECT_TRUE(message->hasCode("sema.platformHosted")) << message->text();
+    auto generic = kernel("if " + hosted + " { b: Box of: int32; b fill; }", "generic [T: type] { class Box { public { item: T?; } msg fill { " + file + " } } }\n");
+    EXPECT_TRUE(generic->hasCode("sema.platformHosted")) << generic->text();
+    // The rest of an `and` that's false, and of an `or` that's true.
+    EXPECT_EQ(kernel("if " + hosted + " and (File readText: \"a\" ifFailed { \"\" }) = \"b\" { }")->diagnostics.errorCount(), 0u);
+    EXPECT_EQ(kernel("_ := Target os = TargetOs none or (File readText: \"a\" ifFailed { \"\" }) = \"b\";")->diagnostics.errorCount(), 0u);
+    EXPECT_TRUE(kernel("if " + hosted + " or (File readText: \"a\" ifFailed { \"\" }) = \"b\" { }")->hasCode("sema.platformHosted"));
+
+    // The other way round: what only a freestanding program has.
+    EXPECT_EQ(analyzeMain("if Target os = TargetOs none { _ := Interrupts runDeferred; } return 0;")->diagnostics.errorCount(), 0u);
+}
+
 TEST(Semantic, BoundInterruptHandlers)
 {
     const std::string frame = "(frame: pointer to: InterruptFrame)";

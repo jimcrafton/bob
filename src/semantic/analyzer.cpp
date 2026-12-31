@@ -4063,6 +4063,14 @@ void Analyzer::checkCase(const CaseStmt* statement)
         bits = literal->negative ? (~literal->value + 1) : literal->value;
         return true;
     };
+    const std::optional<Decided> decided = usable ? decidedValue(statement->subject) : std::nullopt;
+    const auto takes = [&](const CaseRange& range) {
+        if (subject->isSigned) {
+            return static_cast<int64_t>(range.low) <= decided->value && decided->value <= static_cast<int64_t>(range.high);
+        }
+        return range.low <= static_cast<uint64_t>(decided->value) && static_cast<uint64_t>(decided->value) <= range.high;
+    };
+    const CaseEntry* taken = nullptr;
 
     for (const Node* node : statement->entries) {
         auto entry = nodeCast<CaseEntry>(node);
@@ -4105,17 +4113,24 @@ void Analyzer::checkCase(const CaseStmt* statement)
             ranges.push_back(range);
         }
         model_.caseRanges[entry->id] = ranges;
+        if (decided && std::any_of(ranges.begin(), ranges.end(), takes)) {
+            taken = entry;
+        }
 
         auto body = nodeCast<BlockLiteral>(entry->body);
         if (body != nullptr) {
             if (!body->params.empty()) {
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
+            UnusedSide side(*this, body, decided && taken != entry, statement->subject);
             beginBranch();
             pushScope(&body->statements);
             checkCaseBody(statement, body->statements);
             popScope();
         }
+    }
+    if (decided) {
+        model_.decidedCases[statement->id] = taken;
     }
     if (statement->elseBody == nullptr) {
         if (usable) {
@@ -4123,6 +4138,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
         }
     }
     else {
+        UnusedSide side(*this, statement->elseBody, taken != nullptr, statement->subject);
         beginBranch();
         checkCaseElse(statement);
     }

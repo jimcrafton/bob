@@ -20,9 +20,7 @@ void Analyzer::declareExecutor(const ExpressionStmt* declaration)
         error(name, "sema.redeclared", "'" + name->name + "' is already declared");
         return;
     }
-    if (options_.freestanding) {
-        error(name, "sema.platformHosted", "'@[executor]' needs an operating system's threads; a freestanding program has none");
-    }
+    requireSystem(name->range, "'@[executor]'", "'s threads");
     for (const Attribute* attribute : declaration->attributes) {
         if (attribute->name != "executor") {
             error(attribute, "sema.invalidAttribute", "'@[" + attribute->name + "]' doesn't go on an executor");

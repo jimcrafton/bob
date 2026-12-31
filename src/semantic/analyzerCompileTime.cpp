@@ -166,8 +166,11 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
     auto savedOverflow = std::move(overflow_);
     scopes_.clear();
     scopeOwners_.clear();
+    item->isUnused = inUnusedSide() && item->kind != CompileTimeItem::Kind::constant;
     context_ = FunctionContext{item->context, nullptr, &item->context->locals, false, 0};
     context_.compileTime = true;
+    context_.isUnused = item->isUnused;
+    context_.unusedCopy = lookupCopy_;
     overflow_ = {unitOverflow_};
     pushScope();
     const Type* type = types_.voidType();

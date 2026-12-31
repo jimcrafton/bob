@@ -43,6 +43,8 @@ std::vector<std::string> selectorParts(const std::string& selector);
 // Setters (`p count := v`) have the selector `count:=`.
 bool isSetterSelector(const std::string& selector);
 std::string setterField(const std::string& selector);
+// The value of `bits`, two's complement in `storage`.
+int64_t signedValue(uint64_t bits, const Type* storage);
 
 // An inlined block being checked (D4: a function whose code stays in place), or the body of
 // a for-do loop, whose `return` leaves through the loop to the function around it.
@@ -104,6 +106,9 @@ struct FunctionContext {
     const std::vector<Node*>* statements = nullptr;   // the list being checked, for `defer`
     // The inlined blocks around the statement being checked, innermost last.
     std::vector<InlinedBlock> inlinedBlocks;
+    // On the side of a decided condition that never runs, and the generic copy whose code that is (analyzerDecided.cpp).
+    bool isUnused = false;
+    const GenericCopy* unusedCopy = nullptr;
 };
 
 // What a condition proves when it's true and when it's false.
@@ -518,6 +523,8 @@ private:
     std::optional<TypeConstant> typeConstant(const Node* node);
     std::optional<TypeConstant> foldConstant(const Node* node, const Node*& at, std::string& why);
     static std::string constantText(const Node* node);
+    // `a op b` for one of `+ - * / %`, rounding toward zero. Null when an int64 can't hold it; `b` isn't 0 for `/` and `%`.
+    static std::optional<int64_t> foldArithmetic(char op, int64_t a, int64_t b);
     // `SIZE`, `net.SIZE`, whichever way the parser read it; empty for anything but a name.
     static std::string constantName(const Node* node);
     const GenericArgument* valueOfBlank(const ConstantInfo* constant) const;
@@ -1026,6 +1033,38 @@ private:
     void reportUnknownTargetMessage(const std::string& selector, SourceRange range);
     // TargetOs, TargetArchitecture or TargetProfile, made on first use; null for another name.
     EnumInfo* targetEnum(const std::string& name);
+    // Conditions decided when compiling (analyzerDecided.cpp). A whole number, a bool (0 or 1) or an enum member's ordinal.
+    struct Decided {
+        int64_t value = 0;
+        // False when part of it still has to run: `f and false`.
+        bool isConstant = true;
+    };
+    std::optional<Decided> decidedValue(const Node* node);
+    std::optional<Decided> decidedConstant(const ConstantInfo* constant);
+    // What a checked condition is, when that's known, and leaves it in the model.
+    std::optional<bool> decideCondition(const Node* condition);
+    // While `side` is checked: when it's unused, "not on this target" errors are held back in it.
+    class UnusedSide {
+    public:
+        UnusedSide(Analyzer& analyzer, const Node* side, bool isUnused, const Node* decidedBy);
+        ~UnusedSide();
+        UnusedSide(const UnusedSide&) = delete;
+        UnusedSide& operator=(const UnusedSide&) = delete;
+
+    private:
+        Analyzer& analyzer_;
+        bool wasUnused_;
+        const GenericCopy* copy_;
+    };
+    bool inUnusedSide() const;
+    // Every "not on this target" error. False when it's held back; the code is then checked as if the target had it.
+    bool reportNotOnTarget(SourceRange range, const char* code, const std::string& message);
+    // `needs`: "" or what of the system it needs, "'s threads".
+    bool requireSystem(SourceRange range, const std::string& what, const char* needs = "");
+    void noteSystemType(const Node* name, const Declaration& declared);
+    std::unordered_map<const ConstantInfo*, std::optional<Decided>> decidedConstants_;
+    int constantChain_ = 0;
+    std::set<std::string> refusedTypes_;
     // Interrupt handlers (design §6.8, analyzerHardware.cpp).
     const Type* interruptFrameType();
     void applyInterrupt(MessageInfo* message, const MessageDecl* decl);

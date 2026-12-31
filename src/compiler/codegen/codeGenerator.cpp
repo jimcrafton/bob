@@ -94,6 +94,14 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     for (llvm::BasicBlock* trap : trapBlocks_) {
         trap->moveAfter(&trap->getParent()->back());
     }
+    // A C function that's never called isn't referred to, so it needn't exist on this target.
+    for (const auto& message : model_.messages) {
+        const auto wrapper = message->externImport ? functions_.find(message.get()) : functions_.end();
+        if (wrapper != functions_.end() && wrapper->second->use_empty()) {
+            wrapper->second->eraseFromParent();
+            functions_.erase(wrapper);
+        }
+    }
     if (shared_.optimized) {
         checkArraysOnce(*module_);
     }
@@ -2153,8 +2161,30 @@ void Generator::emitStatement(const Node* statement)
     flushTemporaries(mark);
 }
 
+// What's left to run of a condition that was decided when compiling: `f` in `f and false`.
+void Generator::emitDecided(const Node* condition, const sema::SemanticModel::DecidedCondition& decided)
+{
+    if (!decided.isConstant) {
+        size_t mark = temporaries_.size();
+        emitAs(condition, model_.types.boolType());
+        flushTemporaries(mark);
+    }
+}
+
 void Generator::emitIf(const IfStmt* statement)
 {
+    if (const auto* decided = model_.decidedCondition(statement->condition)) {
+        emitDecided(statement->condition, *decided);
+        const Node* body = decided->value ? statement->thenBody : statement->elseBody;
+        if (body != nullptr && body->kind == NodeKind::ifStmt) {
+            locate(body);
+            emitIf(static_cast<const IfStmt*>(body));
+        }
+        else if (body != nullptr) {
+            emitGroup(body);
+        }
+        return;
+    }
     llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(context_, "if.then", function_);
     llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "if.end", function_);
     llvm::BasicBlock* elseBlock = statement->elseBody != nullptr ? llvm::BasicBlock::Create(context_, "if.else", function_) : merge;
@@ -2351,6 +2381,20 @@ llvm::Value* Generator::errorSupports(llvm::Value* tagMatches, llvm::StructType*
 
 void Generator::emitCase(const CaseStmt* statement)
 {
+    if (auto decided = model_.decidedCases.find(statement->id); decided != model_.decidedCases.end()) {
+        size_t mark = temporaries_.size();
+        if (decided->second != nullptr) {
+            emitCaseBody(statement, static_cast<const BlockLiteral*>(decided->second->body)->statements);
+        }
+        else if (caseValue_ != nullptr && caseValue_->statement == statement) {
+            emitCaseValue(statement->elseBody);
+        }
+        else {
+            emitGroup(statement->elseBody);
+        }
+        flushTemporaries(mark);
+        return;
+    }
     const Type* type = model_.typeOf(statement->subject);
     // Entries that name types, over an error that can only have one: nothing to test.
     const bool singleError = model_.singleErrorCases.count(statement->id) != 0;
@@ -2890,6 +2934,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::logicalOr: {
         auto binary = static_cast<const BinarySend*>(node);
         bool isAnd = send.kind == SendKind::logicalAnd;
+        if (const auto* decided = model_.decidedCondition(binary->receiver)) {
+            emitDecided(binary->receiver, *decided);
+            return decided->value == isAnd ? emitAs(binary->argument, model_.types.boolType()) : builder_.getInt1(decided->value);
+        }
         llvm::Value* left = emitAs(binary->receiver, model_.types.boolType());
         llvm::BasicBlock* leftBlock = builder_.GetInsertBlock();
         llvm::BasicBlock* rightBlock = llvm::BasicBlock::Create(context_, isAnd ? "and.rhs" : "or.rhs", function_);
@@ -3471,6 +3519,7 @@ llvm::Value* Generator::emitCaseExpression(const CaseExpr* expression)
     caseValue_ = &value;
     emitCase(expression->cases);
     caseValue_ = saved;
+    ensureLiveBlock();   // a decided case may only fail
     return builder_.CreateLoad(llvmType(type), value.slot, "casex.value");
 }
 
@@ -3505,6 +3554,18 @@ void Generator::emitCaseValue(const Node* arm)
 llvm::Value* Generator::emitIfExpression(const IfExpr* expression)
 {
     const Type* resultType = model_.typeOf(expression);
+    if (const auto* decided = model_.decidedCondition(expression->condition)) {
+        emitDecided(expression->condition, *decided);
+        const Node* value = decided->value ? expression->thenValue : expression->elseValue;
+        KeepLocation keep(builder_);
+        locate(value);
+        if (value->kind == NodeKind::failStmt) {
+            emitStatement(value);
+            ensureLiveBlock();
+            return llvm::UndefValue::get(llvmType(resultType));
+        }
+        return emitOwnedAs(value, resultType);
+    }
     llvm::Value* condition = emitAs(expression->condition, model_.types.boolType());
     llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(context_, "ifx.then", function_);
     llvm::BasicBlock* elseBlock = llvm::BasicBlock::Create(context_, "ifx.else", function_);

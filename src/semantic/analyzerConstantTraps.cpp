@@ -162,6 +162,10 @@ public:
         case NodeKind::caseStmt: {
             auto statement = static_cast<const CaseStmt*>(node);
             visit(statement->subject);
+            if (auto decided = model_.decidedCases.find(statement->id); decided != model_.decidedCases.end()) {
+                visit(decided->second != nullptr ? decided->second->body : statement->elseBody);
+                return false;
+            }
             if (evaluate(statement->subject).kind == Value::Kind::running) {
                 for (const Node* entry : statement->entries) {
                     visit(static_cast<const CaseEntry*>(entry)->body);
@@ -204,6 +208,9 @@ private:
     bool visitChoice(const Node* condition, const Node* whenTrue, const Node* whenFalse)
     {
         visit(condition);
+        if (const SemanticModel::DecidedCondition* decided = model_.decidedCondition(condition)) {
+            return visit(decided->value ? whenTrue : whenFalse);
+        }
         const Value value = evaluate(condition);
         if (value.kind == Value::Kind::boolean) {
             return visit(value.boolean ? whenTrue : whenFalse);
@@ -235,6 +242,9 @@ private:
     // Whether a condition can be `wanted` as far as its constants say.
     bool mayBe(const Node* condition, bool wanted)
     {
+        if (const SemanticModel::DecidedCondition* decided = model_.decidedCondition(condition)) {
+            return decided->value == wanted;
+        }
         const Value value = evaluate(condition);
         return value.kind == Value::Kind::running || (value.kind == Value::Kind::boolean && value.boolean == wanted);
     }

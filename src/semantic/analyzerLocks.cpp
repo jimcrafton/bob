@@ -424,9 +424,9 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
             error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
             return types_.error();
         }
-        if (!options_.freestanding) {
-            error(send->selectorRange, "sema.invalidDeferred",
-                  "deferred work runs after interrupts, which only a freestanding program takes; build with --profile=freestanding or --profile=uefi");
+        if (!options_.freestanding &&
+            reportNotOnTarget(send->selectorRange, "sema.invalidDeferred",
+                              "deferred work runs after interrupts, which only a freestanding program takes; build with --profile=freestanding or --profile=uefi")) {
             return types_.error();
         }
         addSend(send, SendKind::lockOperation, "interrupts runDeferred", types_.int64(), types_.int64());

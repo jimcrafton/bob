@@ -30,9 +30,7 @@ void Analyzer::declareThreadLocal(const Node* declaration)
         error(nameRange, "sema.redeclared", "'" + name + "' is already declared");
         return;
     }
-    if (options_.freestanding) {
-        error(nameRange, "sema.platformHosted", "'@[threadLocal]' needs an operating system's threads; a freestanding program has none");
-    }
+    requireSystem(nameRange, "'@[threadLocal]'", "'s threads");
     if (exporting_ || importing()) {
         error(nameRange, "sema.invalidThreadLocal",
               "'" + name + "' is @[threadLocal], which stays inside its unit; declare it in 'implementation' and export messages that use it");

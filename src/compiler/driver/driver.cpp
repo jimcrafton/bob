@@ -676,7 +676,7 @@ int Driver::runBobSource(const DriverOptions& options)
             generate.dllUnits.insert(imported->name);
         }
     }
-    bool sharesRuntime = options.bobDll || (model.libraryClass != nullptr && !isFreestanding(options)) || !generate.dllUnits.empty();
+    bool sharesRuntime = options.bobDll || (model.loadsLibraries && !isFreestanding(options)) || !generate.dllUnits.empty();
     if (options.bobDll) {
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::dll;
         generate.exportUnit = true;

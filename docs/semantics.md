@@ -1398,7 +1398,7 @@ What the program is **built for**: `--target=`, `--profile=` and `--cpu=`. (`Cpu
 - **Every answer is a constant** (`SendKind::constant`), so it costs nothing at run time. Compile-time code runs inside `bobc`, but gets the program's answers, not those of the machine doing the build.
 - **An ordinary name.** `Target`, `TargetOs`, `TargetArchitecture` and `TargetProfile` are made on first use, and a unit's own declaration wins, as with `File`. `Target` has no values: only messages can use it (`sema.notAValue`).
 - **In types too:** `array of: uint8 by: [0 to: Target pointerSize - 1]` ("Constants in a type").
-- **Both sides of an `if` on it are still compiled.** Leaving out the unused side is TG-02.
+- **An `if` or `case` on it has code for one side only:** see "Conditions decided when compiling" below.
 
 | Message | Answers |
 |---|---|
@@ -1428,6 +1428,37 @@ What the program is **built for**: `--target=`, `--profile=` and `--cpu=`. (`Cpu
 
 - **Modules:** a module's answers are those of its own build. `--make` builds every module for the same target and `--cpu=`, and builds one again when they change. With `native` it can't tell two machines apart yet (TG-03).
 - **In tools** there's no `--target=` or `--cpu=`: `Target` answers for Windows and x64's baseline, with the document's profile.
+
+## Conditions decided when compiling (TG-02)
+The compiler works out some conditions itself. The side that then never runs, the **unused side**, is checked but has no code, at any `-O`. So it may use what this target doesn't have. Checked in `analyzerDecided.cpp`.
+```text
+if Target os = TargetOs windows { unsafe (self GetTickCount); }     # no code on Linux, and no reference to the C function
+if Target profile = TargetProfile hosted { File write: text to: "log.txt" ifFailed { }; }    # fine in a freestanding program
+```
+- **Where:** `if` and `case`, as statements and as expressions, and the right side of an `and` or `or` whose left side settles it: `isWindows := Target os = TargetOs windows and (self check);`. Not `while`.
+- **What's decided:** a condition made only of
+  - messages to `Target`;
+  - whole number and `bool` literals, and enum members;
+  - constants made of the same, of this module or an imported one;
+  - `=`, `<>`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*`, `/`, `%`, `negated`, `and`, `or` and `isFalse`. Enum members compare by value, as they do at run time.
+- **`f and false` is decided too,** and `f or true`, whatever `f` is. `f` still runs, as its effects count.
+- **Anything else is an ordinary condition,** and both sides are compiled:
+  - variables and sends of the program's own messages;
+  - a constant that needs code to run. An imported constant has the value its interface gives, so there it's known;
+  - reals, characters, strings, bit operations and conversions;
+  - arithmetic whose result doesn't fit its type, or that divides by 0, since it traps or wraps when it runs;
+  - the value blanks of a generic class, as its code is checked once for each way they're filled in, and shouldn't be accepted for only some.
+- **A `case`** is decided when its subject is. It takes its one entry, or the `else`, and the others are unused sides.
+- **Still checked in an unused side:** names, types, `unsafe`, failures, a `return` on every path, `@[noalloc]` on both sides (design.md §13, TD4), and warnings. A mistake there shows on every target.
+- **Not reported there:** what this target doesn't have, `sema.platformHosted` and `sema.notOnTarget`. They all go through `Analyzer::reportNotOnTarget`, so a new one follows the rule by itself. A type such as `File` is reported where kept code first names it.
+- **Only what's written in the side is unused.** A message it sends, or a generic class it fills in, is compiled and checked as kept code. Code after `if Target isUnix { return 1; }` isn't a side either: put it in an `else`.
+- **Declarations aren't in a side,** so they're refused as before: `extends Platform` in a hosted program, `@[interrupt]` on arm64, and a C signature the target can't have.
+- **Compile-time code in an unused side** is checked and doesn't run, so a `compiler error:` there says nothing.
+- **C functions that nothing calls** aren't referred to by the object file, decided conditions or not.
+- `sema.alwaysTraps` doesn't look at unused sides.
+- **`--explain-dispatch`** marks each: `not compiled: 'Target os = TargetOs windows' is false`. Nothing else in it is listed. For tools, the model has `unusedSides` (each with its reason), `decidedConditions` and `decidedCases`.
+
+Tests: `Semantic.ConditionsDecidedWhenCompiling`, `Semantic.UnusedSidesAreCheckedButForTheTarget`, `LinuxTarget.UnusedSidesHaveNoCode`, `LinuxTarget.DecidedByAnotherModulesConstants`, `Freestanding.UnusedSidesMayUseTheSystem` and `run/decidedConditions.bob`.
 
 ## Interrupt handlers (phase 9e, design §6.8)
 ```bob
@@ -1566,7 +1597,7 @@ msg load: (path: string) -> int64 {
 - **Freestanding** (`--profile=freestanding|uefi`):
   - `Console` writes through the `write:` hook, and `readLine` is always nil.
   - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds -> int64`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
-  - `File` is `sema.platformHosted`.
+  - `File` is `sema.platformHosted`, except in an unused side ("Conditions decided when compiling").
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed { }` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
@@ -1806,7 +1837,7 @@ Tasks run: { [group]
 - **`apartment`** calls `CoInitializeEx` before the block, and `CoUninitialize` after the task has let go of everything: the block's variables, what it captured, and a result nobody kept.
   - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
   - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
-- **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`. In compile-time code the messages are `sema.invalidThread`.
+- **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`, except in an unused side ("Conditions decided when compiling"). In compile-time code the messages are `sema.invalidThread`.
 - **On Linux:**
   - **`name`** keeps 15 bytes: a longer one is cut, never inside a character.
   - **`stackSize`** is rounded up to 64 KB. 0 gives what `ulimit -s` says, usually 8 MB.

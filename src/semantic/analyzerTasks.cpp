@@ -177,9 +177,6 @@ void Analyzer::ensureThreadType(const std::string& name, const Node* where)
     if (Declaration declared = lookupName(name); declared.isType()) {
         return;
     }
-    if (options_.freestanding) {
-        error(where, "sema.platformHosted", "'" + name + "' needs an operating system's threads; a freestanding program has none");
-    }
     if (name == "NativeThread") {
         makeNativeThread();
         return;
@@ -216,9 +213,7 @@ const Type* Analyzer::checkNativeHandle(const UnarySend* send, const Type* recei
             return types_.error();
         }
     }
-    if (options_.freestanding) {
-        error(send->selectorRange, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
-    }
+    requireSystem(send->selectorRange, "'" + selector + "'", "'s threads");
     if (context_.compileTime && !current) {
         error(send->selectorRange, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
     }
@@ -254,9 +249,7 @@ void Analyzer::checkThreadOptions(const Node* argument, const std::string& selec
 {
     makeThreadOptions();
     checkArgument(argument, model_.threadOptionsClass->type);
-    if (options_.freestanding) {
-        error(argument, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
-    }
+    requireSystem(argument->range, "'" + selector + "'", "'s threads");
     if (context_.compileTime) {
         error(argument, "sema.invalidThread", "compile-time code runs inside the compiler, so it can't choose how a thread runs");
     }

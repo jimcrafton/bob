@@ -243,7 +243,7 @@ void Analyzer::refuseX64Only(SourceRange range, const std::string& what)
 {
     const TargetSystem target = options_.target.value_or(TargetSystem::windows);
     if (!isX64(target)) {
-        error(range, "sema.notOnTarget", what + " needs an x86-64 processor, and " + targetName(target) + " runs on arm64");
+        reportNotOnTarget(range, "sema.notOnTarget", what + " needs an x86-64 processor, and " + targetName(target) + " runs on arm64");
     }
 }
 
@@ -409,8 +409,8 @@ const PlatformHook platformHooks[] = {
 void Analyzer::declarePlatformHooks(const ExtendsDecl* decl)
 {
     if (!options_.freestanding) {
-        error(decl->target, "sema.platformHosted",
-              "'extends Platform' supplies the hooks of a freestanding program; build it with --profile=freestanding or --profile=uefi");
+        reportNotOnTarget(decl->target->range, "sema.platformHosted",
+                          "'extends Platform' supplies the hooks of a freestanding program; build it with --profile=freestanding or --profile=uefi");
         return;
     }
     if (unit_->unitKind != UnitKind::program) {
