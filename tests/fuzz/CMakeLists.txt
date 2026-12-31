@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.30)
 project(bobFuzz LANGUAGES CXX)
 
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    message(FATAL_ERROR "bobFuzz builds with clang-cl on Windows and clang on Linux (tests/fuzz/CMakePresets.json)")
+    message(FATAL_ERROR "bobFuzz builds with clang-cl on Windows, clang on Linux and LLVM's own clang on macOS (tests/fuzz/CMakePresets.json)")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -19,7 +19,7 @@ if(NOT MSVC)
     # UndefinedBehaviorSanitizer too, and leaks are findings.
     add_compile_options(-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all)
     add_link_options(-fsanitize=address,undefined)
-    add_compile_definitions(_GLIBCXX_ASSERTIONS=1)
+    add_compile_definitions(_GLIBCXX_ASSERTIONS=1 _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
 else()
     # Not inlined: with AddressSanitizer, clang 19 unwinds wrongly out of an inlined function that only throws (Parser::fail).
     add_compile_options(-fsanitize=address -fsanitize=fuzzer-no-link /Ob0)

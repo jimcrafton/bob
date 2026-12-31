@@ -21,10 +21,21 @@
                 "CMAKE_CXX_COMPILER": "clang++",
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo"
             }
+        },
+        {
+            "name": "macos-fuzz",
+            "displayName": "macOS fuzzing (Homebrew's clang, AddressSanitizer and UndefinedBehaviorSanitizer)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../../out/build/macos-fuzz",
+            "cacheVariables": {
+                "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+            }
         }
     ],
     "buildPresets": [
         { "name": "x64-fuzz", "configurePreset": "x64-fuzz" },
-        { "name": "linux-fuzz", "configurePreset": "linux-fuzz" }
+        { "name": "linux-fuzz", "configurePreset": "linux-fuzz" },
+        { "name": "macos-fuzz", "configurePreset": "macos-fuzz" }
     ]
 }

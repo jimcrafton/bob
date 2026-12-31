@@ -73,11 +73,11 @@ target_include_directories(bobToolingTests PRIVATE "${PROJECT_SOURCE_DIR}/src/to
 target_compile_definitions(bobToolingTests PRIVATE ${bobToolingTestDefinitions})
 target_link_libraries(bobToolingTests PRIVATE bobToolingClient17Checked bobToolingChecked bobSemanticChecked bobGtestChecked)
 
-# libstdc++'s checks abort the same way.
+# libstdc++'s and libc++'s checks abort the same way.
 if(MSVC)
     set(bobCheckedStl _MSVC_STL_HARDENING=1)
 else()
-    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1)
+    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1 _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
 endif()
 foreach(target bobSyntaxChecked bobSemanticChecked bobToolingChecked bobToolingClient17Checked bobGtestChecked bobToolingTests)
     target_compile_definitions(${target} PRIVATE ${bobCheckedStl})

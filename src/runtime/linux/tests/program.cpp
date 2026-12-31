@@ -896,12 +896,27 @@ int32_t handlesWork()
         platformThreadHandleClose(handle);
     }
     platformThreadHandleClose(held);
-    const int64_t before = pagesMapped();
+    int64_t before = pagesMapped();
+    for (int i = 0; i < 100; ++i) {   // the last of those may not have ended yet
+        sleepOneMillisecond();
+        const int64_t now = pagesMapped();
+        before = now < before ? now : before;
+    }
     for (int i = 0; i < 1000; ++i) {
         platformThreadHandleClose(start());
     }
-    // 1000 stacks of 8 MB would be 2 million pages. libc keeps a few, and ThreadSanitizer some memory for each.
-    return before > 0 && pagesMapped() - before < 1000000 ? 0 : 33;
+    // 1000 stacks of 8 MB would be 2 million pages. libc keeps a few, and ThreadSanitizer some memory for each. macOS
+    // frees the stack when the thread ends, and 8 pages with the handle; there ThreadSanitizer reports what's kept.
+#if defined(__APPLE__) && !__has_feature(thread_sanitizer)
+    constexpr int64_t most = 4000;
+#else
+    constexpr int64_t most = 1000000;
+#endif
+    // A thread opens the gate before it ends, so on a busy machine many may still have theirs: up to 10 seconds.
+    for (int i = 0; i < 10000 && pagesMapped() - before >= most; ++i) {
+        sleepOneMillisecond();
+    }
+    return before > 0 && pagesMapped() - before < most ? 0 : 33;
 }
 
 int32_t threadsWork()

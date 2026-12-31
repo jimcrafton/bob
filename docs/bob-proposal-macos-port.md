@@ -43,7 +43,7 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It
 | 3 ✅ | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
 | 4 ✅ | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack. Also `@[links:]` |
 | 4 ✅ | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. **Met** |
-| 5 | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports |
+| 5 ✅ | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports. **Met** |
 | 6 | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
 | 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
 
@@ -96,3 +96,11 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
 - **Two mistakes of LLVM 23.1 on arm64**, neither about C, are worked around in `codegen/arm64Workarounds.cpp`: an argument of a 4-byte record with small fields could lose all but the first, and at `-O0` a large frame with a variable aligned past 16 bytes could end `bobc`.
 - **clang aligns a 32-byte vector to 16** on Apple's arm64, bob to 32. C that shares a record with a `real32x8` or `real64x4` has to say `aligned(32)`.
 - **`@[links: "z"]`** finds `libz.tbd`, `.dylib` or `.a` beside the source or in `--module-path=`, then the SDK's `.tbd`. `links: "System"` gives all of libSystem, which the stub has only the runtime's part of.
+
+## 8. What step 5 found
+- **No data races:** 78 programs, the runtime's own thread tests among them, 100 times each under ThreadSanitizer: 7800 runs without a report. It's the same `tests/threadSanitizer.sh` as on Linux, and both the runtime and the generated code are checked. It does find races: one planted in `core/atomics.h` made 38 of the 78 fail, and one in a bob program was reported each time.
+- **A test that measured too early.** In a first round of 100, one run ended with 33: the test counts the memory of 1000 ended threads, but some can still be ending. ThreadSanitizer, which reports a thread that's never let go, reported none. The test now waits, up to 10 seconds.
+- **And one that couldn't fail.** macOS frees a thread's stack when it ends, whether or not its handle is closed, so the same test's limit, 4 GB, let every handle leak. It's 16 MB on macOS now: a planted leak fails 24 times of 24, and 300 runs without one pass.
+- **`tools/check.py` runs on macOS,** as `python3 tools/check.py`: the build, all tests, ThreadSanitizer, AddressSanitizer with LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of fuzzing. The debug build isn't part of it, as on Windows.
+- **libFuzzer's `-fork` ends with 0 on macOS** after it finds something, and also when its path has a space in it, which keeps it from starting. `check.py` starts it by a path without one, and looks for its last line.
+- **The fuzzing found a mistake in the shared front end:** an editor crashed on `type Key := Missing;`, with an unknown type, in a module that another open document imports. Fixed in `interfaceWriter.cpp`, with a test in `ToolingFuzz`.

@@ -159,9 +159,10 @@ bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos
   ctest --test-dir ../../../out/build/macos-release --output-on-failure
   ```
   A libSystem function the runtime starts to use goes in `platform/macos/libSystem.tbd`.
+- **Data races: `bash tests/threadSanitizer.sh [times] [at once]`**, as in [Linux](#linux), with the `mac-release` build and its LLVM's `opt` and `clang++`. Once takes about 20 seconds.
 
 ## Checks before pushing
-bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
+bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt (on macOS it's `python3`, and there's one part):
 ```text
 python tools/check.py              # everything
 python tools/check.py --quick      # no sanitizers, no fuzzing
@@ -173,6 +174,8 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | Part | Steps |
 |---|---|
 | Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
+| macOS | the check of `src/runtime/core` below; the `mac-release` build, the runtime in release and debug and its tests, `bobToolingTests`, `bobTests` in four processes |
+| | not in quick mode: `tests/threadSanitizer.sh`, `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) |
 | Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
 | | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
 | | the tooling libraries with clang, `bobToolingTests`, and every `run` program through the analyzer (`Tooling.RunProgramsHaveNoErrors`) |
@@ -181,7 +184,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 - **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
 - **The generated IR is verified** in every compile `bobTests` does (`DriverOptions::verifyIr` is on unless the command line leaves it off), so a mistake in code generation fails a test. An ordinary release `bobc` skips that; a debug one, `--verify-ir` and `.ll` inputs don't. If a release `bobc` crashes in LLVM, try `--verify-ir` first.
 - **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
-- **Nor is ThreadSanitizer:** `tests/threadSanitizer.sh` ([Linux](#linux)).
+- **Nor is ThreadSanitizer, except on macOS:** `tests/threadSanitizer.sh` ([Linux](#linux)).
 - **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
   builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
   is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.
@@ -339,6 +342,7 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
 - A crash is written to `out/fuzz/found`. Run `bobFuzz.exe <file>` to see it, and `-minimize_crash=1` to shrink it. Each one becomes a
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
+- **On macOS** the preset is `macos-fuzz`, with Homebrew's clang, as Xcode's has no libFuzzer. It looks for leaks only with `ASAN_OPTIONS=detect_leaks=1`. `ulimit -s 65520` is the most there. In a folder with a space in its name, start it by a path without one, or `-fork` does nothing. Look at its last line, as its exit code can be 0 after a finding.
 - **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
   `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
 

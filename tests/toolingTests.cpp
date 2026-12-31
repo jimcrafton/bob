@@ -764,6 +764,16 @@ TEST(ToolingFuzz, AUnionWithoutFields)
     EXPECT_NE(codesOf(unitOf("    @[union] record U { }\n", "u := U whole: 1; return 0;")), "");
 }
 
+TEST(ToolingFuzz, ImportingAModuleWithATypeOfAnUnknownOne)
+{
+    // An editor writes the interface of a module that still has errors.
+    Workspace workspace;
+    workspace.open("shapes.bob", "module shapes, 1.0.0\n{\n    interface { type Key := Missing; }\n}\n", 1);
+    workspace.open("k.bob", "module k, 1.0.0\nimport shapes 1.0.0;\n{\n}\n", 1);
+    EXPECT_FALSE(workspace.diagnostics("shapes.bob").empty());
+    workspace.diagnostics("k.bob");
+}
+
 // Every test program open in one workspace, and what it answers about each.
 std::vector<std::string> answersForAllPrograms(const std::map<std::string, std::string>& programs)
 {

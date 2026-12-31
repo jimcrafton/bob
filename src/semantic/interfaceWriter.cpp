@@ -590,8 +590,8 @@ private:
     void writeNamedType(const NamedTypeInfo& named)
     {
         const Type* type = named.type;
-        if (type == nullptr) {
-            return;
+        if (type == nullptr || (!named.isAlias && !isSubrange(type) && type->kind != TypeKind::opaque && type->distinctOf == nullptr)) {
+            return;   // of an unknown type, which is reported
         }
         if (named.isAlias) {
             out_ << "    @[alias] type " << named.name << " := " << spell(type, false) << ";\n";
