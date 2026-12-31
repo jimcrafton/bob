@@ -1,0 +1,116 @@
+# expect-exit: 0
+# C may call bob on threads that bob didn't start (docs/semantics.md "Threads that C started").
+program foreignThreads, 1.0.0
+{
+    record Job { rounds: int32; calls: int32; total: int64; thread: uint64; error: int32; gone: uint64; }
+    type Body := cFunction { uint64 -> uint64 };
+    type OnSemaphore := cFunction { uint64 -> int32 };
+    type MakeSemaphore := cFunction { uint64, int32, uint32 -> int32 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+    @[extern: "C", symbol: "pthread_join"] msg join: (thread: uint64) result: (result: uint64) -> int32;
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "__errno_location"] msg errorPlace -> pointer to: int32;
+
+    # A function of libc's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0 name: name;
+        check that: found <> 0;
+        return found;
+    }
+    # `name` is sem_post, sem_wait or sem_trywait, which answer 0 when it's done.
+    unsafe msg semaphore: (semaphore: uint64) do: (name: string) -> bool {
+        call := OnSemaphore fromValue: (self libc: name);
+        check that: call <> nil;
+        return (call run: semaphore) = 0;
+    }
+    # In `room`, the 32 bytes of a sem_t.
+    unsafe msg makeSemaphore: (room: uint64) {
+        make := MakeSemaphore fromValue: (self libc: "sem_init");
+        check that: make <> nil;
+        check that: (make run: [room, 0, 0]) = 0;
+    }
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    @[shareable] class Watcher {
+        public { gone: uint64 := 0; }
+        msg destroy { unsafe (foreignThreads semaphore: gone do: "sem_post"); }
+    }
+
+    @[threadLocal] calls := 0;
+    @[threadLocal] watcher: Watcher?;
+
+    msg churn: (n: int32) -> int64 {
+        total: int64 := 0;
+        for i in 1 to: n {
+            words: array of: string;
+            for j in 1 to: 20 { words add: j printString + "-" + i printString; }
+            for w in words { total := total + w bytes count; }
+        }
+        return total;
+    }
+
+    msg work: (at: uint64) {
+        job: pointer to: Job := unsafe (at asPointer);
+        calls := calls + 1;
+        watcher := Watcher gone: unsafe (job.gone);
+        # A task's worker frees what this thread made, and this thread what the worker made.
+        words := ["a" + calls printString, "b"];
+        half := { return words count asInt32 + 1; } start;
+        unsafe {
+            job.total := self churn: job.rounds;
+            job.calls := calls + half wait - 3;
+            job.thread := Thread current value;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        expected := self churn: 2000;
+        calls := 100;
+        room: array of: uint64 by: [0 to: 3];
+        gone := unsafe (room address asUIntPtr asUInt64);
+        unsafe (self makeSemaphore: gone);
+        # Two waves: the second takes over the heaps that the first gave back.
+        for wave in 1 to: 2 {
+            jobs: array of: Job by: [0 to: 3];
+            threads: array of: uint64;
+            for i in 0 to: 3 {
+                jobs at: i put: (Job rounds: 2000 calls: 0 total: 0 thread: 0 error: 0 gone: gone);
+            }
+            unsafe {
+                first := (jobs address) asPointer: Job;
+                for i in 0 to: 3 {
+                    threads add: (self startThread: { [job] foreignThreads work: job; return 0; } argument: (first advancedBy: i) asUIntPtr asUInt64);
+                }
+                check that: (self churn: 2000) = expected;
+                for t in threads { check that: (self join: t result: 0) = 0; }
+                # Each thread released its own values before it ended.
+                for i in 1 to: 4 { check that: (self semaphore: gone do: "sem_trywait"); }
+                check that: (self semaphore: gone do: "sem_trywait") isFalse;
+            }
+            ids: set of: uint64;
+            ids add: Thread current value;
+            for i in 0 to: 3 {
+                job := jobs at: i;
+                check that: job.total = expected;
+                check that: job.calls = 1;
+                ids add: job.thread;
+            }
+            check that: ids count = 5;
+        }
+        check that: calls = 100;
+
+        # On a thread bob knows already, a call from C changes nothing, errno included.
+        unsafe {
+            own := Job rounds: 1 calls: 0 total: 0 thread: 0 error: 0 gone: 0;
+            seen: Body := { [at] unsafe { job: pointer to: Job := at asPointer; job.error := foreignThreads errorPlace contents; } return 0; };
+            self errorPlace contents := 1234;
+            seen run: own address asUIntPtr asUInt64;
+            check that: own.error = 1234;
+        }
+        return 0;
+    }
+}

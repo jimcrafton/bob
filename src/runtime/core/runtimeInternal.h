@@ -1,5 +1,6 @@
 #pragma once
 
+#include "atomics.h"
 #include "objectModel.h"
 
 #include <cstdint>
@@ -88,7 +89,8 @@ BobTrace* currentTrace();
 struct ThreadLocalValue;
 
 // What the runtime keeps per thread; the platform's one thread value points to it
-// (tasks.cpp). Only its own thread changes it, so nothing in it is atomic.
+// (tasks.cpp). Only its own thread changes it, and only `newestLocal` is read by
+// another one meanwhile.
 struct ThreadState {
     void* pool;           // a pool worker's Pool (tasks.cpp)
     void* heap;           // the thread's own heap (platform/common/pageHeap.cpp)
@@ -96,7 +98,7 @@ struct ThreadState {
     int64_t liveBytes;    // those it freed (may go negative; the sum over threads counts)
     ThreadState* next;    // the registry of running threads
     void** locals;        // @[threadLocal] values by slot, and newest first (threadLocals.cpp)
-    ThreadLocalValue* newestLocal;
+    ThreadLocalValue* newestLocal;   // as the program ends, its first thread asks whether there are any
     uint32_t localCount;
     uint32_t localsRemade;
     bool releasingLocals;
@@ -110,7 +112,7 @@ extern ThreadState mainThreadState;
 ThreadState* lookupThreadState();
 inline ThreadState* currentThreadState()
 {
-    return multithreaded ? lookupThreadState() : &mainThreadState;
+    return atomic::load(&multithreaded) ? lookupThreadState() : &mainThreadState;
 }
 // A thread the runtime starts registers its state first and ends it last: ending
 // gives its counts to the registry and its heap back for the next thread.

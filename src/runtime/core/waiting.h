@@ -34,7 +34,7 @@ private:
 // Something that happens once. Zeroed, it hasn't. The memory may be gone as soon as a waiter has seen it.
 class Signal {
 public:
-    bool isSet() const { return state_ == happened; }
+    bool isSet() const { return atomic::load(&state_) == happened; }
     void set();
     bool wait(int64_t timeoutNanoseconds);
 

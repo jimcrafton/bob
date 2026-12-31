@@ -20,10 +20,10 @@ bool spinUntil(Ready ready)
     if (ready()) {
         return true;
     }
-    if (processors == 0) {
-        processors = platformProcessorCount();
+    if (atomic::load(&processors) == 0) {
+        atomic::store(&processors, platformProcessorCount());
     }
-    if (processors == 1) {
+    if (atomic::load(&processors) == 1) {
         return false;
     }
     const int64_t end = platformMonotonicNanoseconds() + spinNanoseconds;
@@ -42,13 +42,13 @@ bool sleepWhile(const volatile uint32_t* word, uint32_t value, int64_t timeoutNa
 {
     const WorkerSleeps sleeps;
     if (timeoutNanoseconds < 0) {
-        while (*word == value) {
+        while (atomic::load(word) == value) {
             platformWaitWhile(word, value, -1);
         }
         return true;
     }
     const int64_t start = platformMonotonicNanoseconds();
-    while (*word == value) {
+    while (atomic::load(word) == value) {
         const int64_t left = timeoutNanoseconds - (platformMonotonicNanoseconds() - start);
         if (left <= 0) {
             return false;
@@ -67,7 +67,7 @@ void lockWord(volatile uint32_t* word)
     if (atomic::compareExchange(word, 0, taken) == 0) {
         return;
     }
-    if (spinUntil([&] { return *word == 0 && atomic::compareExchange(word, 0, taken) == 0; })) {
+    if (spinUntil([&] { return atomic::peek(word) == 0 && atomic::compareExchange(word, 0, taken) == 0; })) {
         return;
     }
     // Others may sleep here too, so it stays `awaited` until one unlock finds nobody.
@@ -86,14 +86,14 @@ void unlockWord(volatile uint32_t* word)
 bool waitWhile(const volatile uint32_t* word, uint32_t value, int64_t timeoutNanoseconds, volatile uint32_t* sleeping)
 {
     if (timeoutNanoseconds == 0) {
-        return *word != value;
+        return atomic::load(word) != value;
     }
-    if (spinUntil([&] { return *word != value; })) {
+    if (spinUntil([&] { return atomic::load(word) != value; })) {
         return true;
     }
     atomic::exchange(sleeping, 1);
     const bool changed = sleepWhile(word, value, timeoutNanoseconds);
-    *sleeping = 0;
+    atomic::store(sleeping, 0);
     return changed;
 }
 
@@ -121,7 +121,7 @@ bool Signal::wait(int64_t timeoutNanoseconds)
 
 bool Arrivals::tryTake()
 {
-    uint32_t count = count_;
+    uint32_t count = atomic::load(&count_);
     while (count != 0) {
         const uint32_t found = atomic::compareExchange(&count_, count, count - 1);
         if (found == count) {
@@ -136,10 +136,10 @@ void Arrivals::add()
 {
     const uint32_t before = atomic::fetchAdd(&count_, 1);
     // A spinning worker takes it, or looks at the count again after it stops spinning.
-    if (spinning_ > before) {
+    if (atomic::load(&spinning_) > before) {
         return;
     }
-    if (sleeping_ != 0) {
+    if (atomic::load(&sleeping_) != 0) {
         platformWakeOne(&count_);
     }
 }
@@ -149,13 +149,13 @@ bool Arrivals::take()
     if (tryTake()) {
         return true;
     }
-    if (spinning_ < mostSpinning) {
+    if (atomic::load(&spinning_) < mostSpinning) {
         atomic::fetchAdd(&spinning_, 1);
         const bool taken = spinUntil([&] { return tryTake(); });
         atomic::fetchAdd(&spinning_, static_cast<uint32_t>(-1));
         if (taken) {
             // `add` may have counted on this worker for one that came after its own.
-            if (count_ != 0 && sleeping_ != 0) {
+            if (atomic::load(&count_) != 0 && atomic::load(&sleeping_) != 0) {
                 platformWakeOne(&count_);
             }
             return true;

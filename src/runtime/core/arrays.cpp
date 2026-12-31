@@ -2,9 +2,12 @@
 // (reference counted) until one of them changes it, which copies it first.
 
 #include "abi.h"
+#include "atomics.h"
 #include "bobRuntime.h"
 #include "objectModel.h"
 #include "runtimeInternal.h"
+
+namespace atomic = bob::runtime::atomic;
 
 namespace {
 
@@ -54,7 +57,7 @@ uint8_t* bobArrayMakeUnique(void** slot, const BobElementType* type)
         *slot = array;
         return dataOf(array);
     }
-    if (array->header.refCount == 1 && (array->header.flags & bobObjectImmortal) == 0) {
+    if (atomic::load(&array->header.refCount) == 1 && (atomic::load(&array->header.flags) & bobObjectImmortal) == 0) {
         return dataOf(array);
     }
     auto* copy = static_cast<BobArray*>(bobArrayNew(type, array->count));
@@ -73,7 +76,7 @@ uint8_t* bobArrayMakeUnique(void** slot, const BobElementType* type)
 void bobArrayPush(void** slot, const void* element, const BobElementType* type)
 {
     auto* array = static_cast<BobArray*>(*slot);
-    bool unique = array != nullptr && array->header.refCount == 1 && (array->header.flags & bobObjectImmortal) == 0;
+    bool unique = array != nullptr && atomic::load(&array->header.refCount) == 1 && (atomic::load(&array->header.flags) & bobObjectImmortal) == 0;
     if (!unique) {
         bobArrayMakeUnique(slot, type);
         array = static_cast<BobArray*>(*slot);
