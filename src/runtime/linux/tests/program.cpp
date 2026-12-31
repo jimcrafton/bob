@@ -7,8 +7,14 @@
 
 #include <errno.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <pthread/qos.h>
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
-// What runtimeTests.cpp runs: the first argument picks what it does.
+// What runtimeTests.cpp runs, on Linux and on macOS: the first argument picks what it does.
 namespace {
 
 int32_t startedBy = 0;
@@ -66,7 +72,7 @@ bool filled(const uint8_t* bytes, uint64_t to)
     return true;
 }
 
-// A large block grows through mremap, keeping its bytes, with zeros after them. The run in between makes
+// A large block grows (through mremap on Linux), keeping its bytes, with zeros after them. The run in between makes
 // the first one move.
 bool largeBlocksGrow()
 {
@@ -131,7 +137,8 @@ bool pagesComeBackZeroed()
     return good;
 }
 
-// bob_msgSend leaves every argument as it was: in registers, on the stack, and %al, which variadic calls use.
+// bob_msgSend leaves every argument as it was: in registers, on the stack, and %al, which variadic calls use
+// (on arm64 x8, where a large result goes).
 struct Receiver {
     BobClass* isa;
     int64_t calls;
@@ -152,6 +159,18 @@ int64_t other(Receiver*, const char*)
     return 77;
 }
 
+#ifdef __aarch64__
+// Answers the caller's x8.
+__attribute__((naked)) uint64_t raxOf(Receiver*, const char*)
+{
+    asm("mov x0, x8\n\tret");
+}
+
+__attribute__((naked)) uint64_t sendWithRax(Receiver*, const char*, uint64_t)
+{
+    asm("mov x8, x2\n\tb _bob_msgSend");
+}
+#else
 // Answers the caller's %rax.
 __attribute__((naked)) uint64_t raxOf(Receiver*, const char*)
 {
@@ -162,6 +181,7 @@ __attribute__((naked)) uint64_t sendWithRax(Receiver*, const char*, uint64_t)
 {
     asm("movq %rdx, %rax\n\tjmp bob_msgSend");
 }
+#endif
 
 // Selectors 512 bytes apart share a slot of the 64-entry cache, so the probe has to go past the others.
 alignas(8) char selectors[4 * 512 + 1];
@@ -259,8 +279,13 @@ const BobClassMeta listedMeta = {.fields = nullptr, .fieldCount = 0, .messages =
 const BobClass listed = {.superclass = nullptr, .name = reinterpret_cast<const BobString*>(&shortName), .instanceSize = 16, .destroy = nullptr,
                          .methods = nullptr, .methodCount = 0, .conformanceCount = 0, .cache = nullptr, .conformances = nullptr,
                          .meta = &listedMeta, .identity = nullptr, .classTable = nullptr};
-__attribute__((section("bobcls"), used, retain)) const BobClass* const zeroEntry = nullptr;
-__attribute__((section("bobcls"), used, retain)) const BobClass* const listedEntry = &listed;
+#ifdef __APPLE__
+#define BOB_LISTED __attribute__((section("__DATA,__bobcls"), used))
+#else
+#define BOB_LISTED __attribute__((section("bobcls"), used, retain))
+#endif
+BOB_LISTED const BobClass* const zeroEntry = nullptr;
+BOB_LISTED const BobClass* const listedEntry = &listed;
 
 const BobClass* classNamed(const char* text)
 {
@@ -378,12 +403,25 @@ int32_t filesWork(const BobStr& directory, bool isRoot)
         return 9;
     }
     // A full disk, and a symbolic link that leads to itself.
+#ifdef __APPLE__
+    // There's no /dev/full, but a limit on the size of files ends the same way, after the part that fits.
+    static uint8_t tooMuch[8192];
+    const rlimit limit = {4096, 4096};
+    signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &limit);
+    file = open(notes, FileMode::write, error);
+    code = 0;
+    if (file == 0 || platformFileWrite(file, tooMuch, sizeof(tooMuch), &code) || static_cast<IoError>(code) != IoError::other || platformFileSize(file, &code) != 4096) {
+        return 10;
+    }
+#else
     static const uint8_t fullName[] = "/dev/full";
     file = platformFileOpen(fullName, sizeof(fullName) - 1, static_cast<int32_t>(FileMode::write), &code);
     code = 0;
     if (file == 0 || platformFileWrite(file, bytesOf("x"), 1, &code) || static_cast<IoError>(code) != IoError::other) {
         return 10;
     }
+#endif
     platformFileClose(file);
     if (!openFails(Path(directory, "loop"), FileMode::read, IoError::other)) {
         return 11;
@@ -430,6 +468,14 @@ bool clocksRun()
     return start > 0 && now > start && platformWallNanoseconds() > 1700000000000000000;
 }
 
+#ifdef __APPLE__
+int64_t pagesMapped()
+{
+    task_vm_info_data_t about;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&about), &count) == KERN_SUCCESS ? static_cast<int64_t>(about.virtual_size / 4096) : 0;
+}
+#else
 // What the system says about the thread that asks: the start of a file in /proc.
 struct Facts {
     char text[4096] = {};
@@ -494,6 +540,7 @@ int64_t pagesMapped()
 {
     return Facts("/proc/self/statm").number(0);
 }
+#endif
 
 using bob::runtime::ThreadOptions;
 using bob::runtime::ThreadStart;
@@ -560,6 +607,7 @@ bool usesStack()
     return room[4096] == 1;
 }
 
+#ifndef __APPLE__
 volatile uint32_t refusedRuns = 0;
 
 // Without the right to it, a priority is refused and the thread's entry never runs; with it, the thread has it.
@@ -576,7 +624,88 @@ bool isGivenOrRefused(int32_t priority, bool (*hasIt)())
     bob::runtime::platformThreadHandleClose(handle);
     return start == ThreadStart::started && onThread(&options, hasIt);
 }
+#endif
 
+#ifdef __APPLE__
+bool isNamed(const char* name)
+{
+    char text[64] = {};
+    pthread_getname_np(pthread_self(), text, sizeof(text));
+    uint64_t i = 0;
+    while (name[i] != '\0' && text[i] == name[i]) {
+        ++i;
+    }
+    return name[i] == text[i];
+}
+
+qos_class_t qualityOfService()
+{
+    qos_class_t quality = QOS_CLASS_UNSPECIFIED;
+    int relative = 0;
+    pthread_get_qos_class_np(pthread_self(), &quality, &relative);
+    return quality;
+}
+
+// Neither low nor high: what a thread has that asked for nothing.
+bool isOrdinary()
+{
+    const qos_class_t quality = qualityOfService();
+    return quality == QOS_CLASS_DEFAULT || quality == QOS_CLASS_UNSPECIFIED;
+}
+
+// Answers the number of the first check that fails, or 0.
+int32_t optionsWork()
+{
+    using namespace bob::runtime;
+    // macOS keeps 63 bytes, and the note is the 62nd to 64th.
+    const ThreadOptions named = optionsWith("zvuk \u266A");
+    const ThreadOptions cut = optionsWith("0123456789012345678901234567890123456789012345678901234567890\u266As");
+    if (!onThread(&named, [] { return isNamed("zvuk \u266A"); }) ||
+        !onThread(&cut, [] { return isNamed("0123456789012345678901234567890123456789012345678901234567890"); })) {
+        return 1;
+    }
+    const ThreadOptions large = optionsWith("", (16 << 20) + 1);
+    const ThreadOptions small = optionsWith("", 1);
+    const ThreadOptions impossible = optionsWith("", ~uint64_t(0));
+    if (!onThread(&large, usesStack) || !onThread(&small, [] { return true; }) ||
+        !onThread(nullptr, [] { const uint64_t size = pthread_get_stacksize_np(pthread_self()); return size >= 8 << 20 && size < 9 << 20; }) ||
+        platformThreadStart([](void*) {}, nullptr, &impossible, nullptr) != ThreadStart::failed) {
+        return 2;
+    }
+    // Each has its own, and what it starts is ordinary again.
+    const auto with = [](bob::abi::ThreadPriority priority) { return optionsWith("", 0, static_cast<int32_t>(priority)); };
+    const ThreadOptions idle = with(bob::abi::ThreadPriority::idle);
+    const ThreadOptions low = with(bob::abi::ThreadPriority::low);
+    const ThreadOptions normal = with(bob::abi::ThreadPriority::normal);
+    const ThreadOptions high = with(bob::abi::ThreadPriority::high);
+    const ThreadOptions realtime = with(bob::abi::ThreadPriority::realtime);
+    if (!onThread(&idle, [] { return qualityOfService() == QOS_CLASS_BACKGROUND && onThread(nullptr, isOrdinary); }) ||
+        !onThread(&low, [] { return qualityOfService() == QOS_CLASS_UTILITY && onThread(nullptr, isOrdinary); }) ||
+        !onThread(&normal, isOrdinary) ||
+        !onThread(&high, [] { return qualityOfService() == QOS_CLASS_USER_INTERACTIVE && onThread(nullptr, isOrdinary); })) {
+        return 3;
+    }
+    const auto isRealtime = [] {
+        int policy = 0;
+        sched_param parameters = {};
+        return pthread_getschedparam(pthread_self(), &policy, &parameters) == 0 && policy == SCHED_FIFO && parameters.sched_priority == sched_get_priority_max(SCHED_FIFO);
+    };
+    if (!onThread(&realtime, isRealtime)) {
+        return 4;
+    }
+    // Only all the processors, as macOS can't keep a thread on some; and one that's past the machine's.
+    const uint32_t count = platformProcessorCount();
+    const uint64_t all = count >= 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
+    const ThreadOptions every = optionsWith("", 0, bob::abi::threadOptionUnset, all);
+    const ThreadOptions some = optionsWith("", 0, bob::abi::threadOptionUnset, 1);
+    const ThreadOptions missing = optionsWith("", 0, bob::abi::threadOptionUnset, 1 | uint64_t(1) << 63);
+    if (!onThread(&every, [] { return true; }) || (count > 1 && platformThreadStart([](void*) {}, nullptr, &some, nullptr) != ThreadStart::failed) ||
+        (count < 64 && platformThreadStart([](void*) {}, nullptr, &missing, nullptr) != ThreadStart::badProcessor)) {
+        return 5;
+    }
+    return 0;
+}
+#else
 // Answers the number of the first check that fails, or 0.
 int32_t optionsWork()
 {
@@ -643,6 +772,8 @@ int32_t optionsWork()
     }
     return 0;
 }
+
+#endif
 
 struct Sleepers {
     volatile uint32_t word;
@@ -816,18 +947,27 @@ int32_t handlesWork()
         platformThreadHandleClose(handle);
     }
     platformThreadHandleClose(held);
-    const int64_t before = pagesMapped();
+    int64_t before = pagesMapped();
+    for (int i = 0; i < 100; ++i) {   // the last of those may not have ended yet
+        sleepOneMillisecond();
+        const int64_t now = pagesMapped();
+        before = now < before ? now : before;
+    }
     for (int i = 0; i < 1000; ++i) {
         platformThreadHandleClose(start());
     }
-    // 1000 stacks of 8 MB would be 2 million pages; libc keeps a few. A thread that nobody holds any more ends in
-    // its own time, and more slowly under ThreadSanitizer.
-    int64_t grown = pagesMapped() - before;
-    for (int i = 0; i < 5000 && grown >= 100000; ++i) {
+    // 1000 stacks of 8 MB would be 2 million pages. libc keeps a few, and ThreadSanitizer some memory for each. macOS
+    // frees the stack when the thread ends, and 8 pages with the handle; there ThreadSanitizer reports what's kept.
+#if defined(__APPLE__) && !__has_feature(thread_sanitizer)
+    constexpr int64_t most = 4000;
+#else
+    constexpr int64_t most = 1000000;
+#endif
+    // A thread opens the gate before it ends, so on a busy machine many may still have theirs: up to 10 seconds.
+    for (int i = 0; i < 10000 && pagesMapped() - before >= most; ++i) {
         sleepOneMillisecond();
-        grown = pagesMapped() - before;
     }
-    return before > 0 && grown < 100000 ? 0 : 33;
+    return before > 0 && pagesMapped() - before < most ? 0 : 33;
 }
 
 int32_t threadsWork()

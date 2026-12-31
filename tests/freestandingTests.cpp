@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "hostSystem.h"
 
 #include <gtest/gtest.h>
 
@@ -190,8 +191,8 @@ TEST(RuntimeExports, ListEveryRuntimeFunctionCodegenCalls)
     for (auto it = std::sregex_iterator(listText.begin(), listText.end(), entry); it != std::sregex_iterator(); ++it) {
         listed.insert((*it)[1].str());
     }
-    // The program entry's, compile-time code's, and the freestanding loader itself.
-    const std::set<std::string> notImported = {"bobRunProgram", "bobCompilerDiagnostic", "bobLibraryLoadImage"};
+    // The program entry's, a macOS library's start, compile-time code's, and the freestanding loader itself.
+    const std::set<std::string> notImported = {"bobRunProgram", "bobStartImage", "bobLibraryImage", "bobCompilerDiagnostic", "bobLibraryLoadImage"};
     std::regex name(R"re("(bob[A-Z_]\w*)")re");
     std::error_code ec;
     size_t files = 0;
@@ -213,6 +214,7 @@ TEST(RuntimeExports, ListEveryRuntimeFunctionCodegenCalls)
 // The image an EFI loader accepts: a PE32+ EFI application with no imports at all.
 TEST_F(Freestanding, UefiImageIsAnEfiApplicationWithoutImports)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     for (int optLevel : {0, 2}) {
         std::string image = workPath("hello" + std::to_string(optLevel) + ".efi");
         std::string output;
@@ -234,6 +236,7 @@ TEST_F(Freestanding, UefiImageIsAnEfiApplicationWithoutImports)
 // it ends with goes through the `write:` and `halt:` hooks (isa-debug-exit).
 TEST_F(Freestanding, UefiHelloBootsUnderQemu)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     std::optional<std::string> qemu = findQemu();
     if (!qemu) {
         GTEST_SKIP() << "qemu-system-x86_64 not found";
@@ -269,6 +272,7 @@ TEST_F(Freestanding, UefiHelloBootsUnderQemu)
 // tally.dll and the runtime, and its plugin class runs on the kernel's heap and Console.
 TEST_F(Freestanding, BootLoaderStartsTheKernel)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     std::optional<std::string> qemu = findQemu();
     if (!qemu) {
         GTEST_SKIP() << "qemu-system-x86_64 not found";
@@ -309,6 +313,7 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
 // read or write outside the file and the image.
 TEST_F(Freestanding, PeLoaderRefusesDamagedImages)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     for (int optLevel : {0, 2}) {
         std::string output;
         std::string image = workPath("damaged.efi");
@@ -319,6 +324,7 @@ TEST_F(Freestanding, PeLoaderRefusesDamagedImages)
 
 TEST_F(Freestanding, PageHeapReusesAndJoinsPages)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     for (int optLevel : {0, 2}) {
         std::string output;
         EXPECT_EQ(runHosted("pageHeapCheck", "pcBoot", {}, optLevel, output), 0) << "-O" << optLevel << " " << output;
@@ -328,6 +334,7 @@ TEST_F(Freestanding, PageHeapReusesAndJoinsPages)
 // The boot loader says why it can't load a damaged or missing kernel, and stops.
 TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     std::optional<std::string> qemu = findQemu();
     if (!qemu) {
         GTEST_SKIP() << "qemu-system-x86_64 not found";
@@ -369,6 +376,7 @@ TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
 // handler is entered the way the CPU would (raiseInterrupt.asm), with a real iretq.
 TEST_F(Freestanding, BoundInterruptHandlersUnderQemu)
 {
+    BOB_ONLY_ON_WINDOWS("MSVC builds the freestanding runtime");
     std::optional<std::string> qemu = findQemu();
     if (!qemu) {
         GTEST_SKIP() << "qemu-system-x86_64 not found";

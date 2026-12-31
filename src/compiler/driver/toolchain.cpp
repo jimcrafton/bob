@@ -6,6 +6,7 @@
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 
 #include <vector>
@@ -77,6 +78,19 @@ std::optional<std::string> Toolchain::findLinker() const
         }
         return std::nullopt;
     }
+    if (options_.target == TargetSystem::macos) {
+#ifdef BOB_DEFAULT_MACHO_LINKER
+        if (isFile(BOB_DEFAULT_MACHO_LINKER)) {
+            return std::string(BOB_DEFAULT_MACHO_LINKER);
+        }
+#endif
+        // Beside Homebrew's too, whose folder a program started from the Finder hasn't in its PATH.
+        if (llvm::ErrorOr<std::string> found = llvm::sys::findProgramByName("ld64.lld")) {
+            return *found;
+        }
+        const std::string homebrew = "/opt/homebrew/bin/ld64.lld";
+        return isFile(homebrew) ? std::optional<std::string>(homebrew) : std::nullopt;
+    }
     if (options_.target == TargetSystem::linuxGnu) {
 #ifdef BOB_DEFAULT_ELF_LINKER
         if (isFile(BOB_DEFAULT_ELF_LINKER)) {
@@ -138,6 +152,28 @@ std::optional<std::string> Toolchain::findSdkLibrary(const std::string& fileName
     return kitsLib + "/" + bestVersion + "/um/x64/" + fileName;
 }
 
+std::optional<std::string> Toolchain::findMacosSdkLibrary(const std::string& fileName, const std::string& sdkLibPath)
+{
+    std::vector<std::string> directories;
+    if (!sdkLibPath.empty()) {
+        directories.push_back(sdkLibPath);
+    }
+    if (std::optional<std::string> root = llvm::sys::Process::GetEnv("SDKROOT"); root && !root->empty()) {
+        directories.push_back(*root + "/usr/lib");
+    }
+    // Where xcode-select leads, to an Xcode or to the command line tools.
+    directories.push_back("/var/db/xcode_select_link/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib");
+    directories.push_back("/var/db/xcode_select_link/SDKs/MacOSX.sdk/usr/lib");
+    directories.push_back("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib");
+    for (const std::string& directory : directories) {
+        std::string candidate = joinPath(directory, fileName.c_str());
+        if (isFile(candidate)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
 {
     std::optional<std::string> linker = findLinker();
@@ -145,16 +181,24 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
         if (!options_.linkerPath.empty()) {
             return "linker not found at '" + options_.linkerPath + "'";
         }
-        return std::string(options_.target == TargetSystem::linuxGnu ? "ld.lld" : "lld-link") + " not found; install LLVM or pass --linker=<path>";
+        return std::string(options_.target == TargetSystem::linuxGnu ? "ld.lld" : options_.target == TargetSystem::macos ? "ld64.lld" : "lld-link") + " not found; install LLVM or pass --linker=<path>";
     }
     paths.linker = *linker;
 
-    if (options_.target == TargetSystem::linuxGnu) {
-        paths.runtimeLibrary = joinPath(options_.runtimeDir, abi::linuxRuntimeLibraryName);
-        paths.libcStub = joinPath(options_.runtimeDir, abi::linuxLibcStubName);
-        for (const std::string& path : {paths.runtimeLibrary, paths.libcStub}) {
+    if (options_.target != TargetSystem::windows) {
+        const bool isMacos = options_.target == TargetSystem::macos;
+        paths.runtimeLibrary = joinPath(options_.runtimeDir, isMacos ? abi::macosRuntimeLibraryName : abi::linuxRuntimeLibraryName);
+        paths.libcStub = joinPath(options_.runtimeDir, isMacos ? abi::macosSystemStubName : abi::linuxLibcStubName);
+        std::vector<std::string> needed = {paths.runtimeLibrary, paths.libcStub};
+        if (isMacos) {
+            paths.sharedRuntimeLibrary = joinPath(options_.runtimeDir, abi::macosSharedRuntimeName);
+            paths.sharedRuntimeDll = paths.sharedRuntimeLibrary;
+            paths.imageRuntimeLibrary = joinPath(options_.runtimeDir, abi::macosImageRuntimeName);
+            needed.insert(needed.end(), {paths.sharedRuntimeLibrary, paths.imageRuntimeLibrary});
+        }
+        for (const std::string& path : needed) {
             if (!isFile(path)) {
-                return "no bob runtime for linux: '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
+                return "no bob runtime for " + std::string(targetName(options_.target)) + ": '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
             }
         }
         return std::nullopt;

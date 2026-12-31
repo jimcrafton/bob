@@ -1,3 +1,23 @@
+if(APPLE)
+    # Programs run on macOS 14.4 (MD2), whatever bobc itself needs.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4")
+    include(macos/bobrt.cmake)
+    bobAddMacosRuntime("${BOB_OUTPUT_DIR}")
+    # As bobrtHosted below.
+    add_library(bobrtHosted STATIC
+        ${bobCoreSources} ${bobMacosHostSources}
+        hosted/hostedRuntime.cpp
+        hosted/compileThreadPosix.cpp
+        platform/macos/macosHeapBlocks.cpp
+    )
+    target_include_directories(bobrtHosted
+        PUBLIC include hosted
+        PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform
+    )
+    target_compile_options(bobrtHosted PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${BOB_WARNING_FLAGS}>)
+    return()
+endif()
+
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
 # The OS-independent core (docs/porting.md). Everything it needs from an OS is
@@ -134,6 +154,7 @@ add_library(bobrtHosted STATIC
     ${BOB_RUNTIME_CORE_SOURCES}
     ${BOB_RUNTIME_COFF_SOURCES}
     hosted/hostedRuntime.cpp
+    hosted/compileThreadWindows.cpp
     platform/win64/win64HeapBlocks.cpp
     platform/win64/win64Io.cpp
     platform/win64/win64Threads.cpp

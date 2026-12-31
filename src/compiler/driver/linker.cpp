@@ -5,7 +5,10 @@
 #include "driver/toolchain.h"
 
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
+
+#include <algorithm>
 
 namespace bob::driver {
 
@@ -27,8 +30,59 @@ std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths)
     return args;
 }
 
+// dyld starts it at the runtime's `main`. Its one library is libSystem, for which the stub stands in. The linker
+// signs it (ad hoc), without which arm64 runs nothing (docs/bob-proposal-macos-port.md).
+std::vector<std::string> LinkJob::buildMachOArguments(const ToolchainPaths& paths) const
+{
+    std::vector<std::string> args = {paths.linker, "-arch", "arm64", "-platform_version", "macos", abi::macosVersion, abi::macosVersion,
+                                     "-dead_strip", "-o", outputPath};
+    auto add = [&](std::initializer_list<std::string> more) { args.insert(args.end(), more); };
+    if (dll) {
+        // Programs look for it where they are, or where their own `-rpath` says.
+        add({"-dylib", "-install_name", "@rpath/" + std::string(llvm::sys::path::filename(outputPath))});
+    }
+    if (dll && !sharedRuntime) {
+        add({"-u", "_bobLibraryStart"});   // platform/macos/macosLibrary.cpp
+        for (const std::string& symbol : exports) {
+            add({"-exported_symbol", "_" + symbol});
+        }
+    }
+    if (!sharedRuntime) {
+        add({"-alias", "_bobRuntimeTrap", "_bobCompilerDiagnostic"});   // as /alternatename below
+    }
+    if (sharedRuntime || std::any_of(objects.begin(), objects.end(), [](llvm::StringRef object) { return object.ends_with(".dylib"); })) {
+        add({"-rpath", "@loader_path"});
+    }
+    if (!debugInfo) {
+        args.push_back("-S");   // the runtime's own
+    }
+    for (const std::string& object : objects) {
+        // A bob library exports its own unit; what's linked into it stays inside, as each image has its own.
+        if (dll && sharedRuntime && llvm::StringRef(object).ends_with(".a")) {
+            args.push_back("-load_hidden");
+        }
+        args.push_back(object);
+        // A library of the SDK's names others that are there too (Toolchain::findMacosSdkLibrary).
+        if (const size_t inSdk = object.find(".sdk/usr/lib/"); inSdk != std::string::npos && std::find(args.begin(), args.end(), "-syslibroot") == args.end()) {
+            args.push_back("-syslibroot");
+            args.push_back(object.substr(0, inSdk + 4));
+        }
+    }
+    if (sharedRuntime) {
+        add({"-load_hidden", paths.imageRuntimeLibrary, paths.sharedRuntimeLibrary});
+    }
+    else {
+        args.push_back(paths.runtimeLibrary);
+    }
+    args.push_back(paths.libcStub);
+    return args;
+}
+
 std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) const
 {
+    if (target == TargetSystem::macos) {
+        return buildMachOArguments(paths);
+    }
     if (target == TargetSystem::linuxGnu) {
         return buildElfArguments(paths);
     }

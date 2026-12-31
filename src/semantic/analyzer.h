@@ -78,7 +78,8 @@ struct AnalyzeOptions {
     // `sema.otherCompiler`. Empty, as in tools: not checked.
     std::string compilerId;
     // The system the unit is compiled for (`bobc --target=`): an import compiled for another one is
-    // `sema.otherTarget`, and Linux C signatures that bob can't pass yet are refused. Empty, as in
+    // `sema.otherTarget`, C signatures for Linux and macOS that bob can't pass yet are refused, and so is what the
+    // target's processor hasn't. Empty, as in
     // tools: neither is checked.
     std::optional<TargetSystem> target;
     // Interfaces by module name, used before any `.bobi` on disk.
@@ -113,7 +114,7 @@ bool versionSatisfies(const std::string& available, const std::string& requested
 // The C header of a unit built as a DLL (`bobc --dll`, design §6.9): a prototype for each
 // `@[extern: "C"]` message with a body (its exports), and the C types they use (records,
 // unions, enums, function pointers, handles) laid out as bob lays them out.
-std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model);
+std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model, TargetSystem target);
 
 // The C symbols a unit exports: its own `@[extern: "C"]` messages with bodies.
 std::vector<std::string> cExports(const SemanticModel& model);

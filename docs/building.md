@@ -138,8 +138,31 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 
 The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
 
+## macOS
+bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos-port.md`). It needs Xcode's command line tools, CMake 3.30 or later, and `brew install llvm lld ninja`. LLVM comes from `/opt/homebrew/opt/llvm`, or from `BOB_LLVM_ROOT` in the environment (`BOB_LLVM_DEBUG_ROOT` for a debug build; the same LLVM does for both here).
+
+- **`bobc`, `bobimport` and `bobTests`**, with the runtime beside them (presets `mac-release` and `mac-debug`):
+  ```text
+  cmake --preset mac-release && cmake --build --preset mac-release
+  out/build/mac-release/bin/bobTests
+  out/build/mac-release/bin/bobc hello.bob && ./hello
+  ```
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). Libraries (`--dll`, `--dll=bob`) are `.dylib` files; semantics.md, "bob DLLs", has what differs from Windows. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
+- **The tooling libraries and `bobToolingTests`:**
+  ```text
+  cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON
+  cmake --build out/build/mac-tooling && out/build/mac-tooling/bin/bobToolingTests
+  ```
+- **The runtime for macOS programs**, in `src/runtime/macos`. It's built with `bobc` too; this is for its tests. It makes `libbobrt.a` and `libSystem.tbd`, a stub that stands in for the SDK's in a link, in `out/build/macos-release/lib`. Its tests are the Linux runtime's, with macOS's answers where the two differ:
+  ```text
+  cd src/runtime/macos && cmake --preset macos-release && cmake --build --preset macos-release
+  ctest --test-dir ../../../out/build/macos-release --output-on-failure
+  ```
+  A libSystem function the runtime starts to use goes in `platform/macos/libSystem.tbd`.
+- **Data races: `bash tests/threadSanitizer.sh [times] [at once]`**, as in [Linux](#linux), with the `mac-release` build and its LLVM's `opt` and `clang++`. Once takes about 20 seconds.
+
 ## Checks before pushing
-bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt:
+bob has no hosted CI. `tools/check.py` builds and tests everything on this machine, from any prompt (on macOS it's `python3`, and there's one part):
 ```text
 python tools/check.py              # everything
 python tools/check.py --quick      # no sanitizers, no fuzzing
@@ -151,6 +174,8 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | Part | Steps |
 |---|---|
 | Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
+| macOS | the check of `src/runtime/core` below; the `mac-release` build, the runtime in release and debug and its tests, `bobToolingTests`, `bobTests` in four processes |
+| | not in quick mode: `tests/threadSanitizer.sh`, `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) |
 | Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
 | | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
 | | the tooling libraries with clang, `bobToolingTests`, and every `run` program through the analyzer (`Tooling.RunProgramsHaveNoErrors`) |
@@ -159,7 +184,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 - **It checks the files in the working folder,** with what isn't committed, not the commits being pushed.
 - **The generated IR is verified** in every compile `bobTests` does (`DriverOptions::verifyIr` is on unless the command line leaves it off), so a mistake in code generation fails a test. An ordinary release `bobc` skips that; a debug one, `--verify-ir` and `.ll` inputs don't. If a release `bobc` crashes in LLVM, try `--verify-ir` first.
 - **The debug build isn't part of it.** Run its `bobTests.exe` too after a change to the compiler or the runtime.
-- **Nor is ThreadSanitizer:** `tests/threadSanitizer.sh` ([Linux](#linux)).
+- **Nor is ThreadSanitizer, except on macOS:** `tests/threadSanitizer.sh` ([Linux](#linux)).
 - **The Linux part** needs a default WSL distribution with `clang`, `ninja-build` and `python3-venv`. The script keeps its
   builds in `~/.cache/bob-check` there, and a CMake of its own when the system's is older than 3.30. Deleting that folder
   is safe, but then run the script again before `bobTests`: the Linux runtime's build uses that CMake.
@@ -173,7 +198,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | `bobimport.exe`, `libclang.dll` | the importer of C headers and Windows metadata (`docs/bobimport.md`), and the libclang it reads headers with |
 | `bobrt.lib` | runtime for Windows programs (no CRT, only `kernel32`) |
 | `bobrtFreestanding.lib` | the same core for `--profile=freestanding` and `--profile=uefi`: no OS, memory and output through the program's `extends Platform` hooks |
-| `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image |
+| `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image. On macOS `libbobrt.dylib` and `libbobrtImage.a` |
 | `bobrtHosted.lib` | the same runtime core built for the compiler's own process; linked into `bobc` so compile-time code (ORC JIT) runs against it. Not shipped with programs |
 | `kernel32.lib` | import library generated from `src/runtime/platform/win64/kernel32.def` by `llvm-dlltool` |
 | `bobTests.exe` | GoogleTest unit and end-to-end tests |
@@ -228,7 +253,7 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
-`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. It works with every `-O` level, `--dll` and `--profile`.
+`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. A macOS program gets `out/app.dSYM` instead. It works with every `-O` level, `--dll` and `--profile`.
 
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 
@@ -271,7 +296,7 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 `Freestanding.BootLoaderStartsTheKernel` builds `tests/programs/boot/kernel.bob` (`--profile=freestanding --entry=kernelStart`) and `bootLoader.bob` (`--profile=uefi`). It boots them together under QEMU: the bob loader loads the bob kernel, which takes real timer interrupts. `docs/boot.md` walks through both and shows how to run them by hand.
 
-The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). Both tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
+The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). `Lldb.*` runs them under `lldb` on macOS. All three tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
 
 bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. Configuring stops if the package isn't the one `BOB_WIN32_METADATA_SHA256` names; change both together. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
 
@@ -317,6 +342,7 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
 - A crash is written to `out/fuzz/found`. Run `bobFuzz.exe <file>` to see it, and `-minimize_crash=1` to shrink it. Each one becomes a
   test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
 - For more cores, start several, each with its own first folder.
+- **On macOS** the preset is `macos-fuzz`, with Homebrew's clang, as Xcode's has no libFuzzer. It looks for leaks only with `ASAN_OPTIONS=detect_leaks=1`. `ulimit -s 65520` is the most there. In a folder with a space in its name, start it by a path without one, or `-fork` does nothing. Look at its last line, as its exit code can be 0 after a finding.
 - **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
   `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
 

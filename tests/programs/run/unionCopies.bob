@@ -1,0 +1,35 @@
+# expect-exit: 0
+# A copy of a union by value keeps every byte, also where its most aligned field has padding.
+program unionCopies, 0.1.0
+{
+    record Gap { small: uint8; large: uint32; }
+    @[union] record Bytes { each: array of: uint8 by: [0 to: 7]; gap: Gap; }
+    enum Tagged { none; wide: uint64; }
+    @[union] record Holder { words: array of: uint16 by: [0 to: 7]; tagged: Tagged; }
+    class Box { public { bytes: Bytes; holder: Holder; } }
+
+    msg same: (b: Bytes) -> Bytes { return b; }
+
+    msg main: (args: array) -> int32 {
+        bytes: Bytes;
+        holder: Holder;
+        unsafe {
+            for i in 0 to: 7 {
+                bytes.each at: i put: 10 + i asUInt8;
+                holder.words at: i put: 1000 + i asUInt16;
+            }
+        }
+        box := Box bytes: (self same: bytes) holder: holder;
+        several: array of: Bytes;
+        several add: box bytes;
+        copy := several at: 0;
+        other := box holder;
+        unsafe {
+            for i in 0 to: 7 {
+                check that: (copy.each at: i) = 10 + i asUInt8;
+                check that: (other.words at: i) = 1000 + i asUInt16;
+            }
+        }
+        return 0;
+    }
+}

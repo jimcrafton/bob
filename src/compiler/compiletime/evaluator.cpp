@@ -96,6 +96,10 @@ public:
         bool any = false;
         for (const auto& [name, flags] : symbols) {
             std::string symbol = (*name).str();
+            // As generated code names it: Mach-O has an underscore before every symbol.
+            if (const char prefix = jit_.getDataLayout().getGlobalPrefix(); prefix != '\0' && !symbol.empty() && symbol.front() == prefix) {
+                symbol.erase(0, 1);
+            }
             bool fromModule = false;
             for (const std::string& prefix : prefixes_) {
                 fromModule = fromModule || llvm::StringRef(symbol).starts_with(prefix);
@@ -196,7 +200,8 @@ std::optional<ConstValue> literalValue(const ast::Node* node, const Type* type)
 }
 
 // Reads a value of `type` that generated code stored at `address` (host memory,
-// laid out as on the target: both are x64 Windows).
+// laid out as on the target: little-endian, with the same sizes and
+// alignments on every system).
 ConstValue readValue(const uint8_t* address, const Type* type)
 {
     type = sema::canonical(type);
@@ -459,6 +464,9 @@ private:
                 return true;
             }
         }
+        if (stopped_) {
+            return false;   // the item that did it is reported
+        }
         auto jit = llvm::orc::LLJITBuilder().create();
         if (!jit) {
             return fail(item, llvm::toString(jit.takeError()));
@@ -479,7 +487,7 @@ private:
             if (module->libraryPath.empty() || !module->dll.empty() || target_ != hostSystem) {
                 continue;
             }
-            if (llvm::StringRef(module->libraryPath).ends_with(".lib")) {
+            if (llvm::StringRef(module->libraryPath).ends_with(libraryExtension(hostSystem))) {
                 auto generator = llvm::orc::StaticLibraryDefinitionGenerator::Load((*jit)->getObjLinkingLayer(), module->libraryPath.c_str());
                 if (!generator) {
                     return fail(item, llvm::toString(generator.takeError()));
@@ -522,6 +530,10 @@ private:
         }
         (*jit)->getMainJITDylib().addGenerator(
             std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData)));
+        if (hostSystem == TargetSystem::macos) {
+            codegen::dropComdats(*module);
+            codegen::splitSmallArguments(*module);
+        }
         std::string problems;
         llvm::raw_string_ostream stream(problems);
         if (verifyIr_ && llvm::verifyModule(*module, &stream)) {
@@ -553,6 +565,12 @@ private:
                                     diagnostic.kind == 1 ? "compiletime.warning" : "compiletime.note", diagnostic.text);
             }
         }
+        if (result.stillRunning) {
+            // Its code and memory have to stay until bobc ends, and nothing else can run.
+            static_cast<void>(jit->release());
+            static_cast<void>(new std::vector<uint64_t>(std::move(out)));
+            stopped_ = true;
+        }
         if (result.timedOut) {
             return fail(item, "it ran for more than " + std::to_string(timeoutMilliseconds / 1000) + " seconds (an endless loop?)");
         }
@@ -581,6 +599,8 @@ private:
     DiagnosticEngine& diagnostics_;
     const TargetSystem target_;
     const bool verifyIr_;
+    // An item ran out of time and can't be ended (hosted::RunResult::stillRunning).
+    bool stopped_ = false;
     std::map<const CompileTimeItem*, int> state_;
 };
 

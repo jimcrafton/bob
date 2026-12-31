@@ -1,0 +1,118 @@
+# expect-exit: 0
+# `ThreadOptions` (docs/semantics.md "Thread options"): each setting is read back from the system inside the thread.
+# Priorities are quality-of-service classes, but for `realtime`, a fixed priority. None needs rights.
+program threadOptions, 0.1.0
+{
+    type OwnClass := cFunction { -> uint32 };
+    type NameOf := cFunction { uint64, uint64, uint64 -> int32 };
+    type SizeOf := cFunction { uint64 -> uint64 };
+    type PolicyOf := cFunction { uint64, pointer to: int32, uint64 -> int32 };
+    type SystemValue := cFunction { int32 -> int64 };
+    @[extern: "C", symbol: "dlsym"] msg lookUp: (library: uint64) name: (name: string) -> uint64;
+    @[extern: "C", symbol: "pthread_self"] msg threadSelf -> uint64;
+
+    # A function of libSystem's that the link doesn't know.
+    unsafe msg libc: (name: string) -> uint64 {
+        found := self lookUp: 0xFFFFFFFFFFFFFFFE name: name;   # RTLD_DEFAULT
+        check that: found <> 0;
+        return found;
+    }
+
+    msg threadName -> string {
+        unsafe {
+            ask := NameOf fromValue: (self libc: "pthread_getname_np");
+            check that: ask <> nil;
+            room: array of: uint8 by: [0 to: 63];
+            check that: (ask run: [self threadSelf, room address asUIntPtr asUInt64, 64]) = 0;
+            return string fromCString: (room address asPointer);
+        }
+    }
+
+    msg serviceClass -> uint32 {
+        unsafe {
+            ask := OwnClass fromValue: (self libc: "qos_class_self");
+            check that: ask <> nil;
+            return ask run;
+        }
+    }
+
+    msg policy -> int32 {
+        unsafe {
+            ask := PolicyOf fromValue: (self libc: "pthread_getschedparam");
+            check that: ask <> nil;
+            found: int32 := 0;
+            room: array of: uint64 by: [0 to: 1];
+            check that: (ask run: [self threadSelf, found address, room address asUIntPtr asUInt64]) = 0;
+            return found;
+        }
+    }
+
+    msg stackBytes -> uint64 {
+        unsafe {
+            ask := SizeOf fromValue: (self libc: "pthread_get_stacksize_np");
+            check that: ask <> nil;
+            return ask run: self threadSelf;
+        }
+    }
+
+    msg processorCount -> int64 {
+        unsafe {
+            ask := SystemValue fromValue: (self libc: "sysconf");
+            check that: ask <> nil;
+            return ask run: 58;   # _SC_NPROCESSORS_ONLN
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        nothing: ThreadOptions;
+        plain := { return self serviceClass; } startOnNewThread: nothing;
+        usual := plain wait;
+
+        name := { return self threadName; } startOnNewThread: (ThreadOptions name: "zvuk ♪");
+        check that: name wait = "zvuk ♪";
+        # macOS keeps 63 bytes, and the note is the 62nd to the 64th.
+        kept := "0123456789012345678901234567890123456789012345678901234567890";
+        long := { return self threadName; } startOnNewThread: (ThreadOptions name: kept + "♪s");
+        check that: long wait = kept;
+
+        small := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 262144);
+        large := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 16777216);
+        check that: small wait >= 262144 and small wait < 524288;
+        check that: large wait >= 16777216 and large wait < 17825792;
+
+        # Background, utility and user-interactive.
+        idleTask := { return self serviceClass; } startOnNewThread: (ThreadOptions priority: ThreadPriority idle);
+        check that: idleTask wait = 0x09;
+        lowTask := {
+            # What it starts is normal.
+            inner := { return self serviceClass; } startOnNewThread: (ThreadOptions priority: ThreadPriority normal);
+            return self serviceClass = 0x11 and inner wait = usual;
+        } startOnNewThread: (ThreadOptions priority: ThreadPriority low);
+        check that: lowTask wait;
+        highTask := { return self serviceClass; } startOnNewThread: (ThreadOptions priority: ThreadPriority high);
+        check that: highTask wait = 0x21;
+        realtimeTask := { return self policy; } startOnNewThread: (ThreadOptions priority: ThreadPriority realtime);
+        check that: realtimeTask wait = 4;   # SCHED_FIFO
+
+        # macOS can't keep a thread on some processors; all of them it can.
+        every: array of: int64;
+        for i in 1 to: self processorCount { every add: i - 1; }
+        anywhere := { return 7; } startOnNewThread: (ThreadOptions processors: every);
+        check that: anywhere wait = 7;
+
+        grouped := Tasks run: { [group]
+            g := group start: { return self threadName; } onNewThread: (ThreadOptions name: "grouped");
+            return g wait;
+        };
+        check that: grouped = "grouped";
+
+        # The options are read when the task starts; changing them later does nothing to it.
+        gate := Semaphore count: 0;
+        options := ThreadOptions name: "first";
+        first := { gate acquire; return self threadName; } startOnNewThread: options;
+        options name := "second";
+        gate release;
+        check that: first wait = "first";
+        return 0;
+    }
+}

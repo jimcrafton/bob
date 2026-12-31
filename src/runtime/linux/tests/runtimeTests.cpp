@@ -14,6 +14,17 @@
 
 namespace {
 
+#ifdef __APPLE__
+// A file that's always there and isn't a library, one of the system's libraries, and what a library's name ends with.
+const char* const systemFile = "/etc/hosts";
+const char* const systemLibrary = "libSystem.B.dylib";
+const char* const librarySuffix = ".dylib";
+#else
+const char* const systemFile = "/proc/version";
+const char* const systemLibrary = "libm.so.6";
+const char* const librarySuffix = ".so";
+#endif
+
 const char* program = nullptr;
 int failures = 0;
 
@@ -194,12 +205,13 @@ int main(int argc, char** argv)
     const Result foreignLeak = run({"foreign leaks"});
     check("a leak on one", {foreignLeak.output, foreignLeak.errors.substr(0, 23), foreignLeak.code}, 0, end, "bob: leak: 1 object(s),");
     check("a trap on one", run({"foreign traps"}), 101, "", "bob: runtime trap: index out of range\n");
-    check("input", run({"input"}, Reader::all, "/proc/version"), 0, contentsOf("/proc/version") + end, "");
+    check("input", run({"input"}, Reader::all, systemFile), 0, contentsOf(systemFile) + end, "");
     check("no input", run({"input"}), 0, end, "");
     const std::string beside = std::filesystem::path(program).parent_path().string() + "/";
     check("libraries",
-          run({"libraries", beside + "libbobTestPlugin.so", beside + "nothing.so", beside + "libbobTestPluginNeedsFunction.so",
-               beside + "libbobTestPluginNeedsLibrary.so", "/proc/version", "", "libm.so.6"}),
+          run({"libraries", beside + "libbobTestPlugin" + librarySuffix, beside + "nothing" + librarySuffix,
+               beside + "libbobTestPluginNeedsFunction" + librarySuffix, beside + "libbobTestPluginNeedsLibrary" + librarySuffix, systemFile, "",
+               systemLibrary}),
           0, "plugin loaded\nloaded\nnotFound\nnotFound\nnotFound\nother\nnotFound\nloaded\n" + end, "");
     return failures == 0 ? 0 : 1;
 }

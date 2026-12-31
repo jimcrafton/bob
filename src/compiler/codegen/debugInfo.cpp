@@ -33,10 +33,15 @@ std::filesystem::path absolutePath(const SourceFile& source)
 
 }
 
-DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized)
-    : module_(module), model_(model), source_(source), builder_(module), optimized_(optimized)
+DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, bool dwarf)
+    : module_(module), model_(model), source_(source), builder_(module), optimized_(optimized), dwarf_(dwarf)
 {
-    module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+    if (dwarf) {
+        module.addModuleFlag(llvm::Module::Max, "Dwarf Version", 5);
+    }
+    else {
+        module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+    }
     module.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
 
     // The hash tells a debugger when the file has changed.
@@ -50,7 +55,7 @@ DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, con
                                 llvm::DIFile::ChecksumInfo<llvm::StringRef>(llvm::DIFile::CSK_MD5, digestText));
 
     // CodeView has no code for bob, and LLVM writes a language it doesn't know as MASM. As C++,
-    // debuggers use their C++ expression evaluator, which Natvis needs too.
+    // debuggers use their C++ expression evaluator, which Natvis needs too. DWARF is as C++ for the same evaluator.
     builder_.createCompileUnit(llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C_plus_plus), file_, "bobc", optimized, "", 0);
 }
 
@@ -89,9 +94,10 @@ void DebugInfo::describe(llvm::Function* function, const std::string& name, Sour
     }
     // Scoped to the file, blocks too: LLVM puts an enclosing function's name in front of a CodeView
     // name ("A>>b:::[]"), so a block's name says which message it's in instead.
+    // DWARF has the name in place of the symbol, which is what lldb shows and looks up.
     // LLVM puts the scope line on the frame setup, where no variable can be read yet.
     function->setSubprogram(
-        builder_.createFunction(file(at), name, function->getName(), file(at), line, signature, prologueLine, nodeFlags, flags));
+        builder_.createFunction(file(at), name, dwarf_ ? llvm::StringRef(name) : function->getName(), file(at), line, signature, dwarf_ ? 0 : prologueLine, nodeFlags, flags));
 }
 
 llvm::DebugLoc DebugInfo::at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope) const
@@ -109,7 +115,8 @@ llvm::DebugLoc DebugInfo::at(const llvm::Function* function, SourceRange at, llv
 llvm::DILocalVariable* DebugInfo::variable(llvm::DIScope* scope, const std::string& name, uint32_t line, llvm::DIType* type, unsigned argument,
                                            bool artificial)
 {
-    llvm::DINode::DIFlags flags = artificial ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
+    // lldb leaves out what is artificial, and `self` is worth showing.
+    llvm::DINode::DIFlags flags = artificial && !dwarf_ ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
     // Preserved when optimizing: the debugger lists it as optimized out rather than not at all.
     if (argument != 0) {
         return builder_.createParameterVariable(scope, name, argument, scope->getFile(), line, type, optimized_, flags);
@@ -157,7 +164,7 @@ void DebugInfo::finish()
                     instruction.setDebugLoc(llvm::DebugLoc());
                 }
                 else if (!instruction.getDebugLoc() && !llvm::isa<llvm::AllocaInst>(instruction)) {
-                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), hiddenLine, 0, scope));
+                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), hidden(), 0, scope));
                 }
             }
         }

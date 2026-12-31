@@ -14,6 +14,8 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
+The findings of `bob-security-review-2026-12-31.md` (**SEC #n**) were added 2026-12-31, as P34-07 to P34-09, P35-04, P35-05 and a part of P49-02.
+
 **Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is done (2026-12-31). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
@@ -67,6 +69,7 @@ Tracks beside the phases, each with its own section in §2:
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
 | LX | Linux x86-64 | Under way: steps 0 to 3 are done and on main; LX-12 is next, after TG-04 |
+| MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -280,6 +283,9 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P34-04 | The two `@[mutating]` cases from L2 added to `run/mutating.bob`: a block that assigns the receiver's variable while the message runs, for a record and for a payload enum inside `case self`. Tried 2026-12-29: both are accepted, and the enum case prints the right text | RV step 3; L2 |
 | P34-05 | **Cycles, part 1 (R31 §2a): the exit report names the cycle.** In debug builds each class has a table of its reference fields. At exit the runtime finds the loops in what's left and prints each by class and field (`Window.button → Button.onClick → block → Window (self)`), with where `@[weak]` would break it | R31 §2a; L8 |
 | P34-06 | **Cycles, part 4 (R31 §2a): `Heap leaks`,** a query a debug build can make at any time. The check for each test is P43-05 | R31 §2a; L8 |
+| P34-07 | Stack probes in the code bobc makes for Linux and macOS. No `probe-stack` attribute is set for any target today, so a function with a frame bigger than the guard page can step past it, onto other memory; Windows has `__chkstk`. A rule by target, so that a new one gets it too, and `-fstack-clash-protection` for the Linux runtime's own C++. Then the overflow as a trap: a handler on a stack of its own. Freestanding wasn't looked at. **Done when:** a program with a 256 KB local on a thread with a 1 MB stack traps when the stack runs out, on Linux and macOS | SEC #1, high; with P44-02 |
+| P34-08 | `bobStringSlice`, `bobStringDecodeAt` and `bobStringNextGrapheme` check the offsets they're given. Only the string loop calls them today, always in range, so do it before the core gets other callers (P38) | SEC #3, low |
+| P34-09 | `cacheOf` (`core/objects.cpp`) traps `outOfMemory` when it gets no memory, as `bobAllocObject` does; it writes through the null pointer today | SEC #5, low |
 
 ### Phase 35 — the trust boundary
 | ID | Task | Source |
@@ -287,6 +293,8 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P35-01 | `docs/security.md`: the threat model, what safe code guarantees and what that rests on (the stack, trust in modules, escape analysis), and what `bobc` does with the code it compiles | RV step 4 |
 | P35-02 | Compile-time code gets no `File`, `unsafe` or `Library` by default; `--compiletime-read=<dir>` allows reading there. `Library load:` is refused already (`sema.reflectorRequired`); `File` and `unsafe` are allowed, and a `@[compiletime]` message wrote a file in a test on 2026-12-29. **Done when:** importing a module whose `@[compiletime]` message writes a file is an error that names the option | RV step 4; S1 (parts 1–2) |
 | P35-03 | A hash of the `.lib` in its `.bobi`, checked on import. The review calls the error `sema.staleModule`, but that code exists already, for a module built against another version of an interface: use it for both or pick a new one | RV step 4; S2 |
+| P35-04 | A protocol from another image is matched by more than its name: `sameProtocol` (`core/objects.cpp`) compares only the qualified name, so a plugin built with an older version of a protocol, with fewer messages, is accepted, and a send reads past its witness table. Compare the messages, best by a fingerprint. **Done when:** loading such a plugin fails and names the protocol | SEC #2, medium; S2 |
+| P35-05 | `@[links:]` names can't leave the folders they're looked for in: no `/`, `\` or `..`, and no `-`, `/` or `@` at the start. `resolveLinks` (`driver/driver.cpp`) joins them to a folder unchecked, on Windows and macOS | SEC #4, low; S1, S2 |
 
 ### Phase 36 — the value protocol
 | ID | Task | Source |
@@ -395,7 +403,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 | P48-03 | The analyzer stops writing into the syntax tree | RV step 7; I3 |
 | P48-04 | `Analyzer` split along the passes this makes | RV step 7; I2 |
 | P49-01 | `--harden`: Control Flow Guard, shadow stacks, stack cookies in `unsafe` messages | RV step 8; S5 |
-| P49-02 | The compile-time evaluator in a child process | RV step 8; S1 (part 3) |
+| P49-02 | The compile-time evaluator in a child process. It also ends the `TerminateThread` that a timeout uses on Windows, which can leave `bobc`'s heap locked or damaged; on Linux and macOS the thread goes on running, and nothing else is evaluated after it | RV step 8; S1 (part 3); SEC #6, low |
 
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
@@ -426,6 +434,19 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
 | 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |
 | 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. A bare name has to be found beside the program too, as on Windows (P33-07): `dlopen` alone looks only in the system's directories and `LD_LIBRARY_PATH`. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
+
+### macOS port (MX) — hosted macOS on arm64
+From `bob-proposal-macos-port.md`, which has the tasks MX-01 to MX-11, their "Done when" and the decisions MD1 to MD6.
+
+- **Done 2026-12-30:** MX-01 (arm64 versions of the x86 instructions in the shared runtime) and MX-02 (`src/runtime/platform/macos`; building.md "macOS"). The runtime's 22 checks pass in debug and release, and its thread checks 100 times each.
+- **Done 2026-12-30:** MX-03 to MX-05: `bobc` builds and runs on macOS, `--target=macos`, and compile-time code there. 194 of the 205 `run` programs pass; the proposal's §5 says why the others can't yet.
+- **Done 2026-12-30:** MX-06, `bobTests` on macOS: 1025 pass in debug and release, and 35 are skipped, each with its reason. 202 of the 205 `run` programs run, the other three are listed (the proposal's §6).
+- **Done 2026-12-30:** MX-07 and MX-08, C calls by Apple's arm64 rules, `@[links:]`, and the generated test: 40,000 signatures agree with clang. 203 of the 205 `run` programs run (the proposal's §7).
+- **Done 2026-12-30:** MX-09, ThreadSanitizer (78 programs, 100 times each, no reports) and a macOS part in `tools/check.py` (the proposal's §8).
+- **Fixed 2026-12-30, on every system:** a union copied by value could lose bytes (the proposal's §7). Found on macOS; the code for unions changes on Windows and Linux too.
+- **Done 2026-12-30:** MX-10, `-g` with DWARF and a display script for `lldb` (the proposal's §9). LX-18 and LX-19 can use its code: what's left there is the ELF side, and `gdb`.
+- **Done 2026-12-30:** MX-11, bob libraries as `.dylib`, C libraries, and `Library load:` (the proposal's §10). For LX-21 and LX-22 the tests are there already; the Linux side needs its own start of an image and link options.
+- **On main since 2026-12-31,** merged from the branch `mac-port` (`0f693b4`). The merge added the seed of the hashes (P33-04), `platform/macos/macosHashSeed.cpp`. **To do on a Mac:** build it and run `tools/check.py`, as the merged tree hasn't been built there. Not done on macOS: P33-07, as `Library load:` with a bare name still looks wherever `dlopen` does.
 
 ### Targets and build options (TG)
 From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2 to TD6 on 2026-12-31 (`design.md` §13).

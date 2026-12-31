@@ -113,10 +113,16 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     // Compile-time code can't use it, so the evaluator's modules leave it out.
     if (invocable && evaluating_ == nullptr) {
         auto entry = new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, classGlobals_.at(info), "registry." + suffix);
-        entry->setSection(shared_.target == TargetSystem::linuxGnu ? abi::elfClassRegistrySection : abi::classRegistrySection);
+        entry->setSection(shared_.target == TargetSystem::linuxGnu ? abi::elfClassRegistrySection
+                          : shared_.target == TargetSystem::macos  ? abi::machOClassRegistrySection
+                                                                   : abi::classRegistrySection);
         entry->setAlignment(llvm::Align(8));
         if (info->isShared) {
             entry->setComdat(classGlobals_.at(info)->getComdat());   // one entry too: the linker keeps one copy of both
+            if (shared_.target == TargetSystem::macos) {
+                entry->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);   // which there takes a name of its own
+                entry->setVisibility(llvm::GlobalValue::HiddenVisibility);
+            }
         }
         // Kept even when nothing else refers to the class, as its name may be all the program has.
         llvm::appendToUsed(*module_, {entry});

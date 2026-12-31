@@ -216,7 +216,7 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 |---|---|---|
 | Generating code | IR, built in memory with `IRBuilder`; its verifier checks it in the tests, in a debug `bobc` and with `--verify-ir` | `src/compiler/codegen` |
 | Optimizing | the standard `-O1` to `-O3` pipelines: inlining, loops, vectorizing | `driver/objectEmitter.cpp` |
-| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), and COFF or ELF object files (`--target=`) | `driver/objectEmitter.cpp` |
+| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), or arm64's for macOS, and COFF, ELF or Mach-O object files (`--target=`) | `driver/objectEmitter.cpp` |
 | Overflow checks, atomics, vectors | intrinsics and vector types, which become the best instructions the processor has | `src/compiler/codegen` |
 | Processor instructions, ports, interrupts | inline assembly and naked functions | `codegen/codegenHardware.cpp` |
 | Running code while compiling | ORC, LLVM's JIT compiler | `compiletime/evaluator.cpp` |

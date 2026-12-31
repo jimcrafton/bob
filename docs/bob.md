@@ -207,8 +207,9 @@ In about fifty lines, that shows most of what makes bob bob:
 - **UEFI** (`--profile=uefi`): an EFI application, tested under QEMU.
 - **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 15).
 - **Linux x86-64** (`--target=linux`), in part: `bobc` on Windows makes programs for it, but `bobc` itself doesn't run on Linux yet. `porting.md` ("Linux port status") says what works.
+- **macOS 14.4 or later on Apple silicon** (`--target=macos`), in part: `bobc` runs there and makes programs. `porting.md` ([macOS](porting.md#34-macos-arm64)) says what's missing.
 
-`porting.md` also sketches macOS, Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
+`porting.md` also sketches Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
 
 ---
 
@@ -2465,7 +2466,11 @@ bob builds two kinds of DLL:
       }
   }
   ```
-  A bare name like `"doubler.dll"` means a DLL beside the program (or one of Windows' own). For any other place, give the path (Part 14 says why). Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
+  A bare name like `"doubler.dll"` means a DLL beside the program (or one of Windows' own). For any other place, give the path (Part 14 says why).
+
+  On macOS both make `libapi.dylib` instead, with no import library, and the plugin above is `"libdoubler.dylib"`. There a bare name is looked for beside the program first, and then wherever macOS looks, so give the full path of a library that isn't beside the program.
+
+  Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### What happens when I ship a new version of a bob DLL?
 Programs built with an earlier version load the new one without being built again. Either they work with it, or they don't start.
@@ -2561,7 +2566,7 @@ error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes
 There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
 
 ### Where does bob run, and where is it going?
-- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows.
+- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows. On macOS (Apple silicon), programs, static libraries, C libraries and bob libraries.
 - **A small OS, as a sketch:** `tests/programs/boot` holds a UEFI boot loader and a kernel, both in bob (`boot.md`). The loader reads the kernel and two bob DLLs from disk, relocates the kernel, leaves the firmware and jumps to it. The kernel loads a plugin from a DLL, builds its interrupt table, handles timer interrupts in bob and reports over the serial port. The test suite boots it under QEMU. There's no C in it, and no assembly beyond what the compiler generates.
 - **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. Linux is built in part, and `porting.md` sketches macOS and Android.
 - **Microcontrollers:** not yet, but the freestanding profile is the model. `porting.md` §5 rates the targets: ARM Cortex-M (Arduino Uno R4, STM32) and RISC-V (ESP32-C3) fit well; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR could take only a subset with no heap objects.
@@ -2571,7 +2576,7 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ## Part 16: Debugging and tools
 
 ### Can I use a debugger?
-Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. `debugging.md` has the commands and the limits.
+Yes, on Windows and macOS. On Windows, `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. On macOS it writes `prog.dSYM`, and `lldb` does the same. `debugging.md` has the commands and the limits.
 
 What bob gives you without one:
 - **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: build with `-g` and put a breakpoint on `bobRuntimeTrap` (its caller is the line that trapped), or put a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
@@ -2692,6 +2697,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
 | `sema.otherTarget` | a module was compiled for the other system; compile it with this program's `--target=` |
+| `sema.notOnTarget` | the target's processor doesn't have it: ports, interrupts and most of `Cpu` are for x86-64 |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
@@ -2825,6 +2831,6 @@ As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linu
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
+- **Tools:** DWARF except on macOS, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** the rest of the Linux port (C calls with records, debugging, shared libraries, `bobc` itself); macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

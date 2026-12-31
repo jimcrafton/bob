@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <deque>
 #include <fcntl.h>
+#ifdef _WIN32
 #include <io.h>
+#endif
 #include <iostream>
 #include <limits>
 #include <mutex>
@@ -785,8 +787,10 @@ int Server::run(std::istream& in, std::ostream& out)
 
 int runStdio(Options defaults)
 {
+#ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+#endif
     Workspace workspace;
     workspace.setDefaults(std::move(defaults));
     Server server(workspace);

@@ -1,13 +1,17 @@
-"""Builds and tests bob on this machine, on Windows and on Linux through WSL (docs/building.md, "Checks before pushing").
+"""Builds and tests bob on this machine: on Windows, with Linux through WSL, or on macOS (docs/building.md, "Checks
+before pushing").
 
     python tools/check.py              everything
     python tools/check.py --quick      no sanitizers, no fuzzing
     python tools/check.py --windows    only the Windows part (--linux: only the Linux part)
+
+On macOS, where it's python3, there's one part.
 """
 
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -38,8 +42,11 @@ elif ! printf '3.30\n%s\n' "$(cmake --version 2> /dev/null | sed -n '1s/.* //p')
     "$cache/cmake/bin/pip" -q install "cmake>=3.30"
     export PATH="$cache/cmake/bin:$PATH"
 fi
+"""
+
+toolingFunction = r"""
 toolingTests() {   # <folder> <shards> <flags>
-    cmake -S . -B "$cache/$1" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ \
+    cmake -S . -B "$cache/$1" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER="${clang:-clang++}" \
         -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DBOB_TOOLING_ONLY=ON "-DCMAKE_CXX_FLAGS=$3"
     cmake --build "$cache/$1" -j $jobs
     pids=()
@@ -65,8 +72,8 @@ fi
 """
 
 runtimeTests = r"""
-for preset in linux-release linux-debug; do
-    (cd src/runtime/linux && cmake --preset $preset && cmake --build --preset $preset -j $jobs)
+for preset in $system-release $system-debug; do
+    (cd src/runtime/$system && cmake --preset $preset && cmake --build --preset $preset -j $jobs)
     ctest --test-dir out/build/$preset --output-on-failure
 done
 """
@@ -86,14 +93,36 @@ corpus = r"""
 """
 
 fuzz = r"""
-(cd tests/fuzz && cmake --preset linux-fuzz -B "$cache/fuzz")
+(cd tests/fuzz && cmake --preset $system-fuzz -B "$cache/fuzz" -DCMAKE_CXX_COMPILER="${clang:-clang++}")
 cmake --build "$cache/fuzz" -j $jobs
-ulimit -s 65536
+ulimit -s $stackSize
 rm -rf "$cache/corpus"
 mkdir -p "$cache/corpus" out/fuzz/found
-"$cache/fuzz/bobFuzz" "$cache/corpus" tests/fuzz/seeds tests/programs/run -dict=tests/fuzz/bob.dict \
+# By `folder`, which is `cache` without a space in it: with -fork libFuzzer runs itself through a shell, unquoted.
+# Its own two threads aren't leaks.
+printf 'leak:fuzzer::StartRssThread\nleak:fuzzer::FuzzWithFork\n' > "$cache/fuzz.leaks"
+LSAN_OPTIONS="suppressions=$folder/fuzz.leaks" "$folder/fuzz/bobFuzz" "$folder/corpus" tests/fuzz/seeds tests/programs/run -dict=tests/fuzz/bob.dict \
     -artifact_prefix=out/fuzz/found/ -max_len=20000 -timeout=60 -rss_limit_mb=3000 -max_total_time=$fuzzSeconds \
-    -fork=4 -ignore_ooms=0 -ignore_timeouts=0
+    -fork=4 -ignore_ooms=0 -ignore_timeouts=0 2>&1 | tee "$cache/fuzz.log"
+# On macOS its exit code can be 0 after a finding, and when it couldn't start.
+grep -aq 'INFO: exiting: 0 ' "$cache/fuzz.log" || { echo "ERROR: the fuzzing found something, or didn't run"; exit 1; }
+"""
+
+macosSetup = r"""
+set -eo pipefail
+cache="$PWD/out/build/mac-check"
+mkdir -p "$cache"
+# Xcode's clang has no libFuzzer.
+clang="${BOB_LLVM_ROOT:-/opt/homebrew/opt/llvm}/bin/clang++"
+export ASAN_OPTIONS=detect_leaks=1   # as by default on Linux
+for tool in cmake ninja "$clang"; do
+    command -v "$tool" > /dev/null || { echo "no $tool: brew install cmake ninja llvm lld"; exit 1; }
+done
+"""
+
+macosBuild = r"""
+cmake --preset mac-release -DBOB_BUILD_TESTS=ON
+cmake --build --preset mac-release -j $jobs
 """
 
 
@@ -142,7 +171,8 @@ class Checks:
                 if self.stopped:
                     return 1
                 process = subprocess.Popen(command, cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT,
-                                           stdin=subprocess.PIPE if script is not None else subprocess.DEVNULL)
+                                           stdin=subprocess.PIPE if script is not None else subprocess.DEVNULL,
+                                           start_new_session=os.name != "nt")
                 self.processes.add(process)
             process.communicate(script)
             with self.lock:
@@ -153,7 +183,13 @@ class Checks:
         with self.lock:
             self.stopped = True
             for process in self.processes:
-                subprocess.run(["taskkill", "/t", "/f", "/pid", str(process.pid)], capture_output=True)
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/t", "/f", "/pid", str(process.pid)], capture_output=True)
+                else:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)   # with what it started
+                    except ProcessLookupError:
+                        pass
 
 
 def duration(seconds):
@@ -184,6 +220,26 @@ def windowsEnvironment():
     return dict(line.split("=", 1) for line in lines.splitlines() if "=" in line[1:])
 
 
+def shardedTests(checks, program, log):
+    def shard(index):
+        environment = dict(baseEnvironment(), GTEST_TOTAL_SHARDS=str(shards), GTEST_SHARD_INDEX=str(index))
+        part = log.with_suffix(f".{index}.log")
+        return checks.call([str(program), "--gtest_brief=1"], part, environment), part
+
+    with ThreadPoolExecutor(shards) as pool:
+        finished = list(pool.map(shard, range(shards)))
+    log.write_bytes(b"\n".join(part.read_bytes() for _, part in finished))
+    return max(abs(code) for code, _ in finished)
+
+
+def bash(checks, command, setup, script, processors=jobs):
+    def run(log):
+        # In braces, so that bash has read all of it before a command can take its input.
+        body = "{\n" + f"jobs={processors}\nfuzzSeconds={fuzzSeconds}\nskipCode={skipCode}\n" + setup + toolingFunction + script + "\nexit 0\n} < /dev/null\n"
+        return checks.call([*command, "bash", "-s"], log, baseEnvironment(), body.encode("utf8"))
+    return run
+
+
 def windowsPart(checks, linuxRuntimeDone, windowsDone):
     bin = root / "out/build/x64-release/bin"
 
@@ -192,36 +248,23 @@ def windowsPart(checks, linuxRuntimeDone, windowsDone):
         cmake = f'cmake --preset x64-release && cmake --build --preset x64-release -j {jobs}'
         return checks.call(f'cmd /c "{cmake}"', log, environment)
 
-    def shardedTests(log):
+    def tests(log):
         # They run programs with the Linux runtime, so not while it's being built.
         linuxRuntimeDone.wait()
-
-        def shard(index):
-            environment = dict(baseEnvironment(), GTEST_TOTAL_SHARDS=str(shards), GTEST_SHARD_INDEX=str(index))
-            part = log.with_suffix(f".{index}.log")
-            return checks.call([str(bin / "bobTests.exe"), "--gtest_brief=1"], part, environment), part
-
-        with ThreadPoolExecutor(shards) as pool:
-            finished = list(pool.map(shard, range(shards)))
-        log.write_bytes(b"\n".join(part.read_bytes() for _, part in finished))
-        return max(abs(code) for code, _ in finished)
+        return shardedTests(checks, bin / "bobTests.exe", log)
 
     try:
         checks.step("windows: build, release", build)
         checks.step("windows: bobToolingTests", lambda log: checks.call([str(bin / "bobToolingTests.exe"), "--gtest_brief=1"], log, baseEnvironment()),
                     after=["windows: build, release"])
-        checks.step("windows: bobTests", shardedTests, after=["windows: build, release"])
+        checks.step("windows: bobTests", tests, after=["windows: build, release"])
     finally:
         windowsDone.set()
 
 
 def linuxPart(checks, linuxRuntimeDone, windowsDone, quick):
     def inWsl(script):
-        def run(log):
-            # In braces, so that bash has read all of it before a command can take its input.
-            body = "{\n" + f"jobs={jobs}\nfuzzSeconds={fuzzSeconds}\nskipCode={skipCode}\n" + linuxSetup + script + "\nexit 0\n} < /dev/null\n"
-            return checks.call(["wsl.exe", "-e", "bash", "-s"], log, baseEnvironment(), body.encode("utf8"))
-        return run
+        return bash(checks, ["wsl.exe", "-e"], "system=linux\nstackSize=65536\nfolder=$HOME/.cache/bob-check\n" + linuxSetup, script)
 
     try:
         checks.step("linux: no OS checks in the runtime's core", inWsl(coreCheck))
@@ -239,6 +282,27 @@ def linuxPart(checks, linuxRuntimeDone, windowsDone, quick):
         checks.step("linux: five minutes of fuzzing", inWsl(fuzz))
 
 
+def macosPart(checks, quick):
+    processors = os.cpu_count() or 4   # there's no other part to share them with
+    bin = root / "out/build/mac-release/bin"
+
+    def here(script):
+        return bash(checks, [], "system=macos\nstackSize=65520\nfolder=out/build/mac-check\n" + macosSetup, script, processors)   # the most macOS allows
+
+    build = "macos: build, release"
+    checks.step("macos: no OS checks in the runtime's core", here(coreCheck))
+    checks.step(build, here(macosBuild))
+    checks.step("macos: runtime and its tests", here(runtimeTests))
+    checks.step("macos: bobToolingTests", lambda log: checks.call([str(bin / "bobToolingTests"), "--gtest_brief=1"], log, baseEnvironment()),
+                after=[build])
+    checks.step("macos: bobTests", lambda log: shardedTests(checks, bin / "bobTests", log), after=[build])
+    if not quick:
+        checks.step("macos: threads under ThreadSanitizer", here("bash tests/threadSanitizer.sh"), after=[build])
+        checks.step("macos: tooling libraries, ASan and UBSan",
+                    here('toolingTests sanitizers 6 "-fsanitize=address,undefined -fno-sanitize-recover=all"'))
+        checks.step("macos: five minutes of fuzzing", here(fuzz))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Builds and tests bob on this machine (docs/building.md).")
     part = parser.add_mutually_exclusive_group()
@@ -246,8 +310,11 @@ def main():
     part.add_argument("--linux", action="store_true", help="only the Linux part, through WSL")
     parser.add_argument("--quick", action="store_true", help="no sanitizers and no fuzzing")
     options = parser.parse_args()
-    if os.name != "nt":
-        sys.exit("check.py runs on Windows; it does the Linux part through WSL")
+    isMacos = sys.platform == "darwin"
+    if os.name != "nt" and not isMacos:
+        sys.exit("check.py runs on macOS, and on Windows, where it does the Linux part through WSL")
+    if isMacos and (options.windows or options.linux):
+        sys.exit("--windows and --linux are for Windows: on macOS there's one part")
 
     logs.mkdir(parents=True, exist_ok=True)
     checks = Checks()
@@ -255,11 +322,13 @@ def main():
     windowsDone = threading.Event()
     begin = time.monotonic()
     parts = []
-    if not options.linux:
+    if isMacos:
+        parts.append(threading.Thread(target=macosPart, args=(checks, options.quick), daemon=True))
+    elif not options.linux:
         parts.append(threading.Thread(target=windowsPart, args=(checks, linuxRuntimeDone, windowsDone), daemon=True))
     else:
         windowsDone.set()
-    if not options.windows:
+    if not options.windows and not isMacos:
         parts.append(threading.Thread(target=linuxPart, args=(checks, linuxRuntimeDone, windowsDone, options.quick), daemon=True))
     else:
         linuxRuntimeDone.set()

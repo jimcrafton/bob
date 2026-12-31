@@ -24,6 +24,16 @@ inline constexpr const char* linuxRuntimeLibraryName = "libbobrt.a";
 inline constexpr const char* linuxLibcStubName = "libc.so.6";
 inline constexpr const char* linuxEntrySymbol = "_start";
 inline constexpr const char* linuxDynamicLinker = "/lib64/ld-linux-x86-64.so.2";
+// Hosted macOS (docs/bob-proposal-macos-port.md): the runtime, the stub that stands in for libSystem while linking,
+// the entry dyld calls, and the oldest system.
+inline constexpr const char* macosRuntimeLibraryName = "libbobrt.a";
+inline constexpr const char* macosSystemStubName = "libSystem.tbd";
+// Shared by a program and its bob libraries, and what each image still needs of its own (mem*).
+inline constexpr const char* macosSharedRuntimeName = "libbobrt.dylib";
+inline constexpr const char* macosImageRuntimeName = "libbobrtImage.a";
+// A bob library exports this: its address stands for the library in the class registry.
+inline constexpr const char* libraryImageSymbol = "bobLibraryImage";
+inline constexpr const char* macosVersion = "14.4";
 inline constexpr const char* uefiEntrySymbol = "efi_main";
 
 // The freestanding runtime's hooks (design §6.4), C functions the compiler
@@ -77,7 +87,12 @@ enum class ComApartment : int32_t {
     mta = 1,
 };
 inline constexpr const char* comApartmentNames[] = {"sta", "mta"};
+// The runtime's unit of memory from the system, and at least the system's own page: 16 KB on Apple's arm64.
+#if defined(__APPLE__) && defined(__aarch64__)
+inline constexpr uint64_t platformPageSize = 16384;
+#else
 inline constexpr uint64_t platformPageSize = 4096;
+#endif
 
 enum class StreamId : int32_t {
     out = 1,

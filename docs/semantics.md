@@ -900,7 +900,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 
 **Imported modules for another system** (design §11.7, LD5): compile-time code runs where `bobc` does, so with `--target=` naming another system it can't run code of an imported module. Constants the module exports still work, as their values are in its interface. A constant, expression or block that reaches the module's code is `compiletime.otherTarget`.
 
-**Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected.
+**Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected. On macOS code that runs too long can't be stopped, so `bobc` runs no more compile-time code after it.
 
 **`meta`** is a reserved unary message on any value or type. It's always answered from static types, and never evaluates its receiver.
 
@@ -956,6 +956,7 @@ The model is Object Pascal's units (design §11.5).
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
 - **`sema.otherTarget`** (LX-03): the module was compiled for another system than this unit (`bobc --target=`), as its interface records. Compile it again for this one.
+- **`sema.notOnTarget`** (MX-04): the target's processor doesn't have it. On macOS, whose processor is arm64: a port's `contents`, `@[interrupt]`, and every `Cpu` message but `pause`.
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
@@ -1031,6 +1032,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   4. `N.lib` in `--sdk-lib-path=` or the newest Windows SDK's `um\x64`.
 
   Missing everywhere is an error that lists where it looked. A module checks (and makes) its links but doesn't link them.
+  For `--target=macos` there are no `.def` files: it's `libN.tbd`, `libN.dylib` or `libN.a` in the folders of 3, then `libN.tbd` in `--sdk-lib-path=` or the macOS SDK. Only a program looks.
 - **Interfaces** keep a module's links (`@[interface: "…", links: "user32 gdi32"]`). A program links every imported module's libraries, looked for in the module's own directory first (where its build made them), then as above.
 - So a generated binding builds in two steps: `bobc win32.bob` makes the import libraries from the `.def` files beside it, and `bobc hello.bob`, which imports `win32`, links them unasked.
 
@@ -1175,7 +1177,7 @@ programs.
 - **Making one:** `T all: s` (every lane), `real64x2 x: a y: b`, `real64x4 x: … y: … z: … w: …` and `real32x4 x:y:z:w:`, `T low: h high: h` for the 256-bit ones from two halves. Arguments are the lane type (halves: the 128-bit vector of the same lane type); another selector is `sema.unknownMessage`, listing the ones there are.
 - **Arithmetic:** `+ - * /` element-wise. The other operand is the same vector, or a scalar the lane type takes (`canWiden`), which goes to every lane: `v * 2.0`, `0.5 * v`, `dt / v`. A literal next to a vector is typed as a lane (`f * 0.5` on a `real32x4` is `real32`). Anything else is `sema.typeMismatch` (a `real64x2` with a `real64x4`, or a `real64` with a `real32x4`: convert one first). `%`, comparisons and the bitwise operators aren't defined on vectors (no masks yet).
 - **Unary:** `negated`, `abs`, `sqrt` (element-wise, sends `negate`/`absolute`/`squareRoot`), `sum` (the lanes added in order, `llvm.vector.reduce.fadd`), `reciprocalSqrtEstimate`, `low` and `high` (the halves of a 256-bit vector), `x y z w` (a lane; only as many as there are), and conversions `asReal64x4`, `asReal32x4`, `asReal64x2`… between vectors with the same lane count (`SendKind::conversion`; real64 lanes to real32 round).
-- **`reciprocalSqrtEstimate`:** SSE's `rsqrtps`, four real32 lanes at a time (real64 lanes go through real32, as the benchmarks game's n-body does; a two-lane vector is padded with ones). About 12 bits; refine it with Newton steps, `r := r * 1.5 - x * 0.5 * r * (r * r)`.
+- **`reciprocalSqrtEstimate`:** SSE's `rsqrtps` (on arm64 `frsqrte` and one `frsqrts` step, at least as exact), four real32 lanes at a time (real64 lanes go through real32, as the benchmarks game's n-body does; a two-lane vector is padded with ones). About 12 bits; refine it with Newton steps, `r := r * 1.5 - x * 0.5 * r * (r * r)`.
 - **Keyword:** `v at: i` (an integer lane; a literal past the last lane is `sema.literalOutOfRange`, a computed one traps with index out of range), `v min: w`, `v max: w` (element-wise, the same vector type).
 - **Sends:** the vector-only messages are `SendKind::vectorOperation` with the selector in `op` and the vector in `operandType`; arithmetic, `negated`, `abs`, `sqrt`, `min:`, `max:` and conversions reuse the scalar kinds with a vector `operandType`.
 - **Target CPU:** `bobc --cpu=baseline` (default: x86-64, SSE2), `v2` (x86-64-v2: SSE4.2, POPCNT), `v3` (x86-64-v3: AVX2, FMA, BMI), `v4` (x86-64-v4: AVX-512) or `native` (the build machine's CPU and features). It sets LLVM's target CPU, so it changes the instructions chosen for all code, not only vectors; results are the same. A program built for `v3` won't start on a CPU without AVX2.
@@ -1206,7 +1208,7 @@ r := Quad whole: 42;                      # created from one field, the rest zer
   - a compile-time constant of it, or of a record that holds one (`sema.notEmbeddable`): its bytes have no one meaning to write down.
 - **Everything else** works as for records: passing and returning by value, fields of records, optionals, fixed arrays, pointers (`p.whole` through a pointer is unsafe anyway), C functions (an 8-byte union travels as an integer, a larger one by reference).
 - **Interfaces** write `@[union]` back (`@[union, align: 8] record Word { … }`). `bobimport` binds C unions this way (docs/bobimport.md).
-- **Code generation:** the LLVM struct is the most-aligned field followed by padding to the union's size, plus the alignment marker. Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
+- **Code generation:** the LLVM struct is integers of the union's size and alignment, plus the alignment marker past 8. A field's own type may have padding, whose bytes a copy by value would lose. Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
 
 ## Bit-fields (phase 12, design §6.9 step 6)
 `@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.
@@ -1276,6 +1278,14 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - selectors, and protocol descriptors (now with a qualified name), are per-image copies, matched by address and then by name in the runtime's slow paths (`bobMsgSendLookup`, `bobWitness`, `bobClassNew`);
   - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
+- **On macOS** (MX-11) the rest is the same, with other names:
+  - `bobc --dll=bob api.bob` writes `libapi.dylib`, `api.bobi` and `api.h`, and `--dll` the first and the last. There's no import library: what uses a library is linked against the `.dylib` itself. The header's `API_API` is empty.
+  - The shared runtime is `libbobrt.dylib`, and `libbobrtImage.a` is what each image has of its own. `bobc` copies the first, and the imported libraries, next to the image. Libraries are named `@rpath/…`, and programs look beside themselves (`@loader_path`). A C program says where with its own `-rpath`.
+  - `Library load:` with a name without a folder looks beside the program first, then where `dlopen` does, which is more places than on Windows (P33-07 isn't done here). A plugin in a folder with a `libbobrt.dylib` of its own still uses the program's.
+  - A program starts at a `main` of its own, and a library with a constructor. Both call `bobStartImage` (`platform/macos/macosImages.cpp`). The address of the symbol `bobLibraryImage`, which each bob library exports, stands for the library in the class registry.
+  - A library exports only its own unit and its C functions. The modules linked into it are hidden, or macOS would take one copy for all.
+  - With a library whose classes are laid out otherwise, macOS doesn't start the program ("Symbol not found"), and `Library load:` fails with `notFound`.
+  - **Libraries stay loaded,** also those with C exports: `dlclose` succeeds and does nothing. macOS calls the runtime when a thread ends, and that code would be gone. So a library loaded again still has its threads' values, where Windows starts afresh.
 - Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
 - A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module also has a copy in each image; the copies match by `BobClass::identity` (`"unit.Class#fingerprint"`, the module's interface fingerprint), so class `=`/`<>` (a pointer compare, then `bobClassSame`), `isKindOf:`, `c new`'s fit check and `Class named:` treat them as one class. A program's own classes have no identity and compare by address.
 
@@ -1334,6 +1344,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
+- For `--target=macos`, Apple's arm64 rules: a record of one to four equal reals or vectors goes in as many registers, any other of up to 16 bytes in integer registers, a larger one by reference; integers under 32 bits are widened. `sema.unsupported`: a record with bit-fields, by value or through a pointer, an empty record, and a record with vectors as a variadic argument.
 - For `--target=linux`, what C there passes in another way is refused until bob does it too (`sema.unsupported`, LX-12 to LX-14): records by value, pointers to records with bit-fields, and integers smaller than 32 bits, which C's variadic promotion makes fine as variadic arguments. The rest of this list is Windows only.
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
 - A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
@@ -1763,7 +1774,13 @@ Tasks run: { [group]
   - **`priority`:** `idle` is `SCHED_IDLE`, `low` adds 10 to the nice value, `high` takes 10 off, and `realtime` is `SCHED_FIFO`. One the system refuses traps (`threadNotStarted`): `high` and `realtime` usually need `CAP_SYS_NICE`, or a raised `ulimit -e` or `ulimit -r`.
   - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
   - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
-  - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error with TG-06.
+  - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
+- **On macOS:**
+  - **`name`** keeps 63 bytes, and is cut as on Linux.
+  - **`stackSize`** is rounded up to 64 KB. 0 gives 8 MB.
+  - **`priority`:** `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest priority. None needs special rights, and a thread that such a thread starts is normal (MD6).
+  - **`processors`:** macOS can't keep a thread on some of them. Naming all of them works, naming some traps (`threadNotStarted`), and one that doesn't exist traps as elsewhere (MD5).
+  - **`apartment`** traps, as on Linux.
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.

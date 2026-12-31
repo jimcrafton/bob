@@ -2,36 +2,30 @@
 
 #include "abi.h"
 #include "bobRuntime.h"
+#include "compileThread.h"
 #include "objectModel.h"
-
-#include <Windows.h>
 
 #include <cstring>
 #include <mutex>
 
+#ifdef _WIN32
 extern "C" void __chkstk();
 
 namespace {
 int fltusedMarker = 0;
 }
+#endif
 
 namespace {
 
 std::mutex collected;
 bob::hosted::RunResult* current = nullptr;
 
-struct ThreadStart {
-    void (*entry)(void*);
-    void* argument;
-};
-
-DWORD WINAPI runThread(LPVOID parameter)
+void runOnThread(void (*entry)(void*), void* argument)
 {
-    auto* start = static_cast<ThreadStart*>(parameter);
     bobThreadMain();
-    start->entry(start->argument);
+    entry(argument);
     bobThreadLocalsRelease();
-    return 0;
 }
 
 }
@@ -47,7 +41,7 @@ void bobRuntimeTrap(int32_t reason)
             current->trapReason = reason;
         }
     }
-    ExitThread(1);
+    bob::hosted::endCompileThread();
 }
 
 void bobRuntimeWrite(int32_t, const uint8_t* bytes, uint64_t count)
@@ -68,19 +62,23 @@ void bobCompileTimeUnavailable(const char* name)
             current->unavailable = name;
         }
     }
-    std::string text = "'" + std::string(name) + "' comes from an object or library linked into the final program, so compile-time code can't call it\n";
-    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    {
+        std::string text = "'" + std::string(name) + "' comes from an object or library linked into the final program, so compile-time code can't call it\n";
+        bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    }
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::linkedLater));
 }
 
 // A false `check that:` in compile-time code: the same report as at run time, then a trap.
 void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column)
 {
-    std::string report = part == static_cast<int32_t>(bob::abi::ContractPart::pre)    ? "bob: precondition failed in '"
-                         : part == static_cast<int32_t>(bob::abi::ContractPart::post) ? "bob: postcondition failed in '"
-                                                                                       : "bob: check failed in '";
-    report += std::string(message) + "': " + text + " (" + file + ":" + std::to_string(line) + ":" + std::to_string(column) + ")\n";
-    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(report.data()), report.size());
+    {
+        std::string report = part == static_cast<int32_t>(bob::abi::ContractPart::pre)    ? "bob: precondition failed in '"
+                             : part == static_cast<int32_t>(bob::abi::ContractPart::post) ? "bob: postcondition failed in '"
+                                                                                           : "bob: check failed in '";
+        report += std::string(message) + "': " + text + " (" + file + ":" + std::to_string(line) + ":" + std::to_string(column) + ")\n";
+        bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(report.data()), report.size());
+    }
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::contractFailed));
 }
 
@@ -110,28 +108,18 @@ RunResult run(void (*entry)(void*), void* argument, uint32_t timeoutMilliseconds
         std::lock_guard<std::mutex> lock(collected);
         current = &result;
     }
-    ThreadStart start{entry, argument};
     // Compile-time code can recurse deeply (table generators, parsers): 64 MB of stack.
-    HANDLE thread = CreateThread(nullptr, 64u << 20, runThread, &start, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (thread == nullptr) {
-        result.trapReason = static_cast<int32_t>(bob::abi::TrapReason::outOfMemory);
-    }
-    else {
-        DWORD wait = WaitForSingleObject(thread, timeoutMilliseconds);
-        if (wait == WAIT_TIMEOUT) {
-            TerminateThread(thread, 2);
-            WaitForSingleObject(thread, INFINITE);
-            result.timedOut = true;
-        }
-        DWORD code = 0;
-        GetExitCodeThread(thread, &code);
-        result.completed = !result.timedOut && code == 0;
-        CloseHandle(thread);
-        if (!result.completed) {
-            bobThreadLocalsForget();
-        }
+    const ThreadEnd end = runCompileThread(runOnThread, entry, argument, 64u << 20, timeoutMilliseconds);
+    result.completed = end == ThreadEnd::finished;
+    result.stillRunning = end == ThreadEnd::stillRunning;
+    result.timedOut = end == ThreadEnd::timedOut || result.stillRunning;
+    if (end == ThreadEnd::trapped || end == ThreadEnd::timedOut) {
+        bobThreadLocalsForget();
     }
     std::lock_guard<std::mutex> lock(collected);
+    if (end == ThreadEnd::notStarted) {
+        result.trapReason = static_cast<int32_t>(bob::abi::TrapReason::outOfMemory);
+    }
     current = nullptr;
     return result;
 }
@@ -150,9 +138,11 @@ std::vector<Symbol> runtimeSymbols()
         {"memmove", reinterpret_cast<void*>(&std::memmove)},
         {"memset", reinterpret_cast<void*>(&std::memset)},
         {"memcmp", reinterpret_cast<void*>(&std::memcmp)},
+#ifdef _WIN32
         {"__chkstk", reinterpret_cast<void*>(&__chkstk)},
         // Object files that use floating point refer to this MSVC marker.
         {"_fltused", &fltusedMarker},
+#endif
     };
 }
 

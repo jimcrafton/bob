@@ -1,6 +1,6 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); `bobc` and its programs also run on [macOS arm64](#34-macos-arm64), in part. This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
@@ -99,7 +99,7 @@ A port touches the bottom layer (always) and the compiler's target description (
 The image starts at `abi::entrySymbol` (`bobStart`, named by the linker's entry option) or wherever the OS's loader enters. The platform's entry must:
 
 1. Set up whatever output needs (Windows opens the console handles).
-2. Call `startHashes(text, count, random)` (`core/runtimeInternal.h`) once, before anything is hashed: the value of the environment variable `BOB_HASH_SEED` (`count` 0 when it isn't set), and a random number from the OS or the processor. Without the call the seed is 0, as in a freestanding program. A DLL with a runtime of its own does it in its entry (`win64HashSeed.cpp`, `linuxEntry.cpp`).
+2. Call `startHashes(text, count, random)` (`core/runtimeInternal.h`) once, before anything is hashed: the value of the environment variable `BOB_HASH_SEED` (`count` 0 when it isn't set), and a random number from the OS or the processor. Without the call the seed is 0, as in a freestanding program. A DLL with a runtime of its own does it in its entry (`win64HashSeed.cpp`, `linuxEntry.cpp`, `macosHashSeed.cpp`).
 3. Build the arguments: an `array of: string` holding the arguments after the program name, as UTF-8, using `bobStringFromBytes` and `bobArrayPush` with a string element descriptor (see `win64Entry.cpp`).
 4. Call `int32_t bobMain(void* args)`, which the compiler generates. It calls the program's `main`.
 5. Release the arguments, call `bobRuntimeReportLeaks()`, and exit with `bobMain`'s result.
@@ -164,29 +164,26 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
-### 3.4 macOS (sketch)
-Apple doesn't support raw syscalls (their numbers aren't a stable ABI) or fully static executables. Every binary links `libSystem.dylib`, so the platform layer is a thin libSystem client:
+### 3.4 macOS arm64
+`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). `--dll`, `--dll=bob` and `Library load:` make and load `.dylib` files (semantics.md, "bob DLLs"). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
-```cpp
-// platform/darwin/darwinPlatform.cpp: libSystem, no other library.
-extern "C" void* mmap(void*, size_t, int, int, int, long long);
-extern "C" int munmap(void*, size_t);
-extern "C" long write(int, const void*, size_t);
-extern "C" [[noreturn]] void _exit(int);
-void* bob::runtime::platformAllocatePages(uint64_t count)
-{
-    void* p = mmap(nullptr, count * 4096, 3 /* PROT_READ|PROT_WRITE */, 0x1002 /* MAP_PRIVATE|MAP_ANON */, -1, 0);
-    return p == reinterpret_cast<void*>(-1) ? nullptr : p;
-}
-// bobRuntimeWrite: write(2) in a loop, as on Linux; platformTrapExit: _exit(101).
-// Entry: dyld calls `int main(int argc, char** argv)` (LC_MAIN), so the runtime defines main, not _start:
-extern "C" int main(int argc, char** argv) { /* args from argv[1..argc), then bobMain, leak report */ }
-```
+`platform/macos/`:
+- `macosEntry.cpp`: `bobRunProgram`, which `main` calls (`macosStart.cpp`, or the program's own when it shares the runtime). dyld calls `main` once C libraries are ready. Otherwise as on Linux.
+- `macosLibrary.cpp` and `macosImages.cpp`: the start of a library, which then stays loaded, and of each image that shares `libbobrt.dylib`.
+- `macosMemory.cpp`: the page source, in pages of 16 KB. There's no `mremap`, so a run grows in place when the addresses after it are free, and is copied otherwise. Decommitting maps new pages over the old, as `madvise` doesn't promise zeros.
+- `macosConsole.cpp`, `macosIo.cpp`: as on Linux, at most 1 GB at a time, since macOS refuses over 2 GB. The monotonic clock is `CLOCK_UPTIME_RAW`, the one timeouts go by.
+- `macosThreads.cpp`: the only file that uses `pthread`.
+  - Sleeping on a word is `os_sync_wait_on_address`, public since macOS 14.4.
+  - The thread's value is under a pthread key, as dyld may free `thread_local` ones before bob's destructor runs. macOS clears every key as a thread ends, so the destructor sets the value again first.
+  - Stacks are 8 MB unless asked otherwise: macOS's default is 512 KB.
+- `msgSend.S`: `x0`=self, `x1`=selector; saves `x0–x8` and `q0–q7`. arm64 may reorder loads, so it reads an entry's selector with `ldar` before its `imp`.
+- `libSystem.tbd`: a stub with the names of the functions above. Linking needs no Xcode.
+- `macosHeapBlocks.cpp`: the block functions straight on `malloc`, for `bobrtHosted`, as `win64HeapBlocks.cpp`. `hosted/compileThreadPosix.cpp` has the thread that compile-time code runs on: a trap leaves it with `longjmp`, and one that runs too long can't be ended.
+- The class registry is the section `__DATA,__bobcls`, between `section$start$__DATA$__bobcls` and `section$end$__DATA$__bobcls`.
 
-- Mach-O: C symbols get a leading underscore (`_bobMain`). LLVM adds it when the triple is `arm64-apple-macos13` or `x86_64-apple-macos13`.
-- Apple Silicon: the arm64 `msgSend` takes self in `x0` and the selector in `x1`, and arguments in `x2–x7` and `v0–v7`. It must also preserve `x8`, the indirect-result register, and `lr`, because it makes a call. It tail-jumps with `br x16`. Apple's arm64 ABI differs from AAPCS64 for variadic arguments (they go on the stack).
-- Link: `ld64.lld` or Apple `ld` with `-lSystem -e _main -platform_version macos 13.0 13.0`. On arm64 every executable must be code-signed; the linker applies an ad-hoc signature.
-- The Objective-C runtime is not needed. bob's own msgSend and class tables are independent of it.
+In the compiler, `codegen/arm64Workarounds.cpp` keeps LLVM 23.1 from two mistakes on arm64: it loses fields of 4-byte records passed on the stack, and fails at `-O0` on large frames with a variable aligned past 16 bytes. Try without it when LLVM is updated: `tests/programs/runMacos/smallRecordArguments.bob` and `tests/cSignatureTests.cpp` show both.
+
+Build: with `bobc`, or alone from `src/runtime/macos` (building.md, "macOS"). Link: `ld64.lld -arch arm64 -platform_version macos 14.4 14.4 -dead_strip`, which also signs the program ad hoc, as arm64 requires (`driver/linker.cpp`, `buildMachOArguments`). LLVM adds Mach-O's leading underscore to C symbols.
 
 ### 3.5 Android (sketch)
 Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall numbers and `svc #0`. There are two shapes:
@@ -198,12 +195,12 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 
 | What | Where | For another target |
 |---|---|---|
-| Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
-| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. Mach-O needs `ld64.lld` arguments and library names |
-| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux; LLVM's `writeArchive` does BSD's too |
-| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Only Windows x64 so far: for Linux, `Analyzer::refuseLinuxCType` refuses what would be passed wrongly. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
+| Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux\|macos` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
+| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. macOS: `ld64.lld` (`buildMachOArguments`), `libbobrt.a`, `libSystem.tbd` |
+| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux, Darwin's for macOS |
+| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Windows x64, and Apple's arm64 (`cPassingArm64`). `Analyzer::checkCTypes` refuses what would be passed wrongly: on Linux all of it so far, on macOS records with bit-fields. `tests/cSignatureTests.cpp` compares random signatures with clang. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
-| `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
+| `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |
 
 The syntax library (`src/syntax`) and the analyzer (`src/semantic`) are target-independent, apart from the hardware tables above.
@@ -239,7 +236,7 @@ The 9e rule (no allocation and no ARC in interrupt handlers) and freestanding `P
    - the AAPCS / RISC-V C ABI;
    - ELF output and linker scripts (a vector table at a fixed address, `.data` copied from flash, `.bss` zeroed by a reset handler);
    - `abi.h` layouts, which assume 8-byte pointers in places: object header, `BobClass` offsets, the 48-byte cache offset used by `msgSend`.
-2. **The allocator's page size.** `pageHeap.cpp` works in 64 KB slots (a 64 KB slot map, chunks of at least one slot, regions of at least one slot plus up to 60 KB of alignment slack), far more than many microcontrollers have. The page size and chunk size need to be per target, for example 256-byte pages and a 4 KB chunk, or a single fixed arena from the linker script.
+2. **The allocator's page size.** `pageHeap.cpp` works in slots of 16 pages, 64 KB with 4 KB pages (a 64 KB slot map, chunks of at least one slot, regions of at least one slot plus up to 60 KB of alignment slack), far more than many microcontrollers have. The page size and chunk size need to be per target, for example 256-byte pages and a 4 KB chunk, or a single fixed arena from the linker script.
 3. **Per-CPU hardware messages.**
    - **Cortex-M:** `Cpu` becomes `wfi`, `cpsid i`/`cpsie i`, `dsb`/`isb`. `@[interrupt]` needs no stub, because the hardware saves registers and handlers are plain AAPCS functions placed in the vector table.
    - **RISC-V:** `wfi`, `csrr`/`csrw`, and a stub that saves the caller-saved registers and ends in `mret`.

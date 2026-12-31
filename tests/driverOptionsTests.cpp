@@ -118,7 +118,7 @@ TEST(DriverOptions, Subsystem)
     EXPECT_FALSE(parse({"a.bob"}, console));
     EXPECT_FALSE(console.windowsSubsystem);
     DriverOptions gui;
-    EXPECT_FALSE(parse({"--subsystem=windows", "a.bob"}, gui));
+    EXPECT_FALSE(parse({"--target=windows", "--subsystem=windows", "a.bob"}, gui));
     EXPECT_TRUE(gui.windowsSubsystem);
     DriverOptions bad;
     EXPECT_EQ(parse({"--subsystem=posix", "a.bob"}, bad), "--subsystem takes console or windows, not 'posix'");
@@ -155,6 +155,14 @@ TEST(DriverOptions, Target)
     EXPECT_EQ(defaultOutputPath(object), "a.o");
     EXPECT_EQ(bob::driver::defaultModulePath(object), "a.o");
 
+    DriverOptions mac;
+    EXPECT_FALSE(parse({"--target=macos", "out/a.bob", "b.o"}, mac));
+    EXPECT_EQ(mac.target, bob::TargetSystem::macos);
+    EXPECT_EQ(defaultOutputPath(mac), "out/a");
+    EXPECT_EQ(bob::driver::defaultModulePath(mac), "out/liba.a");
+    EXPECT_EQ(bob::driver::buildStamp(mac), "O0 cpu=baseline profile=hosted target=macos reflect=invoke contracts=on traces=on");
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(mac)), bob::TargetSystem::macos);
+
     // A module --make compiles is for the same system.
     DriverOptions module = bob::driver::moduleOptions(program, "b.bob", "libb.a", {});
     DriverOptions child;
@@ -171,7 +179,7 @@ TEST(DriverOptions, Target)
         const std::string message = parse(args, options).value_or("");
         EXPECT_NE(message.find(text), std::string::npos) << message;
     };
-    refused({"--target=macos", "a.bob"}, "--target takes windows or linux, not 'macos'");
+    refused({"--target=solaris", "a.bob"}, "--target takes windows, linux or macos, not 'solaris'");
     refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
     refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");
     refused({"--target=linux", "-g", "a.bob"}, "-g isn't supported for --target=linux yet");
@@ -179,16 +187,27 @@ TEST(DriverOptions, Target)
     refused({"--target=linux", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=linux");
     refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");
     refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
+    refused({"--target=macos", "--profile=uefi", "a.bob"}, "--target=macos is for hosted programs");
+    refused({"--target=macos", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs, not --target=macos");
+    refused({"--target=macos", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=macos");
+    refused({"--target=macos", "--cpu=v3", "a.bob"}, "--cpu=v3 isn't a processor that --target=macos runs on");
+    refused({bob::isX64(bob::hostSystem) ? "--target=macos" : "--target=linux", "--cpu=native", "a.bob"}, "--cpu=native isn't a processor that");
 }
 
 TEST(DriverOptions, Dll)
 {
     DriverOptions dll;
-    EXPECT_FALSE(parse({"--dll", "mathlib.bob"}, dll));
+    EXPECT_FALSE(parse({"--target=windows", "--dll", "mathlib.bob"}, dll));
     EXPECT_TRUE(dll.dll);
     EXPECT_EQ(bob::driver::defaultOutputPath(dll), "mathlib.dll");
+    DriverOptions macos;
+    EXPECT_FALSE(parse({"--target=macos", "--dll=bob", "libs/math.bob"}, macos));
+    const std::string library = bob::driver::defaultOutputPath(macos);
+    EXPECT_EQ(library, "libs/libmath.dylib");
+    EXPECT_EQ(bob::driver::interfacePathFor(macos, library, "math"), "libs/math.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(macos, library, "math", ".h"), "libs/math.h");
     DriverOptions compileOnly;
-    EXPECT_EQ(parse({"--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
+    EXPECT_EQ(parse({"--target=windows", "--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
 }
 
 TEST(DriverOptions, Make)
@@ -224,7 +243,7 @@ TEST(DriverOptions, Make)
     DriverOptions outputOnly;
     EXPECT_EQ(parse({"--unit-output-dir=units", "app.bob"}, outputOnly), "--unit-output-dir is where --make writes the modules it builds; add --make");
     DriverOptions compared;
-    EXPECT_FALSE(parse({"--dll=bob", "--compare-interface=old/kit.bobi", "kit.bob"}, compared));
+    EXPECT_FALSE(parse({"--target=windows", "--dll=bob", "--compare-interface=old/kit.bobi", "kit.bob"}, compared));
     EXPECT_EQ(compared.compareInterface, "old/kit.bobi");
     DriverOptions comparedStatic;
     EXPECT_NE(parse({"--compare-interface=old/kit.bobi", "kit.bob"}, comparedStatic).value_or("").find("add --dll=bob"), std::string::npos);
@@ -242,7 +261,7 @@ TEST(DriverOptions, Make)
 TEST(DriverOptions, ModuleArguments)
 {
     DriverOptions options;
-    EXPECT_FALSE(parse({"--make", "--verify-ir", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
+    EXPECT_FALSE(parse({"--target=windows", "--make", "--verify-ir", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
     options.runtimeDir = "rt";
     EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off");
     DriverOptions module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {{"base", "units/base.bobi"}});
@@ -251,6 +270,9 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_EQ(bob::driver::buildStamp(module), bob::driver::buildStamp(options));
     std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off", "--verify-ir",
                                          "--runtime-dir=rt", "--module-path=libs", "--module-interface=base=units/base.bobi"};
+    if (bob::hostSystem != bob::TargetSystem::windows) {
+        expected.insert(std::find(expected.begin(), expected.end(), "--reflect-max=invoke"), "--target=windows");
+    }
     EXPECT_EQ(bob::driver::moduleArguments(module), expected);
     // The child parses them back into the same options.
     DriverOptions child;
@@ -292,18 +314,18 @@ TEST(DriverOptions, Lint)
 TEST(DriverOptions, ObjectsAndLibrariesAreLinkInputs)
 {
     DriverOptions options;
-    EXPECT_FALSE(parse({"switch.OBJ", "kernel.bob", "user32.lib", "gdi32.def"}, options));
+    EXPECT_FALSE(parse({"--target=windows", "switch.OBJ", "kernel.bob", "user32.lib", "gdi32.def"}, options));
     EXPECT_EQ(options.inputPath, "kernel.bob");
     EXPECT_EQ(options.linkInputs, (std::vector<std::string>{"switch.OBJ", "user32.lib"}));
     EXPECT_EQ(options.defInputs, (std::vector<std::string>{"gdi32.def"}));
 
     DriverOptions compileOnly;
-    std::optional<std::string> error = parse({"-c", "kernel.bob", "switch.obj"}, compileOnly);
+    std::optional<std::string> error = parse({"--target=windows", "-c", "kernel.bob", "switch.obj"}, compileOnly);
     ASSERT_TRUE(error);
     EXPECT_NE(error->find("-c doesn't link"), std::string::npos) << *error;
 
     DriverOptions alone;
-    error = parse({"switch.obj"}, alone);
+    error = parse({"--target=windows", "switch.obj"}, alone);
     ASSERT_TRUE(error);
     EXPECT_NE(error->find("no .bob or .ll input"), std::string::npos) << *error;
 }
@@ -367,6 +389,7 @@ TEST(DriverOptions, HelpNeedsNoInput)
 TEST(DriverOptions, DefaultOutputPath)
 {
     DriverOptions options;
+    options.target = bob::TargetSystem::windows;
     options.inputPath = "dir.v2/prog.ll";
     EXPECT_EQ(defaultOutputPath(options), "dir.v2/prog.exe");
     options.compileOnly = true;

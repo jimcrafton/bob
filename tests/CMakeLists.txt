@@ -73,11 +73,11 @@ target_include_directories(bobToolingTests PRIVATE "${PROJECT_SOURCE_DIR}/src/to
 target_compile_definitions(bobToolingTests PRIVATE ${bobToolingTestDefinitions})
 target_link_libraries(bobToolingTests PRIVATE bobToolingClient17Checked bobToolingChecked bobSemanticChecked bobGtestChecked)
 
-# libstdc++'s checks abort the same way.
+# libstdc++'s and libc++'s checks abort the same way.
 if(MSVC)
     set(bobCheckedStl _MSVC_STL_HARDENING=1)
 else()
-    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1)
+    set(bobCheckedStl _GLIBCXX_ASSERTIONS=1 _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
 endif()
 foreach(target bobSyntaxChecked bobSemanticChecked bobToolingChecked bobToolingClient17Checked bobGtestChecked bobToolingTests)
     target_compile_definitions(${target} PRIVATE ${bobCheckedStl})
@@ -89,10 +89,16 @@ endif()
 
 bobAddToolingClient(bobToolingClient17 bob::tooling)
 
+# What `bobc -g` makes: these read PDBs and drive Windows' debugger, and on macOS lldb.
+if(WIN32)
+    set(bobDebuggerTestSources debugInfoTests.cpp debuggerTests.cpp)
+elseif(APPLE)
+    set(bobDebuggerTestSources lldbTests.cpp)
+endif()
 add_executable(bobTests
+    ${bobDebuggerTestSources}
     astTests.cpp
-    debugInfoTests.cpp
-    debuggerTests.cpp
+    cSignatureTests.cpp
     docTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
@@ -118,13 +124,23 @@ add_executable(bobTests
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
 # workspaceImpl.h, for the hook that sees each analysis start.
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
-target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main xmllite shlwapi)
-# As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
-target_compile_options(bobTests PRIVATE /wd4702)
-# An assembled object for bobc to link (design §6.7: code that needs real assembly).
-add_library(bobTestAsm OBJECT programs/asm/addTwo.asm)
-# Enters @[interrupt] stubs from user mode with a fake CPU frame (design §6.8).
-add_library(bobTestInterruptAsm OBJECT programs/asm/raiseInterrupt.asm)
+target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main)
+# bobTestAsm: an assembled object for bobc to link (design §6.7: code that needs real assembly).
+if(WIN32)
+    target_link_libraries(bobTests PRIVATE xmllite shlwapi)
+    # As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
+    target_compile_options(bobTests PRIVATE /wd4702)
+    add_library(bobTestAsm OBJECT programs/asm/addTwo.asm)
+    # Enters @[interrupt] stubs from user mode with a fake CPU frame (design §6.8).
+    add_library(bobTestInterruptAsm OBJECT programs/asm/raiseInterrupt.asm)
+    set(bobInterruptObject "$<TARGET_OBJECTS:bobTestInterruptAsm>")
+    set(bobTestRuntimes bobrtShared bobrtImage bobrtFreestanding bobImportLibs bobTestInterruptAsm)
+else()
+    add_library(bobTestAsm OBJECT programs/asm/addTwo.S)
+    target_compile_options(bobTestAsm PRIVATE -mmacosx-version-min=14.4)   # as bob programs
+    set(bobInterruptObject "")   # x86-64 only
+    set(bobTestRuntimes "")
+endif()
 # Checks that a DLL's generated C header compiles (optional: empty when there's no clang).
 find_program(BOB_TEST_CLANG clang HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 if(NOT BOB_TEST_CLANG)
@@ -148,7 +164,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_LINUX_RUNTIME_DIR="${BOB_TEST_LINUX_RUNTIME_DIR}"
     ${bobToolingTestDefinitions}
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
-    BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
+    BOB_TEST_INTERRUPT_OBJECT="${bobInterruptObject}"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
     BOB_TEST_REPOSITORY_DIR="${PROJECT_SOURCE_DIR}"
     BOB_TEST_PDBUTIL="${BOB_TEST_PDBUTIL}"
@@ -156,7 +172,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"
 )
 # Modules.MakeCompilesModulesInParallel starts bobc for each module.
-add_dependencies(bobTests bobc bobrt bobrtShared bobrtImage bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
+add_dependencies(bobTests bobc bobrt bobTestAsm ${bobTestRuntimes})
 # Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.
 if(BOB_BUILD_PYTHON)
     target_compile_definitions(bobTests PRIVATE

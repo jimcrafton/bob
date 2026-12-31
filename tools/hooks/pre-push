@@ -1,3 +1,5 @@
 #!/bin/sh
 # Optional (docs/building.md, "Checks before pushing"). `git push --no-verify` goes without it.
-exec python tools/check.py --quick
+# macOS has only python3; on Windows that name may be the Store's.
+if command -v python > /dev/null; then exec python tools/check.py --quick; fi
+exec python3 tools/check.py --quick

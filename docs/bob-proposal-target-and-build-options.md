@@ -40,7 +40,7 @@ Each name arrives with its port (TD2, decided 2026-12-31). One that isn't there 
 |---|---|
 | `windows` | Now |
 | `linux` | Now |
-| `macos` | With the macOS port, on the branch `mac-port` |
+| `macos` | Now, on Apple silicon |
 | `ios` | Later |
 | `android` | Later. Separate from `linux`: another C library and app model |
 | `freebsd`, `openbsd`, `netbsd` | Later |
@@ -61,7 +61,7 @@ There's no `isWindows` or `isLinux`: `Target os = TargetOs windows` is the one w
 | `TargetArchitecture` | Status |
 |---|---|
 | `x64` | Now |
-| `arm64` | With the macOS port (Apple silicon). Later: Windows on ARM, Linux, phones |
+| `arm64` | Now, on macOS. Later: Windows on ARM, Linux, phones |
 | `riscv64` | Later: mainly boards and kernels |
 
 **32-bit processors and WebAssembly are left out.** bob's own layouts, such as the 16-byte string, assume 64-bit pointers. Supporting them is a separate project, not another name in a list.

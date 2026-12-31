@@ -12,6 +12,7 @@
 #include "driver/importLibrary.h"
 #include "driver/linker.h"
 #include "driver/natvisFile.h"
+#include "driver/symbolBundle.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
@@ -123,7 +124,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
         }
         return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=linux yet (roadmap LX-12); " +
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LX-12); "
                                                               "pass the library's .a file");
     }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
@@ -155,10 +156,15 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             needs->links.push_back(name);
         }
     }
-    if (needs == nullptr) {
-        return std::nullopt;
+    const bool isMacos = options.target == TargetSystem::macos;
+    if (needs == nullptr || (isMacos && isModule)) {
+        return std::nullopt;   // a module there makes no import library: the program finds what it links
     }
 
+    // What `name` may be called in a folder: on macOS the kinds the system's linker takes, in its order.
+    auto fileNames = [&](const std::string& name) {
+        return isMacos ? std::vector<std::string>{"lib" + name + ".tbd", "lib" + name + ".dylib", "lib" + name + ".a"} : std::vector<std::string>{name + ".lib"};
+    };
     // A name's library: made this run; a .def beside the source, made fresh; else a .lib in
     // `directories` (an imported module's own directory first), then the Windows SDK.
     auto find = [&](const std::string& name, const std::vector<std::string>& directories, const std::string& who) -> std::optional<std::string> {
@@ -167,7 +173,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             return std::nullopt;
         }
         std::string def = joined(sourceDirectory, name + ".def");
-        if (who.empty() && llvm::sys::fs::exists(def)) {
+        if (!isMacos && who.empty() && llvm::sys::fs::exists(def)) {
             if (std::optional<std::string> error = make(def, name)) {
                 return error;
             }
@@ -176,16 +182,23 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
         }
         std::string searched;
         for (const std::string& directory : directories) {
-            std::string lib = joined(directory, name + ".lib");
-            if (llvm::sys::fs::exists(lib)) {
-                add(lib);
-                return std::nullopt;
+            for (const std::string& fileName : fileNames(name)) {
+                std::string lib = joined(directory, fileName);
+                if (llvm::sys::fs::exists(lib)) {
+                    add(lib);
+                    return std::nullopt;
+                }
             }
             searched += (searched.empty() ? "" : ", ") + directory;
         }
-        if (std::optional<std::string> sdk = Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
+        if (std::optional<std::string> sdk = isMacos ? Toolchain::findMacosSdkLibrary("lib" + name + ".tbd", options.sdkLibPath)
+                                                     : Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
             add(*sdk);
             return std::nullopt;
+        }
+        if (isMacos) {
+            return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no lib" + name + ".tbd, .dylib or .a in " +
+                   searched + ", and no lib" + name + ".tbd in the macOS SDK (pass the .a, or --sdk-lib-path=)";
         }
         return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no " + name + ".def next to " +
                (who.empty() ? options.inputPath : "it") + ", no " + name + ".lib in " + searched +
@@ -360,7 +373,7 @@ int Driver::linkKeptProgram(const DriverOptions& options, const ProgramRecord& r
     for (const ProgramRecord::Module& module : record.modules) {
         const std::string& interfacePath = interfaces[module.name];
         needs.modules.push_back({module.name, interfacePath, module.dll, readInterfaceHeader(interfacePath).links});
-        std::string library = joined(directoryOf(interfacePath), staticLibraryName(options.target, module.name));
+        std::string library = joined(directoryOf(interfacePath), linkedLibraryName(options.target, module.name, module.dll));
         if (!llvm::sys::fs::exists(library)) {
             library = replaceExtension(interfacePath, objectExtension(options.target));
         }
@@ -743,7 +756,7 @@ int Driver::runBobSource(const DriverOptions& options)
         return fail("a DLL exports its @[extern: \"C\"] messages that have bodies, and '" + parsed.unit->name + "' has none");
     }
     std::string dllPath = defaultOutputPath(options);
-    std::string headerPath = replaceExtension(dllPath, ".h");
+    std::string headerPath = interfacePathFor(options, dllPath, parsed.unit->name, ".h");
     std::string interfaceText;
     if (options.bobDll) {
         // Its interface, for bob code that imports it (design §6.9): it names the DLL.
@@ -760,7 +773,7 @@ int Driver::runBobSource(const DriverOptions& options)
         if (ec) {
             return fail("cannot write '" + headerPath + "': " + ec.message());
         }
-        header << sema::writeCHeader(parsed.unit, model);
+        header << sema::writeCHeader(parsed.unit, model, options.target);
     }
     int result = produceOutput(options, emit, libraries, [&](LinkJob& job) {
         job.dll = true;
@@ -772,7 +785,7 @@ int Driver::runBobSource(const DriverOptions& options)
         return result;
     }
     if (options.bobDll) {
-        std::string interfacePath = replaceExtension(dllPath, ".bobi");
+        std::string interfacePath = interfacePathFor(options, dllPath, parsed.unit->name);
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
         }
@@ -781,7 +794,7 @@ int Driver::runBobSource(const DriverOptions& options)
         }
     }
     if (options.verbose) {
-        err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
+        err_ << "bobc: wrote " << dllPath << (options.target == TargetSystem::windows ? ", " + replaceExtension(dllPath, ".lib") : "") << " and " << headerPath << "\n";
     }
     return 0;
 }
@@ -793,7 +806,7 @@ int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeO
                               const std::string& interfaceText)
 {
     const bool isGiven = !options.compareInterface.empty();
-    const std::string path = isGiven ? options.compareInterface : replaceExtension(defaultOutputPath(options), ".bobi");
+    const std::string path = isGiven ? options.compareInterface : interfacePathFor(options, defaultOutputPath(options), unit.name);
     std::optional<std::string> before = readWhole(path);
     if (isGiven && !before) {
         return fail("cannot read '" + path + "', which --compare-interface names");
@@ -829,15 +842,15 @@ int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeO
     return reportDiagnostics(diagnostics, file);
 }
 
-// An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
-// Windows looks first: next to it.
+// An image that shares the runtime needs bobrt.dll (libbobrt.dylib), and the bob DLLs it imports, where
+// Windows looks first, and where bobc tells macOS to look: next to it.
 int Driver::copySharedDlls(const DriverOptions& options, const LinkNeeds& needs, const std::string& outputPath)
 {
     std::string directory = std::string(llvm::sys::path::parent_path(outputPath));
     if (directory.empty()) {
         directory = ".";
     }
-    std::vector<std::string> sources = {joined(options.runtimeDir, abi::sharedRuntimeDllName)};
+    std::vector<std::string> sources = {joined(options.runtimeDir, options.target == TargetSystem::macos ? abi::macosSharedRuntimeName : abi::sharedRuntimeDllName)};
     for (const LinkNeeds::Module& imported : needs.modules) {
         if (!imported.dll.empty()) {
             sources.push_back(joined(directoryOf(imported.interfacePath), imported.dll));
@@ -851,7 +864,21 @@ int Driver::copySharedDlls(const DriverOptions& options, const LinkNeeds& needs,
         if (!llvm::sys::fs::getUniqueID(source, from) && !llvm::sys::fs::getUniqueID(target, to) && from == to) {
             continue;
         }
-        if (std::error_code ec = llvm::sys::fs::copy_file(source, target)) {
+        std::error_code ec;
+        if (options.target == TargetSystem::macos) {
+            // As a new file: a running program may have the old one mapped, and macOS lets it be written over.
+            llvm::SmallString<260> fresh;
+            ec = llvm::sys::fs::getPotentiallyUniqueFileName(target + ".%%%%%%", fresh);
+            ec = ec ? ec : llvm::sys::fs::copy_file(source, fresh);
+            ec = ec ? ec : llvm::sys::fs::rename(fresh, target);
+            if (ec && !fresh.empty()) {
+                llvm::sys::fs::remove(fresh);
+            }
+        }
+        else {
+            ec = llvm::sys::fs::copy_file(source, target);
+        }
+        if (ec) {
             return fail("cannot copy '" + source + "' next to '" + outputPath + "': " + ec.message());
         }
     }
@@ -977,12 +1004,17 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         std::string commandLine;
         std::optional<std::string> linkError;
         phases_.begin("link");
-        if (job.debugInfo) {
+        const bool isMacos = options.target == TargetSystem::macos;
+        if (job.debugInfo && !isMacos) {
             job.natvisPath = replaceExtension(outputPath, ".natvis");
             linkError = writeNatvis(job.objects, job.natvisPath);
         }
         if (!linkError) {
             linkError = runLink(job, paths, &commandLine);
+        }
+        // The DWARF is still in the objects, and one of them goes below.
+        if (!linkError && job.debugInfo && isMacos) {
+            linkError = writeSymbolBundle(outputPath, paths.linker);
         }
         if (options.verbose) {
             err_ << commandLine << "\n";
@@ -1322,7 +1354,7 @@ private:
             return notFound;
         }
         if (module.source.empty()) {
-            module.libraryPath = joined(directoryOf(module.interfacePath), staticLibraryName(options_.target, name));
+            module.libraryPath = joined(directoryOf(module.interfacePath), linkedLibraryName(options_.target, name, readInterfaceHeader(module.interfacePath).dll));
             module.state = State::done;
             module.hasInterface = true;
             module.fingerprint = readInterfaceHeader(module.interfacePath).fingerprint;
@@ -1337,6 +1369,7 @@ private:
             module.interfacePath = joined(output, name + ".bobi");
             if (InterfaceHeader header = readInterfaceHeader(module.interfacePath); !header.dll.empty()) {
                 module.dllPath = joined(output, header.dll);
+                module.libraryPath = joined(output, linkedLibraryName(options_.target, name, header.dll));
             }
             readFiles_.push_back(module.source);
         }

@@ -4,6 +4,7 @@
 
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/IntrinsicsAArch64.h>
 #include <llvm/IR/IntrinsicsX86.h>
 
 #include <numeric>
@@ -69,7 +70,8 @@ void capMemoryAlignment(llvm::Module& module)
 namespace bob::codegen::detail {
 
 // SSE's rsqrtps, four real32 lanes at a time: real64 lanes go through real32, as the
-// benchmarks game's nbody does, and a two-lane vector is padded with ones.
+// benchmarks game's nbody does, and a two-lane vector is padded with ones. arm64's frsqrte is good for 8 bits only,
+// so one step of its frsqrts brings it past rsqrtps's 12.
 llvm::Value* Generator::reciprocalSqrtEstimate(llvm::Value* value, const Type* type)
 {
     unsigned lanes = static_cast<unsigned>(type->count);
@@ -85,7 +87,16 @@ llvm::Value* Generator::reciprocalSqrtEstimate(llvm::Value* value, const Type* t
         else {
             chunk = builder_.CreateShuffleVector(floats, floats, laneMask(first, 4));
         }
-        parts.push_back(builder_.CreateIntrinsic(llvm::Intrinsic::x86_sse_rsqrt_ps, {}, {chunk}));
+        if (isX64(shared_.target)) {
+            parts.push_back(builder_.CreateIntrinsic(llvm::Intrinsic::x86_sse_rsqrt_ps, {}, {chunk}));
+        }
+        else {
+            llvm::Type* four = chunk->getType();
+            llvm::Value* rough = builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_neon_frsqrte, {four}, {chunk});
+            llvm::Value* step = builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_neon_frsqrts, {four}, {builder_.CreateFMul(chunk, rough), rough});
+            // At 0 and infinity the step is 0 * infinity, and `rough` is exact.
+            parts.push_back(builder_.CreateSelect(builder_.CreateFCmpORD(step, step), builder_.CreateFMul(rough, step), rough));
+        }
     }
     llvm::Value* estimate = parts[0];
     if (lanes == 2) {

@@ -6,19 +6,18 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 - Nothing is half done.
 - `linux-port` is merged into `main` (`19f5782`): the Linux port's steps 0 to 3, LX-01 to LX-11, are done.
 - Phase 33 is done: P33-01 (`sema.unusedLocal`, `_ := …`), P33-10 (`--warnings-as-errors`), P33-02 (`sema.alwaysTraps`), P33-03 and P33-11 (the counts of strong and of weak references stop at a limit), P33-04 (the seed of the hashes), P33-07 (where `Library load:` looks for a bare name), P33-08 (the server's numbers), P33-09 (`sema.blockHoldsSelf`).
-- **`mac-port` is basically done** (user, 2026-12-31) and not merged. As of `0f693b4` its own roadmap has every step done, MX-01 to MX-11: `bobc` and its programs on macOS arm64. A trial merge into `main` conflicts in `bob.md`, `roadmap.md`, `semantics.md`, the tracker, `src/runtime/core/intrinsics.h` and `src/runtime/linux/tests/program.cpp`.
-- **`linux-debug`** (`69b794f`) isn't merged either: LX-18 and LX-19, `-g` for Linux. `mac-port` has DWARF of its own (MX-10), so whichever is merged second has two versions to bring together.
-- Last checks (2026-12-31, with P33-09; ThreadSanitizer with P33-04): bobTests has 1519 tests, debug and release. With QEMU and the bundled Python missing, 5 of them are skipped and the rest pass. bobToolingTests 157/157 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
+- **`mac-port` is merged into `main`** (`0f693b4`, 2026-12-31): MX-01 to MX-11, `bobc` and its programs on macOS arm64. **The merged tree hasn't been built on a Mac yet.** Look first at `platform/macos/macosHashSeed.cpp`, which the merge added for P33-04, and at `Modules.HashSeedOfDlls`. `Library load:` with a bare name still looks wherever `dlopen` does there (P33-07 isn't done on macOS).
+- **`linux-debug`** (`69b794f`) isn't merged: LX-18 and LX-19, `-g` for Linux. `mac-port` has DWARF of its own (MX-10), so whichever is merged second has two versions to bring together.
+- Last checks (2026-12-31, after merging `mac-port`; not on macOS): bobTests has 1538 tests, debug and release. 1519 pass and 19 are skipped: 5 for want of QEMU and the bundled Python, 14 that need macOS or an LLVM with arm64. bobToolingTests 158/158 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
 
 ## What comes next, in the user's order
 Decided 2026-12-30. One task at a time; stop and report after each.
 
-TD2 to TD6 are decided (2026-12-31, `design.md` §13), so nothing holds TG up but the merge.
+TD2 to TD6 are decided (2026-12-31, `design.md` §13) and `mac-port` is merged, so nothing holds TG up.
 
-1. **Merge `mac-port` into `main`** (added by the user 2026-12-31), so that `Target` is built once for all three systems.
-2. **TG-01, TG-02, TG-04, TG-06, TG-07**, in that order (TG-07 added by the user 2026-12-31). TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
-3. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
-4. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+1. **TG-01, TG-02, TG-04, TG-06, TG-07**, in that order (TG-07 added by the user 2026-12-31). TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
+2. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
+3. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
 ## Rules that came up in conversation
 `CLAUDE.md` has the main ones. **It isn't in git**, so a fresh clone lacks it. Neither are `.claude/`, `.codetools/` and `.mcp.json`, which belong to each machine. Besides what it says:

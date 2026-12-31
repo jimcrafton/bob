@@ -289,7 +289,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     const std::string stem = utf8FromPath(found.stem());
     const TargetSystem target = options_.target.value_or(TargetSystem::windows);
     // For Linux also `geometry.a`, which `-o` can ask for.
-    for (const std::string& fileName : {staticLibraryName(target, stem), stem + libraryExtension(target), stem + objectExtension(target)}) {
+    for (const std::string& fileName : {linkedLibraryName(target, stem, module->dll), stem + libraryExtension(target), stem + objectExtension(target)}) {
         if (given != options_.interfaces.end()) {
             break;   // nothing is linked against an interface given as text
         }

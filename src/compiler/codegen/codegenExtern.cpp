@@ -1,22 +1,90 @@
 // C functions (design §6.6): imports, exports, C function pointers made from
-// capture-free blocks, and calls through them, on the Windows x64 C ABI.
-// bob's own functions pass records as LLVM aggregates; at the boundary a
-// record of 1, 2, 4 or 8 bytes travels as an integer of that size and any
-// other record by reference to a copy (a result through a hidden sret pointer).
+// capture-free blocks, and calls through them, on the C ABI of Windows x64 or
+// Apple's arm64. bob's own functions pass records as LLVM aggregates; at the
+// boundary cPassing says how each travels:
+// - Windows: a record of 1, 2, 4 or 8 bytes as an integer of that size, any
+//   other by reference to a copy (a result through a hidden sret pointer).
+// - macOS, as clang lowers it: one to four equal reals or vectors in as many
+//   registers, any other record of up to 16 bytes in integers, a larger one by
+//   reference. Integers under 32 bits are widened. LLVM does the rest: the
+//   registers, the packed stack, and variadic arguments, which are all on it.
 
 #include "codegenInternal.h"
+#include "layout.h"
 
 #include <algorithm>
 
 namespace bob::codegen::detail {
 
+namespace {
+
+// Whether `type` is made of `count` values of one real or vector type (`base`), as arm64's rules see it: vectors
+// of 8 or 16 bytes, equal when their sizes are. Padding between them is for the caller to rule out.
+bool isHomogeneous(const Type* type, const Type*& base, uint64_t& count)
+{
+    type = sema::canonical(type);
+    if (type->kind == TypeKind::fixedArray) {
+        const bool found = type->count > 0 && isHomogeneous(type->inner, base, count);
+        count *= type->count;
+        return found;
+    }
+    if (type->kind == TypeKind::record) {
+        count = 0;
+        for (const sema::FieldInfo& field : type->record->fields) {
+            if (sema::sizeOf(field.type) == 0) {
+                continue;
+            }
+            uint64_t inField = 0;
+            if (!isHomogeneous(field.type, base, inField)) {
+                return false;
+            }
+            count = type->record->isUnion ? std::max(count, inField) : count + inField;
+        }
+        return count > 0;
+    }
+    const bool isVector = type->kind == TypeKind::vector;
+    if (type->kind != TypeKind::real && !(isVector && sema::sizeOf(type) <= 16)) {
+        return false;
+    }
+    if (base == nullptr) {
+        base = type;
+    }
+    count = 1;
+    return (base->kind == TypeKind::vector) == isVector && sema::sizeOf(base) == sema::sizeOf(type);
+}
+
+}
+
+// A record's passing by Apple's arm64 rules.
+CPassing Generator::cPassingArm64(const Type* type)
+{
+    const uint64_t size = module_->getDataLayout().getTypeAllocSize(llvmType(type));
+    const Type* base = nullptr;
+    uint64_t count = 0;
+    if (isHomogeneous(type, base, count) && count <= 4 && sema::sizeOf(base) * count == size) {
+        return {CPassing::Kind::coerced, llvm::ArrayType::get(llvmType(base), count)};
+    }
+    if (size > 16) {
+        return {CPassing::Kind::indirect, builder_.getPtrTy()};
+    }
+    if (size <= 8) {
+        return {CPassing::Kind::coerced, builder_.getInt64Ty()};
+    }
+    // A record aligned to 16 starts at an even register, as an i128 does.
+    llvm::Type* pair = llvm::ArrayType::get(builder_.getInt64Ty(), 2);
+    return {CPassing::Kind::coerced, sema::alignmentOf(type) >= 16 ? builder_.getInt128Ty() : pair};
+}
+
 CPassing Generator::cPassing(const Type* type)
 {
     type = sema::canonical(type);
     if (type->kind == TypeKind::record || type->kind == TypeKind::payloadEnum) {
+        if (shared_.target == TargetSystem::macos) {
+            return cPassingArm64(type);
+        }
         uint64_t size = module_->getDataLayout().getTypeAllocSize(llvmType(type));
         if (size == 1 || size == 2 || size == 4 || size == 8) {
-            return {CPassing::Kind::asInteger, builder_.getIntNTy(static_cast<unsigned>(size * 8))};
+            return {CPassing::Kind::coerced, builder_.getIntNTy(static_cast<unsigned>(size * 8))};
         }
         return {CPassing::Kind::indirect, builder_.getPtrTy()};
     }
@@ -33,6 +101,7 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
     signature.fixed = fixed;
     signature.paramTypes = params;
     signature.resultType = result;
+    signature.widensIntegers = shared_.target == TargetSystem::macos;
     std::vector<llvm::Type*> types;
     llvm::Type* returnType = builder_.getVoidTy();
     if (result->kind != TypeKind::voidType) {
@@ -57,7 +126,28 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
 
 namespace {
 
-// C's _Bool is one byte holding 0 or 1; LLVM's i1 crosses with zeroext.
+// How `type` is widened to a register: C's _Bool is one byte holding 0 or 1, and LLVM's i1 crosses with zeroext;
+// where the signature widens integers, so does any under 32 bits.
+llvm::Attribute::AttrKind widening(const Type* type, const CSignature& signature)
+{
+    type = sema::canonical(type);
+    if (type->kind == TypeKind::boolType) {
+        return llvm::Attribute::ZExt;
+    }
+    if (!signature.widensIntegers || type->bits >= 32) {
+        return llvm::Attribute::None;
+    }
+    switch (type->kind) {
+    case TypeKind::integer:
+    case TypeKind::enumType:
+        return type->isSigned ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+    case TypeKind::ioPort:
+        return llvm::Attribute::ZExt;
+    default:
+        return llvm::Attribute::None;
+    }
+}
+
 template <class Target>
 void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMContext& context, llvm::Type* resultType)
 {
@@ -66,13 +156,13 @@ void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMConte
         target->addParamAttr(0, llvm::Attribute::getWithStructRetType(context, resultType));
         target->addParamAttr(0, llvm::Attribute::NoAlias);
     }
-    else if (signature.resultType->kind == TypeKind::boolType) {
-        target->addRetAttr(llvm::Attribute::ZExt);
+    else if (const llvm::Attribute::AttrKind widened = widening(signature.resultType, signature); widened != llvm::Attribute::None) {
+        target->addRetAttr(widened);
     }
     size_t named = signature.fixed < 0 ? signature.paramTypes.size() : static_cast<size_t>(signature.fixed);
     for (size_t i = 0; i < named; ++i) {
-        if (sema::canonical(signature.paramTypes[i])->kind == TypeKind::boolType) {
-            target->addParamAttr(static_cast<unsigned>(i) + offset, llvm::Attribute::ZExt);
+        if (const llvm::Attribute::AttrKind widened = widening(signature.paramTypes[i], signature); widened != llvm::Attribute::None) {
+            target->addParamAttr(static_cast<unsigned>(i) + offset, widened);
         }
     }
 }
@@ -89,15 +179,25 @@ void Generator::applyCAttributes(llvm::CallInst* call, const CSignature& signatu
     addCAttributes(call, signature, context_, signature.sret ? llvmType(signature.resultType) : nullptr);
 }
 
+// Room for a record that travels as `passing.type`, which may be the larger (12 bytes go as two i64).
+llvm::AllocaInst* Generator::cSlot(const Type* type, const CPassing& passing, const char* name)
+{
+    llvm::Type* stored = llvmType(type);
+    const llvm::DataLayout& layout = module_->getDataLayout();
+    const bool isLarger = passing.kind == CPassing::Kind::coerced && layout.getTypeAllocSize(passing.type) > layout.getTypeAllocSize(stored);
+    llvm::AllocaInst* slot = entryAlloca(isLarger ? passing.type : stored, name);
+    slot->setAlignment(llvm::Align(std::max<uint64_t>({slot->getAlign().value(), layout.getABITypeAlign(stored).value(), 8})));
+    return slot;
+}
+
 llvm::Value* Generator::toC(llvm::Value* value, const Type* type, const CPassing& passing)
 {
     if (passing.kind == CPassing::Kind::direct) {
         return value;
     }
-    llvm::AllocaInst* slot = entryAlloca(llvmType(type), "c.arg");
-    slot->setAlignment(llvm::Align(std::max<uint64_t>(slot->getAlign().value(), 8)));
+    llvm::AllocaInst* slot = cSlot(type, passing, "c.arg");
     builder_.CreateStore(value, slot);
-    if (passing.kind == CPassing::Kind::asInteger) {
+    if (passing.kind == CPassing::Kind::coerced) {
         return builder_.CreateLoad(passing.type, slot, "c.bits");
     }
     return slot;
@@ -108,9 +208,8 @@ llvm::Value* Generator::fromC(llvm::Value* value, const Type* type, const CPassi
     switch (passing.kind) {
     case CPassing::Kind::direct:
         return value;
-    case CPassing::Kind::asInteger: {
-        llvm::AllocaInst* slot = entryAlloca(llvmType(type), "c.value");
-        slot->setAlignment(llvm::Align(std::max<uint64_t>(slot->getAlign().value(), 8)));
+    case CPassing::Kind::coerced: {
+        llvm::AllocaInst* slot = cSlot(type, passing, "c.value");
         builder_.CreateStore(value, slot);
         return builder_.CreateLoad(llvmType(type), slot);
     }

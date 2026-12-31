@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "hostSystem.h"
 
 #include <gtest/gtest.h>
 
@@ -21,9 +22,9 @@
 // Every tests/programs/run/*.bob declares its expected outcome in header comments:
 //   # expect-exit: <code>
 //   # expect-stderr: <text that stderr must contain>
-// Each program is compiled and run at -O0 and -O2, for Windows and, but for those in notOnLinuxYet, for Linux:
-// through WSL, with the runtime src/runtime/linux builds there (docs/building.md, "Linux"). Without them the
-// Linux tests are skipped.
+// Each program is compiled and run at -O0 and -O2 for the system bobTests runs on: Windows, or macOS but for those
+// in notOnMacos. On Windows also for Linux, but for those in notOnLinuxYet: through WSL, with the runtime
+// src/runtime/linux builds there (docs/building.md, "Linux"). Without them the Linux tests are skipped.
 
 namespace {
 
@@ -45,6 +46,19 @@ struct NotYet {
 
 constexpr NotYet notOnLinuxYet[] = {
     {"payloadEnumsManaged", "LX-12"},   // records by value to C
+};
+
+// The same for macOS on arm64. `needs` is a part of the error that bobc refuses each with, and nothing for `task`
+// says it stays that way.
+struct NotOnMacos {
+    const char* program;
+    const char* task;
+    const char* needs;
+};
+
+constexpr NotOnMacos notOnMacos[] = {
+    {"hardware", "", "'Cpu cpuid:' needs an x86-64 processor"},
+    {"trapInterruptBound", "", "'@[interrupt]' needs an x86-64 processor"},
 };
 
 std::string readText(const std::filesystem::path& path)
@@ -97,18 +111,43 @@ std::vector<ProgramCase> programCases(const char* folder = "run")
     return cases;
 }
 
-// Those of `run`, but a program that calls Windows has its Linux version in `runLinux`, under the same name.
-std::vector<ProgramCase> linuxProgramCases()
+// `cases`, with the versions in `folder` in place of the programs with the same names.
+std::vector<ProgramCase> withVersionsIn(const char* folder, std::vector<ProgramCase> cases)
 {
-    const std::vector<ProgramCase> versions = programCases("runLinux");
-    std::vector<ProgramCase> cases = programCases();
+    const std::vector<ProgramCase> versions = programCases(folder);
     std::erase_if(cases, [&](const ProgramCase& program) {
-        const std::filesystem::path name = program.path.stem();
-        return std::ranges::any_of(notOnLinuxYet, [&](const NotYet& entry) { return name == entry.program; }) ||
-               std::ranges::any_of(versions, [&](const ProgramCase& version) { return name == version.path.stem(); });
+        return std::ranges::any_of(versions, [&](const ProgramCase& version) { return program.path.stem() == version.path.stem(); });
     });
     cases.insert(cases.end(), versions.begin(), versions.end());
     return cases;
+}
+
+template <typename Entry, size_t count>
+std::vector<ProgramCase> without(const Entry (&entries)[count], std::vector<ProgramCase> cases)
+{
+    std::erase_if(cases, [&](const ProgramCase& program) {
+        return std::ranges::any_of(entries, [&](const Entry& entry) { return program.path.stem() == entry.program; });
+    });
+    return cases;
+}
+
+// Those of `run`, but a program that calls Windows has its Linux version in `runLinux`, under the same name.
+// None but on Windows, where WSL runs them.
+std::vector<ProgramCase> linuxProgramCases()
+{
+    if (bob::hostSystem != bob::TargetSystem::windows) {
+        return {};
+    }
+    return withVersionsIn("runLinux", without(notOnLinuxYet, programCases()));
+}
+
+// On macOS those that call the system are in `runMacos`, or in `runLinux` when one version does for both.
+std::vector<ProgramCase> hostProgramCases()
+{
+    if (bob::hostSystem != bob::TargetSystem::macos) {
+        return programCases();
+    }
+    return withVersionsIn("runMacos", withVersionsIn("runLinux", without(notOnMacos, programCases())));
 }
 
 std::string caseName(const ::testing::TestParamInfo<ProgramCase>& info)
@@ -208,8 +247,8 @@ void RunProgram::compileAndRun(bob::driver::DriverOptions options, const std::ve
     int exitCode = execute(command, error);
     std::string stderrText = readFileOrEmpty(workPath("stderr.txt"));
 
-    // Linux keeps one byte of an exit code.
-    const int expected = options.target == bob::TargetSystem::linuxGnu ? expectation.exitCode & 255 : expectation.exitCode;
+    // Linux and macOS keep one byte of an exit code.
+    const int expected = options.target != bob::TargetSystem::windows ? expectation.exitCode & 255 : expectation.exitCode;
     EXPECT_EQ(exitCode, expected) << error << "\nstderr: " << stderrText;
     if (!expectation.stderrContains.empty()) {
         EXPECT_NE(stderrText.find(expectation.stderrContains), std::string::npos) << stderrText;
@@ -235,8 +274,8 @@ protected:
 TEST_P(RunProgram, ExitCodeAndStderrMatch)
 {
     bob::driver::DriverOptions options;
-    options.target = bob::TargetSystem::windows;
-    options.outputPath = workPath("program.exe");
+    options.target = bob::hostSystem;
+    options.outputPath = workPath(hostFile("program.exe").c_str());
     options.runtimeDir = BOB_TEST_RUNTIME_DIR;
     compileAndRun(options, {options.outputPath});
 }
@@ -288,6 +327,28 @@ TEST(LinuxPrograms, ExceptionsExist)
     }
 }
 
+// Each still has to be refused, for the reason the list gives: once it isn't, it belongs in the run.
+class MacosPrograms : public WorkFolder {};
+
+TEST_F(MacosPrograms, ExceptionsAreRefused)
+{
+    if (bob::hostSystem != bob::TargetSystem::macos) {
+        GTEST_SKIP() << "bobc makes programs for macOS only there";
+    }
+    for (const NotOnMacos& entry : notOnMacos) {
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/run/" + entry.program + ".bob";
+        options.outputPath = workPath("program.o");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.compileOnly = true;
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        EXPECT_NE(driver.run(options), 0) << entry.program << " (" << entry.task << ")";
+        EXPECT_NE(output.find(entry.needs), std::string::npos) << output;
+    }
+}
+
 // The runtime for Linux is built apart from bobTests, so ask its build whether it's older than its sources.
 class LinuxRuntime : public WorkFolder {};
 
@@ -307,5 +368,6 @@ TEST_F(LinuxRuntime, IsUpToDate)
         << "build it again: cd src/runtime/linux && cmake --build --preset linux-release\n" << output.substr(0, 500);
 }
 
-INSTANTIATE_TEST_SUITE_P(Programs, RunProgram, ::testing::ValuesIn(programCases()), caseName);
+INSTANTIATE_TEST_SUITE_P(Programs, RunProgram, ::testing::ValuesIn(hostProgramCases()), caseName);
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RunLinuxProgram);
 INSTANTIATE_TEST_SUITE_P(Programs, RunLinuxProgram, ::testing::ValuesIn(linuxProgramCases()), caseName);

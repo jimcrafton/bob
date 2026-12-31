@@ -2,7 +2,8 @@
 
 `bobc -g` writes debug information a Windows debugger reads: CodeView in each object and a PDB beside the image. It's
 checked with WinDbg's engine (`dbgeng`), which `cdb`, WinDbg and codetools share. Visual Studio reads the same PDB but
-hasn't been tried.
+hasn't been tried. For macOS programs it writes DWARF, for `lldb`: see [With lldb](#with-lldb-macos). The rest of this
+page is about Windows where it says PDB or Natvis.
 
 ```text
 bobc -g prog.bob                   # → prog.exe + prog.pdb
@@ -52,6 +53,42 @@ cdb -lines prog.exe
   in more than one place: the body of a `defer` is, once for each way out of its scope, and so is an inlined message at
   `-O2`. cdb lists the addresses it matched; set a breakpoint on each. So are the header of a `while` and a loop
   written on one line.
+
+## With lldb (macOS)
+```text
+bobc -g prog.bob                   # → prog + prog.dSYM
+```
+`prog.dSYM` holds the debug information of the program, its modules and the runtime, and a script that shows bob's types.
+`dsymutil` makes it, from Xcode's command line tools, as `lldb` is. Keep it beside the program. lldb runs a script it
+finds there only when told to, so put this line in `~/.lldbinit`, once:
+```text
+settings set target.load-script-from-symbol-file true
+```
+Without it lldb names the script and the command that loads it.
+```text
+lldb prog
+(lldb) breakpoint set -f shapes.bob -l 19        stop at a line
+(lldb) breakpoint set -n "Shape>>areaOf:scale:"  stop in a message
+(lldb) breakpoint set -r "^Shape"                stop in every message of Shape, and of what starts with its name
+(lldb) breakpoint set -n bobRuntimeTrap          stop when the program traps
+(lldb) p bobTrapReasonText[reason]               there: what the trap says; then `up`, for the line that trapped
+(lldb) run
+(lldb) bt                                        the stack
+(lldb) frame variable                            parameters and locals
+(lldb) frame variable *self                      an object with its fields
+(lldb) next                                      step over; step goes in, finish out
+```
+What differs from Windows:
+- **Values** are those of [the table below](#what-you-see), with these differences. `frame variable` shows an object's address
+  and class; `*name` adds the fields, all of its own class, and `[refs]`. There's no `[class]`, `[object]` or
+  `[capacity]`. A set of an enum is `clubs | hearts`, and an `int8` is a number.
+- **Expressions.** `p` compiles C++: `p self->size.h + 1`. `frame variable` reads fields and elements without a compiler:
+  `numbers[2]`, `leaf->size.w`.
+- **A `defer`'s line** has one breakpoint, which stops at every way out of the scope.
+- **A library** has a bundle of its own, `libapi.dylib.dSYM`. Keep that beside the library.
+- **Code without a line** has line 0, DWARF's way to say so.
+- **`bobTrapReasonCount`** isn't in the program: nothing there uses it, so the linker drops it.
+- **"was compiled with optimization"** is about the runtime, which always is.
 
 ## With codetools
 Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are: breakpoints by file and line (on
@@ -136,7 +173,7 @@ the columns, so the header's code has to be in one place; marking part of it wou
 - **Variables before their declaration.** They are listed from the start of their scope, with whatever is in memory.
 - **`pre` variables** while stepping through that message's own `post`.
 - **UEFI and freestanding images.** The image and its PDB are built and checked, but nothing has debugged one. QEMU's
-  gdbstub needs DWARF, which `bobc` doesn't write.
+  gdbstub needs DWARF, which `bobc` writes only for macOS.
 
 ## With `-O2`
 `-g -O2` builds the same instructions as `-O2`, and a breakpoint by line still stops on its line. What's lost:
@@ -156,9 +193,10 @@ and lays blocks out in source order, a loop's step before its body. At every lev
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
 breakpoints, the stack, variables, what the Natvis shows, and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
+On macOS, `tests/lldbTests.cpp` checks the same programs in `lldb`.
 
 ## Not built
 In the order `bob-proposal-debugging.md` puts them:
 - **`.bobmeta`**, a section in the image: build id, classes and interfaces, for crash handlers and tools.
 - **The `.bobdb` sidecar**: what CodeView can't say, such as blocks' home messages, dispatch and spawn sites.
-- **DWARF** for freestanding targets.
+- **DWARF** for Linux programs (LX-18) and freestanding targets (LX-20).

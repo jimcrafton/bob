@@ -2,6 +2,7 @@
 #include "import/headerImporter.h"
 #include "import/importNames.h"
 #include "import/metadataImporter.h"
+#include "hostSystem.h"
 
 #include <gtest/gtest.h>
 #include <llvm/Support/FileSystem.h>

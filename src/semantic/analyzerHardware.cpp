@@ -239,6 +239,14 @@ const Type* Analyzer::interruptFrameType()
     return model_.interruptFrameRecord->type;
 }
 
+void Analyzer::refuseX64Only(SourceRange range, const std::string& what)
+{
+    const TargetSystem target = options_.target.value_or(TargetSystem::windows);
+    if (!isX64(target)) {
+        error(range, "sema.notOnTarget", what + " needs an x86-64 processor, and " + targetName(target) + " runs on arm64");
+    }
+}
+
 // `@[interrupt]` / `@[interrupt: n]` (design §6.8).
 void Analyzer::applyInterrupt(MessageInfo* message, const MessageDecl* decl)
 {
@@ -251,6 +259,7 @@ void Analyzer::applyInterrupt(MessageInfo* message, const MessageDecl* decl)
     if (attribute == nullptr) {
         return;
     }
+    refuseX64Only(attribute->range, "'@[interrupt]'");
     int vector = -1;
     if (attribute->value != nullptr) {
         auto value = nodeCast<IntegerLiteral>(attribute->value);
@@ -528,6 +537,9 @@ const Type* Analyzer::checkCpuSend(const Node* send, const std::string& selector
     if (message->needsUnsafe && !requireUnsafe(send, "'Cpu " + selector + "'", privilegedWhy)) {
         return types_.error();
     }
+    if (selector != "pause") {
+        refuseX64Only(selectorRange, "'Cpu " + selector + "'");
+    }
     const std::string answer = resultType(*message, types_.cpu());
     const Type* result = answer.empty() ? types_.voidType() : answer == "CpuidResult" ? cpuidResultType() : types_.builtin(answer);
     addSend(send, SendKind::cpuInstruction, selector, nullptr, result);
@@ -565,6 +577,7 @@ const Type* Analyzer::checkPortUnary(const UnarySend* send, const Type* receiver
         if (!requireUnsafe(send, "'contents'", hardwareWhy)) {
             return types_.error();
         }
+        refuseX64Only(send->selectorRange, "a port's 'contents'");
         addSend(send, SendKind::portIn, selector, type, type->inner);
         return type->inner;
     }
@@ -608,6 +621,7 @@ const Type* Analyzer::checkPortKeyword(const KeywordSend* send, const Type* rece
         if (!requireUnsafe(send, "'contents :='", hardwareWhy)) {
             return types_.error();
         }
+        refuseX64Only(selectorRange, "a port's 'contents :='");
         addSend(send, SendKind::portOut, selector, type, types_.voidType());
         return types_.voidType();
     }

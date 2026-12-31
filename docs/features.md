@@ -101,7 +101,8 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 | Windows x64 | complete; `bobc` itself runs here |
 | UEFI, and bare x86-64 | built; no threads (a task runs in place) and no thread-local values |
 | Linux x86-64 | **partly:** programs built on Windows with `--target=linux` run. [Linux port status](porting.md#linux-port-status) |
-| macOS, Android, ARM and RISC-V boards | not built; [porting.md](porting.md) has sketches |
+| macOS on Apple silicon | **partly:** `bobc` runs there and makes programs. [What's missing](porting.md#34-macos-arm64) |
+| Android, ARM and RISC-V boards | not built; [porting.md](porting.md) has sketches |
 
 ## Not built yet
 The ones people ask about first. The book has [the longer list](bob.md#g-whats-not-built-yet), and [roadmap.md](roadmap.md) the plan.

@@ -1,0 +1,21 @@
+--- !tapi-tbd
+# What programs are linked against in place of the SDK's libSystem.tbd, so that linking needs no Xcode: the
+# functions bob's macOS runtime calls. dyld finds the real library when the program runs. As kernel32.def is on
+# Windows and libc.map on Linux. All of them are in macOS 14.4, the oldest that bob supports (MD2).
+# ___cxa_atexit and dlsym are for C code in a program; LLVM may call _bzero, memset_pattern16 and
+# ___chkstk_darwin by itself.
+tbd-version:     4
+targets:         [ arm64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1345
+exports:
+  - targets:     [ arm64-macos ]
+    symbols:     [ __dyld_get_image_name, ___chkstk_darwin, ___cxa_atexit, ___error, __exit, _arc4random_buf, _bzero, _clock_gettime, _close, _dladdr, _dlerror,
+                   _dlopen, _dlsym, _exit, _fstat, _getenv, _lseek, _memset_pattern16, _mmap, _munmap, _open,
+                   _os_sync_wait_on_address, _os_sync_wait_on_address_with_timeout, _os_sync_wake_by_address_all,
+                   _os_sync_wake_by_address_any, _pthread_attr_destroy, _pthread_attr_init,
+                   _pthread_attr_setstacksize, _pthread_create, _pthread_detach, _pthread_getspecific,
+                   _pthread_join, _pthread_key_create, _pthread_mutex_lock, _pthread_mutex_unlock, _pthread_self,
+                   _pthread_set_qos_class_self_np, _pthread_setname_np, _pthread_setschedparam,
+                   _pthread_setspecific, _pthread_threadid_np, _read, _sched_get_priority_max, _signal, _stat, _sysctlbyname, _write ]
+...

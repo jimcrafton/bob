@@ -113,10 +113,8 @@ namespace winmd::reader
             return m_generic_arg_count;
         }
 
-        auto GenericArgs() const noexcept
-        {
-            return std::pair{ m_generic_args.cbegin(), m_generic_args.cend() };
-        }
+        // bob: defined after TypeSig, which libc++'s vector needs to be complete here.
+        std::pair<std::vector<TypeSig>::const_iterator, std::vector<TypeSig>::const_iterator> GenericArgs() const noexcept;
 
     private:
         ElementType m_class_or_value{};
@@ -273,6 +271,11 @@ namespace winmd::reader
         uint32_t m_array_rank{};
         std::vector<uint32_t> m_array_sizes;
     };
+
+    inline std::pair<std::vector<TypeSig>::const_iterator, std::vector<TypeSig>::const_iterator> GenericTypeInstSig::GenericArgs() const noexcept
+    {
+        return std::pair{ m_generic_args.cbegin(), m_generic_args.cend() };
+    }
 
     inline bool is_by_ref(byte_view& data)
     {

@@ -141,6 +141,7 @@ Working papers, kept for their reasoning. They describe bob on the day they were
 | Threads and streams | [threads](bob-proposal-threads.md) (built, except in freestanding programs), [streams](bob-proposal-streams.md) (not built) |
 | Debugging | [part 1](bob-proposal-debugging.md), [part 2, ideas from the RAD Debugger](bob-proposal-debugging-raddbg.md) |
 | Editors and tools | [tooling libraries](bob-proposal-tooling.md), [crash containment](bob-tooling-crash-containment.md), [changes for the IDE](bob-bobc-changes-for-ide.md) |
-| Platforms | [Linux port](bob-proposal-linux-port.md) (being built), [targets and build options](bob-proposal-target-and-build-options.md) |
+| Security | [security review](bob-security-review-2026-12-31.md) (partial; it lists what it didn't reach), [plan for test tools](bob-security-test-tools-plan-2026-12-31.md) for the areas it didn't reach |
+| Platforms | [Linux port](bob-proposal-linux-port.md) and [macOS port](bob-proposal-macos-port.md) (being built), [targets and build options](bob-proposal-target-and-build-options.md) |
 | Plans | [phases 31 on](bob-roadmap-31-onward.md) (where the roadmap's came from), [layers for the core](bob-plan-core-layers.md), [porting the newui framework](bob-newui-port-plan.md) |
 | History | [the first idea](bob-plan.txt), [the book's outline](bob-outline.md), [progress review](bob-progress-review-2026-12-26.md), [full review](bob-full-review-2026-12-28.md), [documentation review](bob-docs-review-2026-12-29.md), book reviews of [2026-12-09](bob-book-review-2026-12-09.md) and [2026-12-26](bob-book-review-2026-12-26.md) |

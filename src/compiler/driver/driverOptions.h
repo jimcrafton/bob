@@ -78,7 +78,7 @@ struct DriverOptions {
     // `--diagnostics=json`: the front end's diagnostics as JSON lines on stderr, as --serve reports them.
     bool diagnosticsJson = false;
     int optLevel = 0;
-    // `-g`: CodeView in the objects, and a PDB beside the image (docs/debugging.md).
+    // `-g`: CodeView in the objects, and a PDB beside the image; for macOS DWARF, and a .dSYM (docs/debugging.md).
     bool debugInfo = false;
     // `--cpu=`: the processor whose instructions the code may use (objectEmitter.h).
     std::string cpu = "baseline";
@@ -146,7 +146,7 @@ std::string defaultModulePath(const DriverOptions& options);
 
 // The interface that goes with a module's library or object: `geometry.bobi` for `geometry.lib`,
 // and for `libgeometry.a`.
-std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module);
+std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module, const std::string& extension = ".bobi");
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

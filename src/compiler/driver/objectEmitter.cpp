@@ -37,6 +37,13 @@ void initializeTargets()
         llvm::InitializeNativeTargetAsmPrinter();
         // Port and `Cpu` sends are inline asm, which the object streamer parses.
         llvm::InitializeNativeTargetAsmParser();
+#ifdef BOB_LLVM_HAS_X86
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        LLVMInitializeX86AsmParser();
+#endif
     });
 }
 
@@ -64,7 +71,7 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(TargetSystem system, in
         error = "no LLVM target for " + triple.str() + ": " + error;
         return nullptr;
     }
-    std::string cpuName = "x86-64";
+    std::string cpuName = isX64(system) ? "x86-64" : "apple-m1";
     std::string features;
     if (cpu == "native") {
         cpuName = llvm::sys::getHostCPUName().str();
@@ -87,7 +94,7 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(TargetSystem system, in
     std::unique_ptr<llvm::TargetMachine> machine(
         target->createTargetMachine(triple, cpuName, features, options, llvm::Reloc::PIC_, std::nullopt, codeGenLevel(optLevel)));
     if (!machine) {
-        error = "could not create an x86-64 target machine";
+        error = "could not create a target machine for " + triple.str();
     }
     return machine;
 }
@@ -155,6 +162,10 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     module.setTargetTriple(llvm::Triple(targetTriple(target)));
     module.setDataLayout(machine->createDataLayout());
 
+    if (target == TargetSystem::macos) {
+        codegen::dropComdats(module);
+    }
+
     if (verifyIr) {
         begin("checking the IR");
         std::string verifyMessage;
@@ -170,6 +181,12 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     }
 
     begin("machine code");
+    if (target == TargetSystem::macos) {
+        codegen::splitSmallArguments(module);
+        if (optLevel == 0) {
+            codegen::alignLocalsInCode(module);
+        }
+    }
     std::error_code ec;
     llvm::raw_fd_ostream out(objectPath, ec, llvm::sys::fs::OF_None);
     if (ec) {
@@ -179,7 +196,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     llvm::raw_svector_ostream objectStream(object);
     llvm::legacy::PassManager passes;
     if (machine->addPassesToEmitFile(passes, objectStream, nullptr, llvm::CodeGenFileType::ObjectFile)) {
-        return std::string("the x86-64 target cannot emit object files");
+        return "the target " + std::string(targetTriple(target)) + " cannot emit object files";
     }
     passes.run(module);
     // By what the module has: IR from a file may have been written with -g.
@@ -233,7 +250,9 @@ std::optional<std::string> writeStaticLibrary(TargetSystem target, const std::st
         member->MemberName = memberName;
         members.push_back(std::move(*member));
     }
-    const llvm::object::Archive::Kind kind = target == TargetSystem::windows ? llvm::object::Archive::K_COFF : llvm::object::Archive::K_GNU;
+    const llvm::object::Archive::Kind kind = target == TargetSystem::windows ? llvm::object::Archive::K_COFF
+                                            : target == TargetSystem::macos ? llvm::object::Archive::K_DARWIN
+                                                                            : llvm::object::Archive::K_GNU;
     if (llvm::Error error = llvm::writeArchive(libraryPath, members, llvm::SymtabWritingMode::NormalSymtab, kind, true, false)) {
         return "cannot write '" + libraryPath + "': " + llvm::toString(std::move(error));
     }

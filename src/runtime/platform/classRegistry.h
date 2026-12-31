@@ -17,6 +17,20 @@ inline const BobClass* const* last() { return bobClassRegistryEnd; }
 
 }
 
+#elif defined(__APPLE__)
+
+// Mach-O: the linker defines these around the section `__DATA,__bobcls` of each image, and makes them equal when
+// it has no such section.
+extern "C" const BobClass* const bobClassRegistryStart[] __asm("section$start$__DATA$__bobcls");
+extern "C" const BobClass* const bobClassRegistryEnd[] __asm("section$end$__DATA$__bobcls");
+
+namespace bob::runtime::classRegistry {
+
+inline const BobClass* const* first() { return bobClassRegistryStart; }
+inline const BobClass* const* last() { return bobClassRegistryEnd; }
+
+}
+
 #else
 
 // ELF: the linker defines these around the section `bobcls`. Weak, as a program without such classes has no

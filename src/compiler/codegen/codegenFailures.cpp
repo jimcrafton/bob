@@ -289,8 +289,12 @@ void Generator::emitDefer(const DeferStmt* defer, const FailingExit* failing)
     const FailingExit* saved = failingExit_;
     failingExit_ = nullptr;
     size_t mark = temporaries_.size();
+    const bool isApart = openCopyScope(literal);
     emitStatements(literal->statements);
     flushTemporaries(mark);
+    if (isApart) {
+        closeScope();
+    }
     failingExit_ = saved;
     ensureLiveBlock();
 }

@@ -36,7 +36,7 @@ using sema::TypeKind;
 struct CPassing {
     enum class Kind : uint8_t {
         direct,    // in its own LLVM type
-        asInteger, // a record of 1, 2, 4 or 8 bytes, as an integer of that size
+        coerced,   // a record whose bytes travel as `type`: an integer, or on arm64 also a few integers or reals
         indirect,  // any other record: a pointer to a copy (for a result: a hidden sret pointer)
     };
     Kind kind = Kind::direct;
@@ -53,6 +53,8 @@ struct CSignature {
     // A C variadic function: how many parameters are fixed (-1: all of them). The others
     // get C's default promotions (small integers and bool to int, real32 to double).
     int fixed = -1;
+    // Apple's arm64: integers under 32 bits are widened by the caller, or for a result by the callee.
+    bool widensIntegers = false;
 };
 
 // Stores of large aggregate values become memset/memcpy/memmove (codegenAggregates.cpp).
@@ -118,6 +120,9 @@ private:
     // Entering (after openScope) and leaving a scope: its variables are visible only in its code.
     void openDebugScope();
     void closeDebugScope(llvm::DIScope* closed);
+    // For code that's emitted once for each way it's reached, as a `defer`'s: a scope of its own in DWARF, as lldb sets a
+    // breakpoint on a line once for each scope. True when it opened one, for closeScope to close.
+    bool openCopyScope(const Node* node);
     // Tells the debugger where `local` lives, visible in the current scope.
     void describeLocal(const sema::LocalInfo* local);
     // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
@@ -138,6 +143,8 @@ private:
     llvm::DIType* debugObject(const Type* type);
     llvm::DIType* debugContainer(const Type* type);
     llvm::DIType* debugBitSet(const Type* type);
+    llvm::DIType* debugClassOf(const Type* type);
+    llvm::DIType* debugNumber(const std::string& name, uint64_t bits, unsigned encoding);
     void describeClasses();
     struct DebugField {
         std::string name;
@@ -403,6 +410,7 @@ private:
     llvm::Value* widen(llvm::Value* value, const Type* from, const Type* to);
     llvm::Value* emitAddress(const Node* expression);
     void emitSharedEntry();
+    void emitMacosImageStart();
     void applyDllStorage(const Unit* unit);
     // `@[bits: n]` fields: the value from its unit, and the unit with a new value put in.
     llvm::Value* extractBits(llvm::Value* unit, const sema::FieldInfo* field);
@@ -541,6 +549,8 @@ private:
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----
     CPassing cPassing(const Type* type);
+    CPassing cPassingArm64(const Type* type);
+    llvm::AllocaInst* cSlot(const Type* type, const CPassing& passing, const char* name);
     CSignature cSignature(const std::vector<const Type*>& params, const Type* result, int fixed = -1);
     llvm::Value* promoteVariadic(llvm::Value* value, const Type* type);
     void applyCAttributes(llvm::Function* function, const CSignature& signature);

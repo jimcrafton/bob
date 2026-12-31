@@ -245,6 +245,7 @@ void Analyzer::run(const Unit* unit)
     resolvePendingDefers(nullptr, false);
     checkFailingMessages();
     checkUnbuildable();
+    checkCTypes();
     describeHiddenSubclasses();
     checkExports(unit);
     checkReflector(unit);
@@ -2564,12 +2565,9 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
             error(block->result, "sema.notCType", "a C function returns a C type, not '" + typeName(result) + "'" + cTypeHint(result));
             return types_.error();
         }
-        bool refused = refuseLinuxCType(block->result, result);
+        noteCType(block->result, result);
         for (size_t i = 0; i < params.size(); ++i) {
-            refused = refuseLinuxCType(block->params[i], params[i]) || refused;
-        }
-        if (refused) {
-            return types_.error();
+            noteCType(block->params[i], params[i]);
         }
         return types_.cFunction(std::move(params), result);
     }
@@ -2720,7 +2718,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         }
         else if (type != types_.error() && !cString) {
             const bool isVariadic = message->cVariadicFixed >= 0 && i >= static_cast<size_t>(message->cVariadicFixed);
-            valid = !refuseLinuxCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic) && valid;
+            noteCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic);
         }
     }
     const Type* result = message->returnType;
@@ -2729,7 +2727,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         valid = false;
     }
     else if (result != types_.error() && result->kind != TypeKind::voidType) {
-        valid = !refuseLinuxCType(decl->returnType, result) && valid;
+        noteCType(decl->returnType, result);
     }
     message->externC = true;
     message->cSymbol = symbol;
@@ -2740,7 +2738,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
 
 namespace {
 
-// Whether C code given a `type` can reach a record with bit-fields, which Linux lays out in another way.
+// Whether C code given a `type` can reach a record with bit-fields, which Linux and macOS lay out in another way.
 bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
 {
     type = canonical(type);
@@ -2771,31 +2769,82 @@ bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
 
 }
 
-// Until Linux's rules for records and small integers are built and tested, a signature that needs them
-// is an error, not code that passes garbage (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14).
-bool Analyzer::refuseLinuxCType(const Node* node, const Type* type, bool isVariadic)
+// Whether a vector is stored somewhere in a `type`.
+static bool holdsVector(const Type* type)
 {
-    if (options_.target != TargetSystem::linuxGnu || node == nullptr || type == nullptr) {
+    type = canonical(type);
+    switch (type->kind) {
+    case TypeKind::vector:
+        return true;
+    case TypeKind::fixedArray:
+        return holdsVector(type->inner);
+    case TypeKind::record:
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(), [](const FieldInfo& field) { return holdsVector(field.type); });
+    case TypeKind::payloadEnum:
+        return std::any_of(type->enumInfo->members.begin(), type->enumInfo->members.end(),
+                           [](const auto& member) { return member.payload != nullptr && holdsVector(member.payload); });
+    default:
         return false;
     }
-    const Type* passed = canonical(type);
-    std::set<const RecordInfo*> seen;
-    std::string what;
-    if (passed->kind == TypeKind::record || passed->kind == TypeKind::payloadEnum) {
-        what = "a record by value";
+}
+
+// A signature bob can't pass as C does is an error, not code that passes garbage. On Linux that's all records and
+// small integers until its rules are built (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14); on macOS, where
+// they are, only a record laid out in another way there, one C can't have, or one that clang itself passes wrongly.
+void Analyzer::checkCTypes()
+{
+    std::set<std::pair<uint32_t, uint32_t>> reported;   // a type may be read more than once
+    for (const CTypeUse& use : cTypeUses_) {
+        const Type* passed = canonical(use.type);
+        std::set<const RecordInfo*> seen;
+        const bool hasBitFields = reachesBitFields(passed, seen);
+        std::string problem;
+        if (*options_.target == TargetSystem::macos) {
+            if (passed->kind == TypeKind::record && sizeOf(passed) == 0) {
+                problem = "', an empty record, can't be in a C function's signature on macos";
+            }
+            else if (hasBitFields) {
+                problem = "', a record with bit-fields, can't be in a C function's signature on macos: C lays bit-fields out in another way there; "
+                          "use an integer and its bits";
+            }
+            else if (use.isVariadic && holdsVector(passed)) {
+                // clang (23.1, and Apple's 21) writes these at another place than its va_arg reads.
+                problem = "', a record with vectors, can't be a variadic argument on macos: C compilers there don't agree on where it goes; pass a pointer to it";
+            }
+        }
+        else if (passed->kind == TypeKind::record || passed->kind == TypeKind::payloadEnum) {
+            problem = "', a record by value";
+        }
+        else if (hasBitFields) {
+            problem = "', a record with bit-fields";
+        }
+        else if ((passed->kind == TypeKind::integer || passed->kind == TypeKind::enumType || passed->kind == TypeKind::ioPort) && sizeOf(passed) < 4 &&
+                 !use.isVariadic) {
+            problem = "', an integer smaller than 32 bits";   // C's promotion widens a variadic one
+        }
+        if (problem.empty() || !reported.insert({static_cast<uint32_t>(use.range.begin), use.range.copy}).second) {
+            continue;
+        }
+        if (*options_.target == TargetSystem::macos) {
+            error(use.range, "sema.unsupported", "'" + typeName(use.type) + problem);
+        }
+        else {
+            unsupported(use.range, "'" + typeName(use.type) + problem + " in a C function's signature on " + targetName(*options_.target) + ",", "step 4 of the Linux port");
+        }
     }
-    else if (reachesBitFields(passed, seen)) {
-        what = "a record with bit-fields";
+}
+
+// A type in a C signature is checked last: a signature is read before the records in it have their fields.
+void Analyzer::noteCType(const Node* node, const Type* type, bool isVariadic)
+{
+    if (options_.target.value_or(TargetSystem::windows) == TargetSystem::windows || node == nullptr || type == nullptr) {
+        return;
     }
-    else if ((passed->kind == TypeKind::integer || passed->kind == TypeKind::enumType || passed->kind == TypeKind::ioPort) && sizeOf(passed) < 4 &&
-             !isVariadic) {
-        what = "an integer smaller than 32 bits";   // C's promotion widens a variadic one
+    SourceRange range = node->range;
+    if (range.copy == 0 && lookupCopy_ != nullptr) {
+        range.copy = lookupCopy_->number;
     }
-    else {
-        return false;
-    }
-    unsupported(node, "'" + typeName(type) + "', " + what + " in a C function's signature on linux,", "step 4 of the Linux port");
-    return true;
+    cTypeUses_.push_back({range, type, isVariadic});
 }
 
 bool Analyzer::requireValueType(const Node* node, const Type* type)

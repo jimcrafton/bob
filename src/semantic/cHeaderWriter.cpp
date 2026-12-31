@@ -31,7 +31,7 @@ bool isOwnExport(const MessageInfo& message)
 
 class CHeaderWriter {
 public:
-    CHeaderWriter(const ast::Unit* unit, const SemanticModel& model) : unit_(unit), model_(model) {}
+    CHeaderWriter(const ast::Unit* unit, const SemanticModel& model, TargetSystem target) : unit_(unit), model_(model), target_(target) {}
 
     std::string run()
     {
@@ -55,10 +55,10 @@ public:
         }
 
         std::ostringstream out;
-        out << "/* The C interface of " << unit_->name << ".dll, written by bobc from " << unit_->name
+        out << "/* The C interface of " << sharedLibraryName(target_, unit_->name) << ", written by bobc from " << unit_->name
             << ".bob. Don't edit it: rebuild the DLL instead. */\n"
             << "#pragma once\n\n#include <stdbool.h>\n#include <stdint.h>\n\n"
-            << "#ifndef " << api << "\n#define " << api << " __declspec(dllimport)\n#endif\n"
+            << "#ifndef " << api << "\n#define " << api << (target_ == TargetSystem::windows ? " __declspec(dllimport)" : "") << "\n#endif\n"
             << "#ifdef __cplusplus\n#define BOB_ALIGN(n) alignas(n)\nextern \"C\" {\n#else\n#define BOB_ALIGN(n) _Alignas(n)\n#endif\n\n"
             << types_.str() << (types_.str().empty() ? "" : "\n") << functions.str()
             << "\n#ifdef __cplusplus\n}\n#endif\n";
@@ -227,6 +227,7 @@ private:
 
     const ast::Unit* unit_;
     const SemanticModel& model_;
+    TargetSystem target_;
     std::ostringstream types_;
     std::set<const void*> declared_;
     std::map<const Type*, std::string> functionNames_;
@@ -235,9 +236,9 @@ private:
 
 }
 
-std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model)
+std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model, TargetSystem target)
 {
-    CHeaderWriter writer(unit, model);
+    CHeaderWriter writer(unit, model, target);
     return writer.run();
 }
 
