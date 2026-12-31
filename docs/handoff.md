@@ -3,9 +3,10 @@
 Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
 
 ## State
-- `main` at `476aaca`, committed and pushed. Nothing is half done.
+- `main` at `d579f1c`, committed and pushed. Nothing is half done.
+- `linux-port` is merged into `main` (`19f5782`): the Linux port's steps 0 to 3, LX-01 to LX-11, are done.
 - Phase 33 is under way. Done: P33-01 (`sema.unusedLocal`, `_ := …`), P33-10 (`--warnings-as-errors`), P33-02 (`sema.alwaysTraps`).
-- Last checks (2026-12-30): bobTests 1449/1449 debug and release, bobToolingTests 157/157 on Windows and Linux, `tools/check.py --quick` passes. The glibc 2.34 check was skipped, as that machine has no Docker in WSL.
+- Last checks (2026-12-30, on the merged code): bobTests has 1496 tests, debug and release. With QEMU and the bundled Python missing, 5 of them are skipped and the rest pass. bobToolingTests 157/157 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
 
 ## What comes next, in the user's order
 One task at a time; stop and report after each.
@@ -17,7 +18,7 @@ One task at a time; stop and report after each.
 5. **P33-09**: the warning for a stored block that holds `self`.
 6. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
-**Waiting until the user says that linux-port is merged into `main`:** TG-01, TG-02, TG-04 and TG-06. Before building them, go through TD2 to TD6 of `bob-proposal-target-and-build-options.md` one at a time, with a recommendation each. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function. After those, LX-08 onward, once the user confirms it.
+**No longer waiting, as linux-port is merged:** TG-01, TG-02, TG-04 and TG-06. Ask the user where they go in the order above. Before building them, go through TD2 to TD6 of `bob-proposal-target-and-build-options.md` one at a time, with a recommendation each. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function. After those, LX-12 onward (LX-12 needs TG-04), once the user confirms it.
 
 ## Already decided for phase 33
 In `design.md` §13, "Phase 33 decisions". What was found while preparing them:
@@ -40,5 +41,6 @@ In `design.md` §13, "Phase 33 decisions". What was found while preparing them:
 - **Run the tests in parts** to save time: `GTEST_TOTAL_SHARDS=8` and `GTEST_SHARD_INDEX=0` to `7`, one `bobTests.exe` for each. Check that every part prints its total: one that crashes prints no failure, only no total.
 - After a change to the runtime's source, `LinuxRuntime.IsUpToDate` fails until the Linux runtime is rebuilt: `python tools/check.py --linux --quick`. P33-03 and P33-04 will need that.
 - Don't edit sources or CMake files while `check.py` runs.
+- LLVM somewhere other than the presets' `D:/code`: set `BOB_LLVM_ROOT` and `BOB_LLVM_DEBUG_ROOT` (`building.md`). A Visual Studio that was already open doesn't see them; an untracked `CMakeUserPresets.json` that sets `BOB_LLVM_ROOT` works without a restart. LLVM has to be built with `clang;lld`, as `bobimport` needs libclang.
 - `bobc --syntax-only` only parses. To see the analyzer's warnings without linking, use `bobc --dump-llvm`.
 - For checks that work out values, comparing with the previous `bobc` on random expressions found two gaps and a false alarm that the written tests had missed.
