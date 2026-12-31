@@ -33,10 +33,10 @@ std::filesystem::path absolutePath(const SourceFile& source)
 
 }
 
-DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, bool dwarf)
-    : module_(module), model_(model), source_(source), builder_(module), optimized_(optimized), dwarf_(dwarf)
+DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, TargetSystem target)
+    : module_(module), model_(model), source_(source), builder_(module), optimized_(optimized), target_(target)
 {
-    if (dwarf) {
+    if (isDwarf()) {
         module.addModuleFlag(llvm::Module::Max, "Dwarf Version", 5);
     }
     else {
@@ -51,12 +51,26 @@ DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, con
     llvm::MD5::MD5Result digest;
     hash.final(digest);
     llvm::SmallString<32> digestText = digest.digest();
-    file_ = builder_.createFile(utf8FromPath(path.filename()), utf8FromPath(path.parent_path()),
+    file_ = builder_.createFile(utf8FromPath(path.filename()), folderOf(path),
                                 llvm::DIFile::ChecksumInfo<llvm::StringRef>(llvm::DIFile::CSK_MD5, digestText));
 
     // CodeView has no code for bob, and LLVM writes a language it doesn't know as MASM. As C++,
-    // debuggers use their C++ expression evaluator, which Natvis needs too. DWARF is as C++ for the same evaluator.
-    builder_.createCompileUnit(llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C_plus_plus), file_, "bobc", optimized, "", 0);
+    // debuggers use their C++ expression evaluator, which Natvis needs too. DWARF's debuggers don't know bob either.
+    // gdb warns of LLVM's table of DWARF names, and debuggers make their own. gdb takes LLVM's word
+    // for where a function's body starts only from a producer that starts with "clang ", so rustc's does too.
+    const auto names = isDwarf() ? llvm::DICompileUnit::DebugNameTableKind::None : llvm::DICompileUnit::DebugNameTableKind::Default;
+    builder_.createCompileUnit(llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C_plus_plus), file_, isDwarf() ? "clang LLVM (bobc)" : "bobc", optimized, "", 0, "",
+                               llvm::DICompileUnit::DebugEmissionKind::FullDebug, 0, true, false, names);
+}
+
+// DWARF's debuggers separate folders at `/` only.
+std::string DebugInfo::folderOf(const std::filesystem::path& path) const
+{
+    std::string folder = utf8FromPath(path.parent_path());
+    if (isDwarf()) {
+        std::replace(folder.begin(), folder.end(), '\\', '/');
+    }
+    return folder;
 }
 
 // Without a hash: all this unit read of the file is what its interface carries.
@@ -69,13 +83,13 @@ llvm::DIFile* DebugInfo::file(SourceRange at)
     llvm::DIFile*& file = otherFiles_[source];
     if (file == nullptr) {
         const std::filesystem::path path = absolutePath(*source);
-        file = builder_.createFile(utf8FromPath(path.filename()), utf8FromPath(path.parent_path()));
+        file = builder_.createFile(utf8FromPath(path.filename()), folderOf(path));
     }
     return file;
 }
 
 void DebugInfo::describe(llvm::Function* function, const std::string& name, SourceRange at, bool artificial,
-                         llvm::DISubroutineType* signature)
+                         llvm::DISubroutineType* signature, std::optional<SourceRange> body)
 {
     uint32_t line = this->line(at);
     llvm::DISubprogram::DISPFlags flags = llvm::DISubprogram::SPFlagDefinition;
@@ -94,10 +108,12 @@ void DebugInfo::describe(llvm::Function* function, const std::string& name, Sour
     }
     // Scoped to the file, blocks too: LLVM puts an enclosing function's name in front of a CodeView
     // name ("A>>b:::[]"), so a block's name says which message it's in instead.
-    // DWARF has the name in place of the symbol, which is what lldb shows and looks up.
+    // DWARF doesn't have the symbol, which debuggers would show rather than bob's name. On macOS it has the name twice: lldb
+    // shows that as it is, without types. On Linux lldb finds no function by a name it has twice.
+    const llvm::StringRef symbol = !isDwarf() ? function->getName() : target_ == TargetSystem::macos ? llvm::StringRef(name) : llvm::StringRef();
     // LLVM puts the scope line on the frame setup, where no variable can be read yet.
-    function->setSubprogram(
-        builder_.createFunction(file(at), name, dwarf_ ? llvm::StringRef(name) : function->getName(), file(at), line, signature, dwarf_ ? 0 : prologueLine, nodeFlags, flags));
+    function->setSubprogram(builder_.createFunction(file(at), name, symbol, file(at), line, signature,
+                                                    isDwarf() ? this->line(body.value_or(at)) : codeViewPrologueLine, nodeFlags, flags));
 }
 
 llvm::DebugLoc DebugInfo::at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope) const
@@ -116,7 +132,7 @@ llvm::DILocalVariable* DebugInfo::variable(llvm::DIScope* scope, const std::stri
                                            bool artificial)
 {
     // lldb leaves out what is artificial, and `self` is worth showing.
-    llvm::DINode::DIFlags flags = artificial && !dwarf_ ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
+    llvm::DINode::DIFlags flags = artificial && !isDwarf() ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
     // Preserved when optimizing: the debugger lists it as optimized out rather than not at all.
     if (argument != 0) {
         return builder_.createParameterVariable(scope, name, argument, scope->getFile(), line, type, optimized_, flags);
@@ -164,7 +180,7 @@ void DebugInfo::finish()
                     instruction.setDebugLoc(llvm::DebugLoc());
                 }
                 else if (!instruction.getDebugLoc() && !llvm::isa<llvm::AllocaInst>(instruction)) {
-                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), hidden(), 0, scope));
+                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), hiddenLine(), 0, scope));
                 }
             }
         }
@@ -207,8 +223,8 @@ llvm::Error hidePrologues(llvm::MutableArrayRef<char> object)
                     for (uint64_t i = 0; i < count && block + 12 + (i + 1) * 8 <= end; ++i) {
                         char* const entry = data + block + 12 + i * 8 + 4;
                         const uint32_t line = read32le(entry);
-                        if ((line & llvm::codeview::LineInfo::StartLineMask) == DebugInfo::prologueLine) {
-                            write32le(entry, (line & ~llvm::codeview::LineInfo::StartLineMask) | DebugInfo::hiddenLine);
+                        if ((line & llvm::codeview::LineInfo::StartLineMask) == DebugInfo::codeViewPrologueLine) {
+                            write32le(entry, (line & ~llvm::codeview::LineInfo::StartLineMask) | DebugInfo::codeViewHiddenLine);
                         }
                     }
                     block += std::max(blockSize, 12u);

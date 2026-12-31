@@ -60,6 +60,14 @@ target_include_directories(bobrt PRIVATE
     "${bobRuntime}/include" "${bobShared}" "${bobRuntime}/core" "${bobRuntime}/platform"
 )
 set_target_properties(bobrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+# The debuggers' script: linuxStart.S has it for gdb, and lldb takes the file (docs/debugging.md).
+set(bobDebugScript "${bobShared}/bobDebug.py")
+set_source_files_properties("${bobRuntime}/platform/linux/linuxStart.S" PROPERTIES OBJECT_DEPENDS "${bobDebugScript}")
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/lib/bobDebug.py"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${bobDebugScript}" "${CMAKE_BINARY_DIR}/lib/bobDebug.py"
+    DEPENDS "${bobDebugScript}"
+)
+add_custom_target(bobDebugScriptCopy ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/bobDebug.py")
 # As the Windows runtime is built (/GS- /GR- /EHs-c- /Zc:threadSafeInit-): no stack cookies, RTTI,
 # exceptions or guarded statics, which would all need the C++ runtime. Loops that count a string's bytes
 # stay loops, as the stub libc has no strlen. A section each, so a link drops what the program doesn't use.

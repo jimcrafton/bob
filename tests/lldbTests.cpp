@@ -1,5 +1,5 @@
 // `bobc -g` on macOS, under lldb: what debugInfoTests.cpp and debuggerTests.cpp check on Windows, with the same programs.
-// lldb runs each test's commands in one go (docs/debugging.md, "With lldb").
+// lldb runs each test's commands in one go (docs/debugging.md, "On Linux and macOS").
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
 
@@ -319,7 +319,7 @@ TEST_F(Lldb, ShowsBuiltInTypes)
         {"noAges", "(dictionary<string, int32>) noAges = {count = 0} {}"},
         {"codes", "(hashtable<int64, string>) codes = {count = 1} {\n  [0] = 404 = \"missing\"\n}"},
         {"seen", "(set<int32>) seen = {count = 1} {\n  [0] = 7\n}"},
-        {"suits", "(set<Suit>) suits = clubs | hearts"},
+        {"suits", "(set<Suit>) suits = clubs | hearts (0x5)"},
         {"maybe", "(optional<int32>) maybe = 6"},
         {"nothing", "(optional<int32>) nothing = nil"},
         {"maybeText", "(optional<string>) maybeText = \"yes\""},

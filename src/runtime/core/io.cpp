@@ -160,7 +160,43 @@ int64_t bobFileSize(int64_t handle, int32_t* error)
 
 namespace {
 
-// The whole file into `data` (room for its size, from `allocate`); the bytes read, or -1.
+// For a file that says it has no bytes: an empty one, but also those Linux makes up as they're read (/proc),
+// pipes and devices. Reads to the end, then as readWhole.
+template <typename Allocate>
+int64_t readToEnd(int64_t handle, int32_t* error, const Allocate& allocate)
+{
+    uint8_t start[512];
+    uint8_t* bytes = start;
+    uint64_t room = sizeof(start);
+    uint64_t got = 0;
+    int64_t n = 0;
+    while ((n = platformFileRead(handle, bytes + got, room - got, error)) > 0) {
+        got += static_cast<uint64_t>(n);
+        if (got < room) {
+            continue;
+        }
+        uint8_t* grown = static_cast<uint8_t*>(bytes == start ? platformAllocate(room * 8) : platformReallocate(bytes, room * 2));
+        if (grown == nullptr) {
+            bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
+        }
+        if (bytes == start) {
+            copyBytes(grown, start, got);
+            room *= 8;
+        } else {
+            room *= 2;
+        }
+        bytes = grown;
+    }
+    if (n == 0 && got > 0) {
+        copyBytes(allocate(got), bytes, got);
+    }
+    if (bytes != start) {
+        platformFree(bytes);
+    }
+    return n < 0 ? -1 : static_cast<int64_t>(got);
+}
+
+// The whole file into what `allocate` gives for a number of bytes, if there are any; the bytes read, or -1.
 template <typename Allocate>
 int64_t readWhole(const BobStr* path, int32_t* error, const Allocate& allocate)
 {
@@ -173,8 +209,13 @@ int64_t readWhole(const BobStr* path, int32_t* error, const Allocate& allocate)
         platformFileClose(handle);
         return -1;
     }
+    if (size == 0) {
+        const int64_t all = readToEnd(handle, error, allocate);
+        platformFileClose(handle);
+        return all;
+    }
     uint64_t room = static_cast<uint64_t>(size);
-    uint8_t* data = room > 0 ? allocate(room) : nullptr;
+    uint8_t* data = allocate(room);
     uint64_t got = 0;
     while (got < room) {
         int64_t n = platformFileRead(handle, data + got, room - got, error);

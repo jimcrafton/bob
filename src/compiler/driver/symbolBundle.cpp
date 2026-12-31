@@ -13,8 +13,8 @@ namespace bob::driver {
 
 namespace {
 
-constexpr char lldbScript[] =
-#include "lldbScript.inc"
+constexpr char debugScript[] =
+#include "bobDebugScript.inc"
     ;
 
 // lldb runs the script named after the image, where these characters are underscores.
@@ -48,7 +48,7 @@ std::optional<std::string> writeSymbolBundle(const std::string& imagePath, const
     std::filesystem::create_directories(folder, failed);
     const std::filesystem::path path = folder / scriptName(pathFromUtf8(imagePath));
     std::ofstream file(path, std::ios::binary);
-    file << lldbScript;
+    file << debugScript;
     file.close();
     if (!file) {
         return "cannot write '" + utf8FromPath(path) + "'";

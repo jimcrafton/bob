@@ -30,7 +30,7 @@ flowchart LR
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
 | 4. C calls: records by value, small integers | LX-12 to LX-14 | **next** |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
-| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | not started |
+| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | ✅ LX-20, DWARF for freestanding programs, was tried and not built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)) |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
 
 **What a Linux program can and can't do today:**
@@ -43,10 +43,11 @@ flowchart LR
 | Modules | work as static libraries; each is compiled for one system (`sema.otherTarget`) |
 | `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
 | Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
-| `@[links:]`, `--dll`, `Library load:`, `-g` | refused by `bobc`, with the task that brings them |
+| `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux-and-macos)) |
+| `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, with the task that brings them |
 | Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
 
-**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 204 of the 205 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 205 of the 206 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 
 To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part).
 

@@ -61,10 +61,18 @@ add_library(bobCompiler STATIC
     "${bobCompilerIdSource}"
 )
 
-# symbolBundle.cpp writes this script; as a string literal here.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver/lldbScript.py")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/driver/lldbScript.py" bobLldbScript)
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/lldbScript.inc" CONTENT "R\"PY(@bobLldbScript@)PY\"\n" @ONLY)
+# symbolBundle.cpp writes this script; as string literals here, since MSVC takes 16 KB in one.
+set(bobDebugScript "${PROJECT_SOURCE_DIR}/src/shared/bobDebug.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bobDebugScript}")
+file(READ "${bobDebugScript}" bobDebugRest)
+set(bobDebugLiterals "")
+while(NOT bobDebugRest STREQUAL "")
+    string(SUBSTRING "${bobDebugRest}" 0 8000 bobDebugPart)
+    string(APPEND bobDebugLiterals "R\"PY(${bobDebugPart})PY\"\n")
+    string(LENGTH "${bobDebugPart}" bobDebugPartLength)
+    string(SUBSTRING "${bobDebugRest}" ${bobDebugPartLength} -1 bobDebugRest)
+endwhile()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bobDebugScript.inc" CONTENT "@bobDebugLiterals@" @ONLY)
 target_include_directories(bobCompiler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_include_directories(bobCompiler PUBLIC

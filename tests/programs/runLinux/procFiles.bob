@@ -1,0 +1,41 @@
+# expect-exit: 0
+# Files that Linux makes up as they're read say their size is 0 (/proc) or 4096 (/sys): they're read to the end.
+program procFiles, 0.1.0
+{
+    msg main: (args: array) -> int32 {
+        # Longer than the first piece that's read.
+        status := File readText: "/proc/self/status" ifFailed { return 1; };
+        check that: (status startsWith: "Name:\t") and status bytes count > 600;
+        check that: (status includesSubstring: "\nThreads:\t");
+        # Its last line, so nothing is missing.
+        check that: (status includesSubstring: "\nnonvoluntary_ctxt_switches:\t");
+        check that: (status endsWith: "\n");
+
+        # Shorter than the first piece, and a string that's short enough to have no buffer.
+        kind := File readText: "/proc/sys/kernel/ostype" ifFailed { return 2; };
+        check that: kind = "Linux\n";
+        bytes := File readBytes: "/proc/sys/kernel/ostype" ifFailed { return 3; };
+        check that: bytes count = 6 and (bytes at: 0) = 76 and (bytes at: 5) = 10;
+
+        # Longer than the buffer's first size, so it grows: a line for each symbol the kernel has.
+        symbols := File readBytes: "/proc/kallsyms" ifFailed { return 4; };
+        check that: symbols count > 100000 and (symbols at: symbols count - 1) = 10;
+
+        # /sys says 4096 bytes and has fewer.
+        online := File readText: "/sys/devices/system/cpu/online" ifFailed { return 5; };
+        check that: (online startsWith: "0") and (online endsWith: "\n") and online bytes count < 100;
+
+        # Empty is still empty, a file that can't be read still fails, and text is still checked.
+        nothing := File readText: "/dev/null" ifFailed { return 6; };
+        none := File readBytes: "/dev/null" ifFailed { return 7; };
+        check that: nothing = "" and none count = 0;
+        why := IoError closed;
+        File readText: "/proc/self/mem" ifFailed { [e] why := e; };
+        check that: why = IoError other;
+
+        file := File open: "/proc/self/status" mode: FileMode read ifFailed { return 8; };
+        size := file size ifFailed { return 9; };
+        check that: size = 0;
+        return 0;
+    }
+}

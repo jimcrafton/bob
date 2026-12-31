@@ -2,6 +2,7 @@
 
 #include "semanticModel.h"
 #include "source/sourceFile.h"
+#include "target.h"
 
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/DenseMap.h>
@@ -11,27 +12,35 @@
 #include <llvm/Support/Error.h>
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 
 namespace bob::codegen::detail {
 
-// `bobc -g`: the module's debug metadata, which LLVM writes as CodeView, or for macOS as DWARF (docs/debugging.md).
+// `bobc -g`: the module's debug metadata (docs/debugging.md). LLVM writes it as CodeView for Windows, with Natvis to show
+// values, and as DWARF for Linux and macOS, with bobDebug.py. Most of it is the same for both; what isn't asks isDwarf.
 class DebugInfo {
 public:
-    DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, bool dwarf);
+    DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, TargetSystem target);
 
     // Describes `function` as compiled from the source at `at`, under the name a debugger shows.
-    // `artificial`: bobc made it, but it has source lines worth showing. `signature`: null for none.
-    void describe(llvm::Function* function, const std::string& name, SourceRange at, bool artificial, llvm::DISubroutineType* signature);
+    // `artificial`: bobc made it, but it has source lines worth showing. `signature`: null for none. `body`: where its
+    // code starts, if that's not `at`.
+    void describe(llvm::Function* function, const std::string& name, SourceRange at, bool artificial, llvm::DISubroutineType* signature,
+                  std::optional<SourceRange> body);
 
-    // For code a debugger never stops in. MSVC writes this line for that, and LLVM leaves it out of the line
-    // table. But at a function's start it has to be there: stepping into code without a line stops on its first
-    // instruction. So a prologue has a line of its own, which hidePrologues replaces in the object.
-    static constexpr unsigned hiddenLine = 0xFEEFEE;
-    static constexpr unsigned prologueLine = hiddenLine - 1;
-    // DWARF has line 0 for both, and marks where a function's prologue ends.
-    unsigned hidden() const { return dwarf_ ? 0 : hiddenLine; }
-    unsigned prologue() const { return dwarf_ ? 0 : optimized_ ? hiddenLine : prologueLine; }
+    // For code a debugger never stops in.
+    // CodeView: MSVC writes this line for that, and LLVM leaves it out of the line table. But at a function's
+    // start it has to be there: stepping into code without a line stops on its first instruction. So a prologue
+    // has a line of its own, which hidePrologues replaces in the object.
+    static constexpr unsigned codeViewHiddenLine = 0xFEEFEE;
+    static constexpr unsigned codeViewPrologueLine = codeViewHiddenLine - 1;
+    // DWARF: line 0, for a prologue too. The function itself starts on the line it's declared on, a block on its first
+    // statement's, and the line table says where the body starts.
+    unsigned hiddenLine() const { return isDwarf() ? 0 : codeViewHiddenLine; }
+    unsigned prologueLine() const { return isDwarf() ? 0 : codeViewPrologueLine; }
+    bool isDwarf() const { return target_ != TargetSystem::windows; }
 
     // The location of the start of `at` in `function`, or in `scope` inside it; none when the function isn't described.
     llvm::DebugLoc at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope = nullptr) const;
@@ -50,13 +59,13 @@ public:
     llvm::DIFile* file(SourceRange at);
     uint32_t line(SourceRange at) const { return sema::placeOf(model_, &source_, at).at.line; }
     bool optimized() const { return optimized_; }
-    bool dwarf() const { return dwarf_; }
 
     // Once every function is emitted: a function that isn't described (glue) keeps no locations,
     // so a debugger steps over it, and every instruction of a described one has a location.
     void finish();
 
 private:
+    std::string folderOf(const std::filesystem::path& path) const;
     void orderBlocks(llvm::Function& function);
 
     llvm::Module& module_;
@@ -66,11 +75,11 @@ private:
     llvm::DIFile* file_ = nullptr;
     llvm::DenseMap<const SourceFile*, llvm::DIFile*> otherFiles_;
     bool optimized_ = false;
-    bool dwarf_ = false;
+    TargetSystem target_;
     llvm::DenseMap<const llvm::BasicBlock*, size_t> blockOrder_;
 };
 
-// Makes every prologueLine in the CodeView line tables of a COFF object hiddenLine.
+// Makes every codeViewPrologueLine in the line tables of a COFF object codeViewHiddenLine.
 llvm::Error hidePrologues(llvm::MutableArrayRef<char> object);
 
 }

@@ -27,14 +27,15 @@ std::string Generator::debugName(const sema::MessageInfo* message) const
 }
 
 void Generator::describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial,
-                                 llvm::DISubroutineType* signature)
+                                 llvm::DISubroutineType* signature, std::optional<SourceRange> body)
 {
     if (debug_ == nullptr) {
         return;
     }
-    debug_->describe(function, name, at, artificial, signature);
+    debug_->describe(function, name, at, artificial, signature, body);
     // Optimized code has no prologue of its own to hide, and an inlined one's lines can't be rewritten.
-    builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, debug_->prologue(), 0, function->getSubprogram()));
+    const unsigned line = debug_->optimized() ? debug_->hiddenLine() : debug_->prologueLine();
+    builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, line, 0, function->getSubprogram()));
 }
 
 void Generator::locateNowhere()
@@ -43,7 +44,7 @@ void Generator::locateNowhere()
         return;
     }
     if (llvm::DIScope* scope = debugScope()) {
-        builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, debug_->hidden(), 0, scope));
+        builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, debug_->hiddenLine(), 0, scope));
     }
 }
 
@@ -156,7 +157,7 @@ void Generator::openDebugScope()
 
 bool Generator::openCopyScope(const Node* node)
 {
-    llvm::DIScope* scope = debug_ != nullptr && debug_->dwarf() ? debugScope() : nullptr;
+    llvm::DIScope* scope = debug_ != nullptr && debug_->isDwarf() ? debugScope() : nullptr;
     if (scope == nullptr) {
         return false;
     }
@@ -166,8 +167,8 @@ bool Generator::openCopyScope(const Node* node)
     llvm::DIBuilder& dib = debug_->builder();
     scope = dib.createLexicalBlock(scope, scope->getFile(), at.getLine(), at.getCol());
     scopes_.push_back({nullptr, {}, scope});
-    // LLVM leaves out a scope without variables. lldb doesn't list an artificial one.
-    llvm::DILocalVariable* marker = dib.createAutoVariable(scope, "defer", scope->getFile(), at.getLine(), debugType(model_.types.boolType()),
+    // LLVM leaves out a scope without variables. lldb doesn't list an artificial one, nor gdb one without a name.
+    llvm::DILocalVariable* marker = dib.createAutoVariable(scope, "", scope->getFile(), at.getLine(), debugType(model_.types.boolType()),
                                                            debug_->optimized(), llvm::DINode::FlagArtificial);
     dib.insertDbgValueIntrinsic(builder_.getTrue(), marker, dib.createExpression(), llvm::DILocation::get(context_, at.getLine(), at.getCol(), scope),
                                 builder_.GetInsertPoint());
@@ -208,20 +209,20 @@ void Generator::describeLocal(const sema::LocalInfo* local)
     llvm::DIBuilder& dib = debug_->builder();
     auto slot = slots_.find(local);
     bool inPlace = slot != slots_.end() && llvm::isa<llvm::AllocaInst>(slot->second) && !isBoxed(local);
-    // Windows' debuggers take a struct parameter for its address unless it fits a register (the x64
+    // CodeView's debuggers take a struct parameter for its address unless it fits a register (the Windows x64
     // convention), wherever its record says it is.
     llvm::Type* stored = llvmType(local->type);
     uint64_t size = debugSize(local->type);
     bool fitsRegister = !stored->isArrayTy() && !stored->isVectorTy() && (!stored->isStructTy() || size == 1 || size == 2 || size == 4 || size == 8);
-    if (argument != 0 && !fitsRegister && !debug_->dwarf()) {
+    if (argument != 0 && !fitsRegister && !debug_->isDwarf()) {
         inPlace = inPlace && debug_->optimized();
         argument = debug_->optimized() ? 0 : argument;
     }
-    // One in a debug slot is a reference there. The other way to say it, a DW_OP_deref, becomes an
-    // S_DEFRANGE_REGISTER_REL_INDIR record in CodeView, which today's debuggers don't read. DWARF's do.
+    // One in a debug slot is a reference there. The other way to say it, a DW_OP_deref, is for DWARF: in CodeView it
+    // becomes an S_DEFRANGE_REGISTER_REL_INDIR record, which today's debuggers don't read.
     bool byReference = !inPlace && !debug_->optimized();
     llvm::DIType* type = debugType(local->type);
-    if (byReference && !debug_->dwarf()) {
+    if (byReference && !debug_->isDwarf()) {
         type = dib.createReferenceType(llvm::dwarf::DW_TAG_reference_type, type, 64);
     }
     llvm::DILocalVariable* variable = debug_->variable(debugScope(), local->name, line, type, argument, isSelf);
@@ -236,8 +237,8 @@ void Generator::describeLocal(const sema::LocalInfo* local)
     if (byReference) {
         pointDebugSlot(local);
         std::vector<uint64_t> path;
-        if (debug_->dwarf()) {
-            path.push_back(DW_OP_deref);
+        if (debug_->isDwarf()) {
+            path = {DW_OP_deref};
         }
         dib.insertDeclare(debugSlots_.at({function_, local}), variable, dib.createExpression(path), at, builder_.GetInsertPoint());
         return;

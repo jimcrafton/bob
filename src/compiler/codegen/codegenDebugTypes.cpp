@@ -326,28 +326,29 @@ llvm::DIType* Generator::debugByte()
     return debug_->builder().createBasicType("char", 8, llvm::dwarf::DW_ATE_signed_char);
 }
 
-// A typedef in DWARF: lldb calls a basic type by its C++ name, `long` for an int64.
-llvm::DIType* Generator::debugNumber(const std::string& name, uint64_t bits, unsigned encoding)
+// One of bob's basic types in DWARF, by C++'s: lldb calls a basic type by C++'s name whatever its own is, and gdb knows
+// characters by theirs.
+llvm::DIType* Generator::debugNamed(const std::string& name, const std::string& cppName, uint64_t bits, unsigned encoding)
 {
     llvm::DIBuilder& dib = debug_->builder();
-    // By this name lldb tells a signed byte from a `char`.
-    const bool isSignedByte = bits == 8 && encoding == llvm::dwarf::DW_ATE_signed;
-    return dib.createTypedef(dib.createBasicType(isSignedByte ? "signed char" : name, bits, encoding), name, debug_->file(), 0, debug_->file());
+    return dib.createTypedef(dib.createBasicType(cppName, bits, encoding), name, debug_->file(), 0, debug_->file());
 }
 
-// An int8 is a `char` too. CodeView's other signed byte has the same name in dbgeng, and once a session has shown one, all text
-// is numbers.
+// In CodeView an int8 is a `char` too: the other signed byte has the same name in dbgeng, and once a session has shown one, all
+// text is numbers.
 llvm::DIType* Generator::debugInteger(uint32_t bits, bool isSigned)
 {
-    const std::string name = (isSigned ? "int" : "uint") + std::to_string(bits);
-    const unsigned encoding = isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned;
-    if (debug_->dwarf()) {
-        return debugNumber(name, bits, encoding);
+    if (debug_->isDwarf()) {
+        const char* base = bits == 8 ? "char" : bits == 16 ? "short" : bits == 32 ? "int" : "long";
+        return debugNamed((isSigned ? "int" : "uint") + std::to_string(bits), (isSigned ? bits == 8 ? "signed " : "" : "unsigned ") + std::string(base), bits,
+                          bits == 8 ? isSigned ? llvm::dwarf::DW_ATE_signed_char : llvm::dwarf::DW_ATE_unsigned_char
+                          : isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
     }
     if (bits == 8 && isSigned) {
         return debugByte();
     }
-    return debug_->builder().createBasicType(name, bits, encoding);
+    return debug_->builder().createBasicType((isSigned ? "int" : "uint") + std::to_string(bits), bits,
+                                             isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
 }
 
 llvm::DIType* Generator::debugCount()
@@ -395,7 +396,7 @@ llvm::DIType* Generator::debugObject(const Type* type)
             fields.push_back({field.name, debugType(field.type), offset, debugSize(field.type), own ? field.decl : nullptr});
         }
         // Each class's own fields once more by themselves: Natvis shows an object as what its classes declare, one after another.
-        for (const sema::ClassInfo* owner = debug_->dwarf() ? nullptr : info; owner != nullptr; owner = owner->superclass) {
+        for (const sema::ClassInfo* owner = debug_->isDwarf() ? nullptr : info; owner != nullptr; owner = owner->superclass) {
             std::string key = debugClassKey(owner);
             if (owner != info) {
                 described.ancestors.push_back(key);
@@ -420,7 +421,9 @@ llvm::DIType* Generator::debugObject(const Type* type)
         }
     }
     setDebugFields(object, fields, debugHeader());
-    if (debug_->dwarf()) {
+    if (debug_->isDwarf()) {
+        // Without Natvis, a debugger only needs the class itself, even when no variable has its type.
+        debug_->builder().retainType(object);
         return reference;
     }
     llvm::DICompositeType* expanded = debugStruct(described.key + "__object", id + "__object", size);
@@ -430,14 +433,14 @@ llvm::DIType* Generator::debugObject(const Type* type)
     return reference;
 }
 
-// The type of a class's own data in DWARF: `class<Shape>`, with Shape for its argument. lldb finds an object's type through
-// it, by the address in `isa`, and dsymutil keeps only types that something it keeps refers to.
+// The type of a class's own data in DWARF: `classOf<Shape>`, with Shape for its argument. bobDebug.py finds an object's type
+// through it, from `isa`, and dsymutil keeps only types that something it keeps refers to.
 llvm::DIType* Generator::debugClassOf(const Type* type)
 {
     llvm::DIBuilder& dib = debug_->builder();
     auto* object = llvm::cast<llvm::DIDerivedType>(debugType(type))->getBaseType();
-    const std::string name = "class<" + debugTypeName(type) + ">";
-    llvm::DITemplateTypeParameter* argument = dib.createTemplateTypeParameter(debug_->file(), "T", object, false);
+    const std::string name = "classOf<" + debugTypeName(type) + ">";
+    llvm::DITemplateTypeParameter* argument = dib.createTemplateTypeParameter(nullptr, "T", object, false);
     llvm::DICompositeType* made = dib.createClassType(debug_->file(), name, debug_->file(), 0, offsetof(BobClass, instanceSize) * 8, 0, 0, llvm::DINode::FlagZero,
                                                       nullptr, {}, 0, nullptr, dib.getOrCreateArray({argument}).get(), name);
     setDebugFields(made, {}, debugClassInfo());
@@ -452,16 +455,14 @@ void Generator::describeClasses()
         if (info->isProtocol || info->origin.module != nullptr || info->decl == nullptr) {
             continue;
         }
-        llvm::DIType* described = debugClassInfo();
-        if (debug_->dwarf()) {
-            described = debugClassOf(info->type);
-        }
-        else {
-            debugType(info->type);
-        }
+        debugType(info->type);
         llvm::GlobalVariable* global = classGlobals_.at(info.get());
-        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(info->decl->range),
-                                                               debug_->line(info->decl->range), described, global->hasInternalLinkage()));
+        // In DWARF under the class's symbol, by which gdb finds it. A linkage name would be the same.
+        const bool isDwarf = debug_->isDwarf();
+        const std::string name = isDwarf ? global->getName().str() : "class_" + debugClassKey(info.get());
+        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), name, isDwarf ? "" : global->getName(), debug_->file(info->decl->range),
+                                                               debug_->line(info->decl->range), isDwarf ? debugClassOf(info->type) : debugClassInfo(),
+                                                               global->hasInternalLinkage()));
     }
 }
 
@@ -541,8 +542,14 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
     case TypeKind::integer:
         return debugInteger(type->bits, type->isSigned);
     case TypeKind::real:
-        return debug_->dwarf() ? debugNumber(name, type->bits, llvm::dwarf::DW_ATE_float) : basic(name, type->bits, llvm::dwarf::DW_ATE_float);
+        if (debug_->isDwarf()) {
+            return debugNamed(name, type->bits == 32 ? "float" : "double", type->bits, llvm::dwarf::DW_ATE_float);
+        }
+        return basic(name, type->bits, llvm::dwarf::DW_ATE_float);
     case TypeKind::character:
+        if (debug_->isDwarf()) {
+            return debugNamed(name, "char32_t", type->bits, llvm::dwarf::DW_ATE_UTF);
+        }
         return basic(name, type->bits, llvm::dwarf::DW_ATE_UTF);
     case TypeKind::ioPort:
         return debugInteger(type->bits, false);
@@ -568,7 +575,7 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
         llvm::DICompositeType* value = debugStruct("string", "string", sizeof(BobStr));
         std::vector<DebugField> fields = {{"buffer", debugPointer(debugStringBuffer()), offsetof(BobStr, word), 8},
                                           {"info", debugInteger(64, false), offsetof(BobStr, info), 8}};
-        if (debug_->dwarf()) {
+        if (debug_->isDwarf()) {
             // lldb's expressions place the fields after a struct wrongly when that struct's own overlap.
             setDebugFields(value, fields);
             return value;

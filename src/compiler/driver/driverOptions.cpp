@@ -319,18 +319,14 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
     }
     if (options.target != TargetSystem::windows) {
         const std::string target = "--target=" + std::string(targetName(options.target));
-        const bool isMacos = options.target == TargetSystem::macos;
         if (!options.defInputs.empty()) {
             return "'" + options.defInputs.front() + "' lists a Windows DLL's exports, so it can't be used with " + target;
         }
         if (options.windowsSubsystem) {
             return "--subsystem=windows is for Windows programs, not " + target;
         }
-        if (options.dll && !isMacos) {
+        if (options.dll && options.target != TargetSystem::macos) {
             return "--dll isn't supported for " + target + " yet (roadmap LX-21)";
-        }
-        if (options.debugInfo && !isMacos) {
-            return "-g isn't supported for " + target + " yet (roadmap LX-18)";
         }
     }
     if (options.compileOnly && !options.linkInputs.empty()) {
@@ -480,8 +476,8 @@ const char* driverUsage()
            "                          with --dll=bob: the .bobi of a released version; a change that breaks programs built\n"
            "                          with it is an error, unless the major version is new\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
-           "  -g                      debug info: a .pdb beside the image, for debuggers\n"
-           "                          (.dSYM for macOS)\n"
+           "  -g                      debug info for debuggers: a .pdb beside the image\n"
+           "                          (DWARF in it for Linux, a .dSYM beside it for macOS)\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
            "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"

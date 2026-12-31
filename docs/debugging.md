@@ -2,8 +2,8 @@
 
 `bobc -g` writes debug information a Windows debugger reads: CodeView in each object and a PDB beside the image. It's
 checked with WinDbg's engine (`dbgeng`), which `cdb`, WinDbg and codetools share. Visual Studio reads the same PDB but
-hasn't been tried. For macOS programs it writes DWARF, for `lldb`: see [With lldb](#with-lldb-macos). The rest of this
-page is about Windows where it says PDB or Natvis.
+hasn't been tried. For Linux and macOS it writes DWARF, for gdb and lldb: [On Linux and macOS](#on-linux-and-macos). The
+rest of this page is about Windows where it says PDB or Natvis.
 
 ```text
 bobc -g prog.bob                   # → prog.exe + prog.pdb
@@ -54,41 +54,71 @@ cdb -lines prog.exe
   `-O2`. cdb lists the addresses it matched; set a breakpoint on each. So are the header of a `while` and a loop
   written on one line.
 
-## With lldb (macOS)
+## On Linux and macOS
+`bobc -g` writes DWARF 5 there, the same for both but for where it goes:
+
+| | Linux | macOS |
+|---|---|---|
+| The debug information | in the program itself, no other file | in `prog.dSYM`; keep it beside the program. `dsymutil` makes it, from Xcode's command line tools |
+| A bob library's | no bob libraries yet (LX-21) | a bundle of its own, `libapi.dylib.dSYM`, beside the library |
+| Debuggers | gdb and lldb | lldb |
+| Checked with | gdb 15 and 17, lldb 18 and 21, in WSL | Xcode's lldb |
+
+A module's is in its `.a`, and goes along into the program, as the runtime's own does. Without `-g` neither does.
 ```text
-bobc -g prog.bob                   # → prog + prog.dSYM
+gdb prog                                            lldb prog
+break shapes.bob:19                                 breakpoint set -f shapes.bob -l 19
+break -function Shape>>areaOf:scale:                breakpoint set -n "Shape>>areaOf:scale:"
+rbreak ^Shape                                       breakpoint set -r "^Shape"
+break bobRuntimeTrap                                breakpoint set -n bobRuntimeTrap
+print bobTrapReasonText[reason]                     print bobTrapReasonText[reason]
+backtrace                                           bt
+info args / info locals                             frame variable
+print *self                                         frame variable *self
+step, next, finish, continue                        step, next, finish, continue
 ```
-`prog.dSYM` holds the debug information of the program, its modules and the runtime, and a script that shows bob's types.
-`dsymutil` makes it, from Xcode's command line tools, as `lldb` is. Keep it beside the program. lldb runs a script it
-finds there only when told to, so put this line in `~/.lldbinit`, once:
-```text
-settings set target.load-script-from-symbol-file true
-```
-Without it lldb names the script and the command that loads it.
-```text
-lldb prog
-(lldb) breakpoint set -f shapes.bob -l 19        stop at a line
-(lldb) breakpoint set -n "Shape>>areaOf:scale:"  stop in a message
-(lldb) breakpoint set -r "^Shape"                stop in every message of Shape, and of what starts with its name
-(lldb) breakpoint set -n bobRuntimeTrap          stop when the program traps
-(lldb) p bobTrapReasonText[reason]               there: what the trap says; then `up`, for the line that trapped
-(lldb) run
-(lldb) bt                                        the stack
-(lldb) frame variable                            parameters and locals
-(lldb) frame variable *self                      an object with its fields
-(lldb) next                                      step over; step goes in, finish out
-```
-What differs from Windows:
-- **Values** are those of [the table below](#what-you-see), with these differences. `frame variable` shows an object's address
-  and class; `*name` adds the fields, all of its own class, and `[refs]`. There's no `[class]`, `[object]` or
-  `[capacity]`. A set of an enum is `clubs | hearts`, and an `int8` is a number.
-- **Expressions.** `p` compiles C++: `p self->size.h + 1`. `frame variable` reads fields and elements without a compiler:
-  `numbers[2]`, `leaf->size.w`.
+- **Names** are bob's, as in the table below. On Linux, debuggers add the types of the parameters:
+  `Shape>>areaOf:scale:(Size, int32)`. A plain `break pick:` doesn't work in gdb, because `:` separates a file from a
+  line; `break -function pick:` does.
+- **Sources** of a Linux program made on Windows are recorded where `bobc` found them, as `D:/code/…`. Say where WSL has
+  them, in `~/.gdbinit` (`set substitute-path D:/ /mnt/d/`) or `~/.lldbinit` (`settings set target.source-map D:/ /mnt/d/`).
+  Without it everything works but showing the source.
+- **Stepping** is as on Windows, but gdb goes from the last statement of a `for` loop over a range straight to the first,
+  without stopping on the header in between. lldb stops there.
 - **A `defer`'s line** has one breakpoint, which stops at every way out of the scope.
-- **A library** has a bundle of its own, `libapi.dylib.dSYM`. Keep that beside the library.
 - **Code without a line** has line 0, DWARF's way to say so.
 - **`bobTrapReasonCount`** isn't in the program: nothing there uses it, so the linker drops it.
 - **"was compiled with optimization"** is about the runtime, which always is.
+
+**Strings, containers and objects.** `bobDebug.py` (`src/shared`) does for both debuggers what the Natvis does on Windows.
+Without it values are shown as they're stored: a `string` is `buffer` and `info`, an array is `storage`. Each debugger has
+to be told about it once:
+- **gdb** finds it in the program: `-g` programs have it in a `.debug_gdb_scripts` section, so it always fits the
+  program, also on another machine or with a core dump. gdb runs such a script only from folders you trust. Until then it
+  says "auto-loading has been declined". Name the folder your programs are in, in `~/.gdbinit`:
+  `add-auto-load-safe-path /mnt/d/code`.
+- **lldb on Linux** doesn't look in programs. The file is beside `libbobrt.a`; put this in `~/.lldbinit`, with the whole
+  path: `command script import /mnt/d/code/bob/out/build/linux-release/lib/bobDebug.py`. gdb takes the same file with `source`.
+- **lldb on macOS** finds it in the `.dSYM`, and runs it only when told to. Put this in `~/.lldbinit`:
+  `settings set target.load-script-from-symbol-file true`. Without it lldb names the script and the command that loads it.
+
+| | gdb | lldb |
+|---|---|---|
+| string, optional, enum, block | as in the table below | as in the table below |
+| record, tuple | gdb's own way, `{w = 3, h = 4}` | as in the table below |
+| fixed array of bytes | `{7, 8, 9, 10}` | `(7, 8, 9, 10)` |
+| array, slice, set | `{count = 3} = {10, 20, 30}` | `{count = 3}`, then `[0] = 10` … |
+| dictionary, hashtable | `{count = 2} = {["bo"] = 7, ["cy"] = 9}` | `{count = 2}`, then `[0] = "bo" = 7` … |
+| a variable that is an object | its own class and where it is, `Puppy @ 0x7ffff7ea0180` | the same, `0x00007ffff7ea0180 Puppy` |
+| the object, `*animal` | `Puppy = {legs = 4, …, weeks = 8, [refs] = 2}` | the same, a line each |
+
+- **An object** has every field of the class it is, whatever the variable's type. If that class's module was built without
+  `-g`, it has its name and the fields of the variable's type. There's no `[class]`, `[object]` or `[capacity]`, and an
+  `int8` is a number.
+- **Expressions.** `print` takes C++: `print self->size.h + 1`. lldb's `frame variable` reads fields and elements without a
+  compiler: `numbers[2]`, `leaf->size.w`.
+- **What's underneath** is shown by `print/r` in gdb and `frame variable -R` in lldb. Fields go by the names they're stored
+  under: `print numbers.storage->elements[2]`.
 
 ## With codetools
 Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are: breakpoints by file and line (on
@@ -96,6 +126,8 @@ every address a line has), stepping, the stack with bob's names, locals, and tra
 beside the program.
 
 ## What you see
+This is Windows; [On Linux and macOS](#on-linux-and-macos) says what differs there.
+
 **Names** are bob's:
 
 | Function | Shown as |
@@ -172,8 +204,9 @@ the columns, so the header's code has to be in one place; marking part of it wou
   arm of an `if`.
 - **Variables before their declaration.** They are listed from the start of their scope, with whatever is in memory.
 - **`pre` variables** while stepping through that message's own `post`.
-- **UEFI and freestanding images.** The image and its PDB are built and checked, but nothing has debugged one. QEMU's
-  gdbstub needs DWARF, which `bobc` writes only for macOS.
+- **UEFI and freestanding images** in a debugger. The image and its PDB are built and checked, but QEMU's gdbstub needs a
+  debugger that reads DWARF, which `bobc` writes only for Linux and macOS. An experiment (LX-20, 2026-12-30) shows it can
+  work: see [below](#freestanding-programs-under-qemu-an-experiment).
 
 ## With `-O2`
 `-g -O2` builds the same instructions as `-O2`, and a breakpoint by line still stops on its line. What's lost:
@@ -182,6 +215,8 @@ the columns, so the header's code has to be in one place; marking part of it wou
   recorded at `-O0` are still there at `-O2`.
 - **Frames.** Small messages are inlined. They still show in the stack, marked `(Inline Function)`, with their names and
   lines, but `bp` by name needs `bm`.
+- **Whole programs behind an `@[extern: "C"]` entry.** The entry itself has no debug information, and what's inlined into it
+  loses its own. A small UEFI program that is all inlined into `efi_main` has no lines left.
 - **Order.** Stepping jumps between lines, skips some, and can run past the end of the program's code after an inlined call.
 - **Captured variables and large records.** Variables a block captures can be unreadable. Records passed by address are
   listed as locals rather than parameters.
@@ -190,13 +225,32 @@ At `-O0`, `-g` changes the code a little: it adds stack slots (`<name>.debug`) h
 and large record parameters, puts an instruction after calls that never return (so a trap's frame shows its own line),
 and lays blocks out in source order, a loop's step before its body. At every level it adds unwind tables to all functions.
 
+## Freestanding programs under QEMU: an experiment
+Tried with a `bobc` changed to write DWARF for `--profile=uefi` and `freestanding`, linked with `lld-link /debug:dwarf`, and
+gdb 15 in WSL. No released `bobc` does this. gdb started QEMU itself, `target remote | qemu-system-x86_64.exe … -S -gdb stdio`,
+so no port had to be opened between WSL and Windows.
+
+| At `-O0` | |
+|---|---|
+| Breakpoints, source, `step`, `next`, variables | work, in a UEFI program, the boot loader, the kernel and its timer's interrupt handler |
+| Strings, arrays, dictionaries, objects | work, with `bobDebug.py` as it is |
+| The stack, `up`, `finish` | wrong after the first frame: images have Windows' unwind tables, not DWARF's. Right with a gdb unwinder in Python (60 lines) that reads `.pdata`, from the kernel through the boot loader to the firmware. It stops at an interrupt's entry |
+| Where the image is | the firmware chooses. A script finds it in the table of loaded images that UEFI keeps for debuggers, before the program starts, in 8 seconds. For the kernel, the boot loader's variable `kernel.base` has it |
+| The runtime | function names only: its library has CodeView |
+
+- **It's one or the other.** `lld-link` writes a PDB or keeps DWARF, not both, so this needs an option of its own.
+- **Size.** In a small UEFI program the file is 30 KB larger than with a PDB, and the same size in memory.
+- **At `-O2`** there was little to see, with the PDB as with DWARF: see the entry above.
+
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
 breakpoints, the stack, variables, what the Natvis shows, and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
+`tests/linuxDebugTests.cpp` checks the DWARF with `llvm-dwarfdump --verify` and gives gdb and lldb the same scripted sessions in
+WSL; each is skipped without its debugger. Some of them load `bobDebug.py`, as described above, and look at a value of every kind.
 On macOS, `tests/lldbTests.cpp` checks the same programs in `lldb`.
 
 ## Not built
 In the order `bob-proposal-debugging.md` puts them:
 - **`.bobmeta`**, a section in the image: build id, classes and interfaces, for crash handlers and tools.
 - **The `.bobdb` sidecar**: what CodeView can't say, such as blocks' home messages, dispatch and spawn sites.
-- **DWARF** for Linux programs (LX-18) and freestanding targets (LX-20).
+- **DWARF** for freestanding targets: [tried](#freestanding-programs-under-qemu-an-experiment), not built.

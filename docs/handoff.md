@@ -9,15 +9,19 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 - **`mac-port` is merged into `main`** (`0f693b4`, 2026-12-31): MX-01 to MX-11, `bobc` and its programs on macOS arm64. **The merged tree hasn't been built on a Mac yet.** Look first at `platform/macos/macosHashSeed.cpp`, which the merge added for P33-04, and at `Modules.HashSeedOfDlls`. `Library load:` with a bare name still looks wherever `dlopen` does there (P33-07 isn't done on macOS).
 - **P34-07 is done** (2026-12-31), which the user put before TG-01: stack probes and the `stack overflow` trap on Linux and macOS. On a Mac, look at `platform/common/stackOverflow.cpp`, the runtime tests "a stack overflow" to "nor is a signal that's sent", and the programs `trapStackOverflow` and `trapDeepRecursion`: none of it has been built there. The other security findings (P34-08, P34-09, P35-04, P35-05) and P34-10, the same trap on Windows, have no place in the order yet.
 - **TG-01 is done** (2026-12-31): the built-in name `Target` (`semantics.md`), with its Linux and macOS values already, so only `sema.notOnTarget` is left of TG-06. On a Mac, look at `LinuxTarget.TargetAnswersWhileCompiling` and the program `target`: the names LLVM has for arm64's features haven't been tried.
-- **`linux-debug`** (`16135eb`) isn't merged: LX-18 to LX-20, `-g` for Linux and for freestanding programs. `mac-port` has DWARF of its own (MX-10), so whichever is merged second has two versions to bring together.
-- Last checks (2026-12-31, after TG-01; not on macOS; ThreadSanitizer after P34-07): bobTests has 1550 tests, debug and release. 1531 pass and 19 are skipped: 5 for want of QEMU and the bundled Python, 14 that need macOS or an LLVM with arm64. bobToolingTests 158/158 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
+- **`linux-debug` is merged into `main`** (`16135eb`, 2026-12-31): LX-18 to LX-20 and the rest of LX-07. MX-10 had done the same for macOS, so the two are one now: `codegen/debugInfo.h` asks the target, and `src/shared/bobDebug.py` serves gdb and lldb on both systems. **On a Mac, run all of `tests/lldbTests.cpp`:** neither has run there. In place of that, 13 of its 15 tests were asked of lldb 21 in WSL, about Linux programs, and passed. Look first at:
+  - `BobLibraries` and `OnlyWithTheOption`, the two that couldn't be asked: the script in the `.dSYM`, and an object whose class is in another image;
+  - `BreaksInADeferAtEveryExit`: the hidden variable that keeps each copy's scope has no name now, as gdb listed it;
+  - breakpoints by name and names in the stack, which depend on the linkage name that only macOS gets;
+  - `ShowsBuiltInTypes`: `suits` is `clubs | hearts (0x5)` now.
+- Last checks (2026-12-31, on the tree merged with `linux-debug`; not on macOS): bobTests has 1573 tests, debug and release. With gdb and lldb in WSL, 1554 pass and 19 are skipped; without lldb, its 9 are skipped too. The 19: 5 for want of QEMU and the bundled Python, 14 that need macOS or an LLVM with arm64. bobToolingTests 158/158 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 76 programs, once each, no reports.
 
 ## What comes next, in the user's order
 Decided 2026-12-30. One task at a time; stop and report after each.
 
-TD2 to TD6 are decided (2026-12-31, `design.md` §13) and `mac-port` is merged, so nothing holds TG up.
+TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, so nothing holds TG up.
 
-1. **TG-02, TG-04, TG-06, TG-07**, in that order (TG-07 added by the user 2026-12-31; TG-01 is done). TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
+1. **TG-02, TG-04, TG-06, TG-07**, in that order (TG-07 added by the user 2026-12-31; TG-01 is done). TG-06 covers macOS as well as Linux. It replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
 2. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
 3. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 

@@ -20,7 +20,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         module_->setTargetTriple(llvm::Triple(triple_));
     }
     if (shared_.debugSource != nullptr) {
-        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized, shared_.target == TargetSystem::macos);
+        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized, shared_.target);
         debugsModule_ = unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library;
     }
     llvm::Type* ptr = builder_.getPtrTy();
@@ -103,7 +103,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (debug_ != nullptr) {
         describeClasses();
         debug_->finish();
-        if (!debug_->dwarf()) {
+        if (!debug_->isDwarf()) {
             natvis_.emit(*module_);
         }
     }
@@ -3298,7 +3298,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_->setName("env");
     slots_.clear();
     loops_.clear();
-    describeFunction(function_, "[] in " + debugName(message_), info->node->range, false, debugSignature(blockType->result, blockType->params));
+    describeFunction(function_, "[] in " + debugName(message_), info->node->range, false, debugSignature(blockType->result, blockType->params),
+                     info->node->statements.empty() ? info->node->range : info->node->statements.front()->range);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
 
     createSlots(info->locals);

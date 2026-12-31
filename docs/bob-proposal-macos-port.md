@@ -106,7 +106,7 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
 - **The fuzzing found a mistake in the shared front end:** an editor crashed on `type Key := Missing;`, with an unknown type, in a module that another open document imports. Fixed in `interfaceWriter.cpp`, with a test in `ToolingFuzz`.
 
 ## 9. What step 6 found
-- **`bobc -g` on macOS** describes the same functions, variables and types as on Windows, in DWARF 5. `dsymutil` gathers it into `prog.dSYM`, with a script (`src/compiler/driver/lldbScript.py`) in the place of Natvis. `tests/lldbTests.cpp` asks `lldb` what the Windows tests ask `dbgeng`. Windows' and Linux' objects are byte for byte what they were, in 213 programs.
+- **`bobc -g` on macOS** describes the same functions, variables and types as on Windows, in DWARF 5. `dsymutil` gathers it into `prog.dSYM`, with a script in the place of Natvis (since the merge with LX-19 it's `src/shared/bobDebug.py`, the same as on Linux). `tests/lldbTests.cpp` asks `lldb` what the Windows tests ask `dbgeng`. Windows' and Linux' objects are byte for byte what they were, in 213 programs.
 - **`lldb` doesn't load the script by itself.** A setting allows it (debugging.md), and `bobc` can't set it.
 - **Where `lldb` needed another description than Windows:**
   - bob's name as the linkage name, or it shows and looks up the symbol;

@@ -1006,8 +1006,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         std::string commandLine;
         std::optional<std::string> linkError;
         phases_.begin("link");
-        const bool isMacos = options.target == TargetSystem::macos;
-        if (job.debugInfo && !isMacos) {
+        if (job.debugInfo && job.target == TargetSystem::windows) {
             job.natvisPath = replaceExtension(outputPath, ".natvis");
             linkError = writeNatvis(job.objects, job.natvisPath);
         }
@@ -1015,7 +1014,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
             linkError = runLink(job, paths, &commandLine);
         }
         // The DWARF is still in the objects, and one of them goes below.
-        if (!linkError && job.debugInfo && isMacos) {
+        if (!linkError && job.debugInfo && job.target == TargetSystem::macos) {
             linkError = writeSymbolBundle(outputPath, paths.linker);
         }
         if (options.verbose) {
