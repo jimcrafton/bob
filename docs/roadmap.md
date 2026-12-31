@@ -66,7 +66,7 @@ Tracks beside the phases, each with its own section in §2:
 | Track | What | When |
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
-| LX | Linux x86-64 | Under way: steps 0 to 3 are done; LX-12 is next, after TG-04 |
+| LX | Linux x86-64 | Under way: steps 0 to 3 are done and on main; LX-12 is next, after TG-04 |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -399,7 +399,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main since 2026-12-29:** steps 0 to 2, LX-01 to LX-07, merged from the branch `linux-port` (`8b2505e`). Step 3, LX-08 to LX-11, was finished there the same day. Next is step 4, after TG-04. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). Next is LX-12, which starts step 4, after TG-04 (the platform module folders). R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
