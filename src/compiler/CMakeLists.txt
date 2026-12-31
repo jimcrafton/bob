@@ -2,6 +2,10 @@ llvm_map_components_to_libnames(bobLlvmLibs
     core irreader support target mc passes orcjit object
     x86codegen x86asmparser x86desc x86info
 )
+# Homebrew's LLVM: one shared library with every target in it.
+if(LLVM_LINK_LLVM_DYLIB)
+    set(bobLlvmLibs LLVM)
+endif()
 
 # compilerId(), as src/tooling/CMakeLists.txt does for frontEndId().
 include("${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake")
@@ -72,7 +76,17 @@ if(BOB_LD_LLD)
     target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_ELF_LINKER="${BOB_LD_LLD}")
 endif()
 
-target_compile_options(bobCompiler PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
-# C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h); /external:W0 doesn't cover backend warnings.
-target_compile_options(bobCompiler PRIVATE /wd4702)
+if(BOB_LD64_LLD)
+    target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_MACHO_LINKER="${BOB_LD64_LLD}")
+endif()
+if(APPLE)
+    # The native target is arm64; Windows, Linux and freestanding programs need this one too.
+    target_compile_definitions(bobCompiler PRIVATE BOB_LLVM_HAS_X86)
+endif()
+
+target_compile_options(bobCompiler PUBLIC ${BOB_WARNING_FLAGS})
+if(MSVC)
+    # C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h); /external:W0 doesn't cover backend warnings.
+    target_compile_options(bobCompiler PRIVATE /wd4702)
+endif()
 target_link_libraries(bobCompiler PUBLIC bobSemantic bobTooling bobServe bobrtHosted ${bobLlvmLibs})

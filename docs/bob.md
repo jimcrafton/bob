@@ -207,8 +207,9 @@ In about fifty lines, that shows most of what makes bob bob:
 - **UEFI** (`--profile=uefi`): an EFI application, tested under QEMU.
 - **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 15).
 - **Linux x86-64** (`--target=linux`), in part: `bobc` on Windows makes programs for it, but `bobc` itself doesn't run on Linux yet. `porting.md` ("Linux port status") says what works.
+- **macOS 14.4 or later on Apple silicon** (`--target=macos`), in part: `bobc` runs there and makes programs. `porting.md` ([macOS](porting.md#34-macos-arm64)) says what's missing.
 
-`porting.md` also sketches macOS, Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
+`porting.md` also sketches Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
 
 ---
 
@@ -2661,6 +2662,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
 | `sema.otherTarget` | a module was compiled for the other system; compile it with this program's `--target=` |
+| `sema.notOnTarget` | the target's processor doesn't have it: ports, interrupts and most of `Cpu` are for x86-64 |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |

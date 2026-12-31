@@ -12,11 +12,14 @@ namespace bob {
 enum class TargetSystem {
     windows,   // x86_64-pc-windows-msvc: COFF, lld-link
     linuxGnu,  // x86_64-unknown-linux-gnu: ELF, ld.lld, glibc 2.34 or later
+    macos,     // arm64-apple-macosx14.4.0: Mach-O, ld64.lld, macOS 14.4 or later (docs/bob-proposal-macos-port.md)
 };
 
 // The system bobc itself runs on, where compile-time code runs too.
 #ifdef _WIN32
 inline constexpr TargetSystem hostSystem = TargetSystem::windows;
+#elif defined(__APPLE__)
+inline constexpr TargetSystem hostSystem = TargetSystem::macos;
 #else
 inline constexpr TargetSystem hostSystem = TargetSystem::linuxGnu;
 #endif
@@ -24,12 +27,18 @@ inline constexpr TargetSystem hostSystem = TargetSystem::linuxGnu;
 // As `--target=` takes it.
 inline constexpr const char* targetName(TargetSystem target)
 {
-    return target == TargetSystem::windows ? "windows" : "linux";
+    return target == TargetSystem::windows ? "windows" : target == TargetSystem::macos ? "macos" : "linux";
 }
 
 inline constexpr const char* targetTriple(TargetSystem target)
 {
-    return target == TargetSystem::windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
+    return target == TargetSystem::windows ? "x86_64-pc-windows-msvc" : target == TargetSystem::macos ? "arm64-apple-macosx14.4.0" : "x86_64-unknown-linux-gnu";
+}
+
+// Whether its processor is x86-64. macOS's is arm64, which has no I/O ports, and other instructions behind `Cpu`.
+inline constexpr bool isX64(TargetSystem target)
+{
+    return target != TargetSystem::macos;
 }
 
 inline constexpr const char* objectExtension(TargetSystem target)
@@ -51,7 +60,9 @@ inline std::string staticLibraryName(TargetSystem target, const std::string& mod
 // The system in a `built:` stamp (driver::buildStamp). Only another one than Windows is written.
 inline TargetSystem targetOfStamp(std::string_view stamp)
 {
-    return stamp.find(" target=linux") != std::string_view::npos ? TargetSystem::linuxGnu : TargetSystem::windows;
+    return stamp.find(" target=linux") != std::string_view::npos   ? TargetSystem::linuxGnu
+           : stamp.find(" target=macos") != std::string_view::npos ? TargetSystem::macos
+                                                                   : TargetSystem::windows;
 }
 
 }

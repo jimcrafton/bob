@@ -1,6 +1,6 @@
 # bob — proposal: hosted macOS (Apple silicon)
 
-Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 and 1 are built. It follows `bob-proposal-linux-port.md`, and says only what differs.
+Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It follows `bob-proposal-linux-port.md`, and says only what differs.
 
 ## 1. Summary
 - **Goal:** `bobc` runs on a Mac and makes ordinary macOS programs.
@@ -17,8 +17,8 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 and 1 are built. I
 | MD2 | Oldest macOS? | **Decided 2026-12-30** (user): 14.4, the first with a public call for sleeping on a word (`os_sync_wait_on_address`) |
 | MD3 | How are programs linked? | **Decided 2026-12-30** (user): `ld64.lld`, against bob's own `libSystem.tbd`, so no Xcode is needed. It also signs them (ad hoc), which arm64 requires |
 | MD4 | Which LLVM? | **Decided 2026-12-30** (user): Homebrew's `llvm` and `lld`, 23.1, for now |
-| MD5 | `ThreadOptions processors:`? | **Open.** Apple's arm64 can't keep a thread on chosen processors. Built for now: naming all of them works, naming some traps (`threadNotStarted`), as LD4 does with a priority the system refuses. The other choice is to ignore it |
-| MD6 | `ThreadOptions priority:`? | **Open.** Built for now: `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest. None needs special rights |
+| MD5 | `ThreadOptions processors:`? | **Decided 2026-12-30** (user): naming all of them works, naming some traps (`threadNotStarted`), as LD4 does with a priority the system refuses. Apple's arm64 can't keep a thread on chosen processors |
+| MD6 | `ThreadOptions priority:`? | **Decided 2026-12-30** (user): `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest. None needs special rights |
 
 ## 3. How macOS differs from Linux
 | | Linux | macOS |
@@ -37,9 +37,9 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 and 1 are built. I
 |---|---|---|
 | 0 ✅ | MX-01 | arm64 versions of the x86 instructions in `intrinsics.h` and `crtSupport.cpp`. **Done when:** the shared runtime files compile for arm64. **Met** |
 | 1 ✅ | MX-02 | `src/runtime/platform/macos` and its project, `src/runtime/macos`. **Done when:** the runtime's tests pass, threads included. **Met** |
-| 2 | MX-03 | `bobc` built on macOS: CMake without MSVC, and what `src/compiler` and `src/import` assume about Windows |
-| 2 | MX-04 | `--target=macos`: arm64 code, Mach-O objects and archives, `ld64.lld`. x86-only messages (`port of:`, most of `Cpu`) are an error on arm64; `vectors` gets an arm64 square-root estimate |
-| 2 | MX-05 | Compile-time code: `hostedRuntime` for macOS (with LX-16). **Done when:** a hello world compiles, links and runs |
+| 2 ✅ | MX-03 | `bobc` built on macOS: CMake without MSVC, and what `src/compiler` and `src/import` assume about Windows |
+| 2 ✅ | MX-04 | `--target=macos`: arm64 code, Mach-O objects and archives, `ld64.lld`. x86-only messages (`port of:`, most of `Cpu`) are an error on arm64; `vectors` gets an arm64 square-root estimate |
+| 2 ✅ | MX-05 | Compile-time code: `hostedRuntime` for macOS (with LX-16). **Done when:** a hello world compiles, links and runs. **Met:** so do 194 of the 205 `run` programs (§5) |
 | 3 | MX-06 | `bobTests` on macOS, and macOS versions of the programs that call Windows. **Done when:** the `run` programs pass at `-O0` and `-O2`, with exceptions listed |
 | 4 | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack |
 | 4 | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. Until then such signatures are `sema.unsupported` |
@@ -48,3 +48,18 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 and 1 are built. I
 | 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
 
 Each step ends with its tests on macOS, and `tools/check.py` on Windows when it touched shared code.
+
+## 5. What step 2 found
+- **The `run` programs, on an M4:** 194 of 205 pass at `-O0`, `-O1`, `-O2` and `-O3 --cpu=native`. The others don't compile, for reasons that were planned:
+
+| Programs | Why | Until |
+|---|---|---|
+| `foreignThreads`, `foreignThreadAtExit`, `nativeHandles`, `threadEndCallbacks`, `threadIds`, `threadOptions`, `trapForeignThread` | They call Windows. Two of their Linux versions in `runLinux` pass here: `threadIds` and `trapForeignThread` | MX-06 |
+| `externC`, `payloadEnumsManaged` | Records by value to C | MX-07 |
+| `hardware`, `trapInterruptBound` | `Cpu cpuid:`, `Cpu timestamp` and `@[interrupt]` are x86-64 only (`sema.notOnTarget`) | they stay Windows and Linux programs |
+
+- **Mach-O has no COMDATs.** Its linker keeps one of each weak symbol, so `codegen::dropComdats` takes them off and link-once linkage does the rest. A shared generic class's registry entry has a name of its own there, or each copy would stay.
+- **`reciprocalSqrtEstimate`:** arm64's `frsqrte` has 8 good bits, so one `frsqrts` step follows. The result is a little better than SSE's 12 bits, and the same at 0 and infinity.
+- **A trap in compile-time code** returns with `longjmp`. **A time limit** can't end the thread, so it's reported, no more compile-time code runs, and the thread goes when `bobc` does.
+- **Homebrew's LLVM** has every target, so `bobc` on a Mac also makes Windows and Linux objects (`-c`). Freestanding and UEFI programs need their runtime, which only MSVC builds.
+- **`bobimport`** builds and reads C headers, but as Windows' (`x86_64-pc-windows-msvc`): bindings for macOS headers need it to know the target. `3rdparty/winmd` has one change, for libc++.

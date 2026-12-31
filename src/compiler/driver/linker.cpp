@@ -27,8 +27,27 @@ std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths)
     return args;
 }
 
+// dyld starts it at the runtime's `main`. Its one library is libSystem, for which the stub stands in. The linker
+// signs it (ad hoc), without which arm64 runs nothing (docs/bob-proposal-macos-port.md).
+std::vector<std::string> LinkJob::buildMachOArguments(const ToolchainPaths& paths) const
+{
+    std::vector<std::string> args = {paths.linker, "-arch", "arm64", "-platform_version", "macos", abi::macosVersion, abi::macosVersion,
+                                     "-dead_strip", "-alias", "_bobRuntimeTrap", "_bobCompilerDiagnostic",   // as /alternatename below
+                                     "-o", outputPath};
+    if (!debugInfo) {
+        args.push_back("-S");   // the runtime's own
+    }
+    args.insert(args.end(), objects.begin(), objects.end());
+    args.push_back(paths.runtimeLibrary);
+    args.push_back(paths.libcStub);
+    return args;
+}
+
 std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) const
 {
+    if (target == TargetSystem::macos) {
+        return buildMachOArguments(paths);
+    }
     if (target == TargetSystem::linuxGnu) {
         return buildElfArguments(paths);
     }

@@ -3780,4 +3780,11 @@ std::unique_ptr<llvm::Module> generateModule(const ast::Unit* unit, const sema::
     return generator.run(unit);
 }
 
+void dropComdats(llvm::Module& module)
+{
+    for (llvm::GlobalObject& global : module.global_objects()) {
+        global.setComdat(nullptr);
+    }
+}
+
 }

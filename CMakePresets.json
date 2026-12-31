@@ -31,6 +31,26 @@
             }
         },
         {
+            "name": "mac-base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+            "cacheVariables": { "BOB_LLVM_ROOT": "/opt/homebrew/opt/llvm" }
+        },
+        {
+            "name": "mac-debug",
+            "displayName": "macOS arm64 Debug (Homebrew's LLVM)",
+            "inherits": "mac-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+        },
+        {
+            "name": "mac-release",
+            "displayName": "macOS arm64 Release (Homebrew's LLVM)",
+            "inherits": "mac-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+        },
+        {
             "name": "tooling-base",
             "hidden": true,
             "inherits": "windows-base",
@@ -55,6 +75,8 @@
     "buildPresets": [
         { "name": "x64-debug", "configurePreset": "x64-debug" },
         { "name": "x64-release", "configurePreset": "x64-release" },
+        { "name": "mac-debug", "configurePreset": "mac-debug" },
+        { "name": "mac-release", "configurePreset": "mac-release" },
         { "name": "x64-tooling-debug", "configurePreset": "x64-tooling-debug" },
         { "name": "x64-tooling-release", "configurePreset": "x64-tooling-release" }
     ]

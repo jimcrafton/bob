@@ -20,6 +20,12 @@ struct Instruction {
 
 llvm::Value* Generator::emitInlineAsm(llvm::Type* result, const char* text, const char* constraints, const std::vector<llvm::Value*>& args)
 {
+    if (!isX64(shared_.target)) {
+        // The analyzer refuses these for arm64. This is compile-time code there of a program for x86-64, compiled
+        // with the rest of its unit.
+        builder_.CreateCall(trapFunction_, {builder_.getInt32(static_cast<uint32_t>(abi::TrapReason::unreachable))});
+        return result->isVoidTy() ? nullptr : llvm::UndefValue::get(result);
+    }
     std::vector<llvm::Type*> params;
     for (llvm::Value* arg : args) {
         params.push_back(arg->getType());
@@ -103,6 +109,11 @@ llvm::Value* Generator::emitHardwareSend(const Node* node, const sema::SendInfo&
     const std::string& op = send.op;
     llvm::Type* none = builder_.getVoidTy();
     llvm::StructType* pair = llvm::StructType::get(context_, {i32, i32});
+    if (op == "pause" && !isX64(shared_.target)) {
+        llvm::FunctionType* type = llvm::FunctionType::get(none, false);
+        builder_.CreateCall(type, llvm::InlineAsm::get(type, "yield", "~{memory}", true), {});
+        return nullptr;
+    }
     if (op == "disableInterrupts" || op == "enableInterrupts" || op == "halt" || op == "pause") {
         const char* text = op == "disableInterrupts" ? "cli" : op == "enableInterrupts" ? "sti" : op == "halt" ? "hlt" : "pause";
         emitInlineAsm(none, text, "~{memory}", {});
@@ -200,6 +211,13 @@ llvm::GlobalVariable* Generator::interruptSlot(const sema::MessageInfo* handler)
 void Generator::emitInterruptStub(const sema::MessageInfo* handler)
 {
     llvm::Function* stub = interruptStub(handler);
+    if (!isX64(shared_.target)) {   // as in emitInlineAsm
+        llvm::IRBuilderBase::InsertPointGuard guard(builder_);
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", stub));
+        builder_.CreateCall(trapFunction_, {builder_.getInt32(static_cast<uint32_t>(abi::TrapReason::unreachable))});
+        builder_.CreateUnreachable();
+        return;
+    }
     stub->addFnAttr(llvm::Attribute::Naked);
     stub->addFnAttr(llvm::Attribute::NoInline);
     stub->addFnAttr(llvm::Attribute::NoUnwind);

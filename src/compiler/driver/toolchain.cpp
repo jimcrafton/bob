@@ -77,6 +77,19 @@ std::optional<std::string> Toolchain::findLinker() const
         }
         return std::nullopt;
     }
+    if (options_.target == TargetSystem::macos) {
+#ifdef BOB_DEFAULT_MACHO_LINKER
+        if (isFile(BOB_DEFAULT_MACHO_LINKER)) {
+            return std::string(BOB_DEFAULT_MACHO_LINKER);
+        }
+#endif
+        // Beside Homebrew's too, whose folder a program started from the Finder hasn't in its PATH.
+        if (llvm::ErrorOr<std::string> found = llvm::sys::findProgramByName("ld64.lld")) {
+            return *found;
+        }
+        const std::string homebrew = "/opt/homebrew/bin/ld64.lld";
+        return isFile(homebrew) ? std::optional<std::string>(homebrew) : std::nullopt;
+    }
     if (options_.target == TargetSystem::linuxGnu) {
 #ifdef BOB_DEFAULT_ELF_LINKER
         if (isFile(BOB_DEFAULT_ELF_LINKER)) {
@@ -145,16 +158,17 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
         if (!options_.linkerPath.empty()) {
             return "linker not found at '" + options_.linkerPath + "'";
         }
-        return std::string(options_.target == TargetSystem::linuxGnu ? "ld.lld" : "lld-link") + " not found; install LLVM or pass --linker=<path>";
+        return std::string(options_.target == TargetSystem::linuxGnu ? "ld.lld" : options_.target == TargetSystem::macos ? "ld64.lld" : "lld-link") + " not found; install LLVM or pass --linker=<path>";
     }
     paths.linker = *linker;
 
-    if (options_.target == TargetSystem::linuxGnu) {
-        paths.runtimeLibrary = joinPath(options_.runtimeDir, abi::linuxRuntimeLibraryName);
-        paths.libcStub = joinPath(options_.runtimeDir, abi::linuxLibcStubName);
+    if (options_.target != TargetSystem::windows) {
+        const bool isMacos = options_.target == TargetSystem::macos;
+        paths.runtimeLibrary = joinPath(options_.runtimeDir, isMacos ? abi::macosRuntimeLibraryName : abi::linuxRuntimeLibraryName);
+        paths.libcStub = joinPath(options_.runtimeDir, isMacos ? abi::macosSystemStubName : abi::linuxLibcStubName);
         for (const std::string& path : {paths.runtimeLibrary, paths.libcStub}) {
             if (!isFile(path)) {
-                return "no bob runtime for linux: '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
+                return "no bob runtime for " + std::string(targetName(options_.target)) + ": '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
             }
         }
         return std::nullopt;

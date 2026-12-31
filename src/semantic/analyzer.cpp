@@ -2563,9 +2563,9 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
             error(block->result, "sema.notCType", "a C function returns a C type, not '" + typeName(result) + "'" + cTypeHint(result));
             return types_.error();
         }
-        bool refused = refuseLinuxCType(block->result, result);
+        bool refused = refuseUnbuiltCType(block->result, result);
         for (size_t i = 0; i < params.size(); ++i) {
-            refused = refuseLinuxCType(block->params[i], params[i]) || refused;
+            refused = refuseUnbuiltCType(block->params[i], params[i]) || refused;
         }
         if (refused) {
             return types_.error();
@@ -2719,7 +2719,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         }
         else if (type != types_.error() && !cString) {
             const bool isVariadic = message->cVariadicFixed >= 0 && i >= static_cast<size_t>(message->cVariadicFixed);
-            valid = !refuseLinuxCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic) && valid;
+            valid = !refuseUnbuiltCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic) && valid;
         }
     }
     const Type* result = message->returnType;
@@ -2728,7 +2728,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         valid = false;
     }
     else if (result != types_.error() && result->kind != TypeKind::voidType) {
-        valid = !refuseLinuxCType(decl->returnType, result) && valid;
+        valid = !refuseUnbuiltCType(decl->returnType, result) && valid;
     }
     message->externC = true;
     message->cSymbol = symbol;
@@ -2739,7 +2739,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
 
 namespace {
 
-// Whether C code given a `type` can reach a record with bit-fields, which Linux lays out in another way.
+// Whether C code given a `type` can reach a record with bit-fields, which Linux and macOS lay out in another way.
 bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
 {
     type = canonical(type);
@@ -2770,11 +2770,11 @@ bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
 
 }
 
-// Until Linux's rules for records and small integers are built and tested, a signature that needs them
-// is an error, not code that passes garbage (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14).
-bool Analyzer::refuseLinuxCType(const Node* node, const Type* type, bool isVariadic)
+// Until the rules of Linux and macOS for records and small integers are built and tested, a signature that needs
+// them is an error, not code that passes garbage (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14; MX-07, MX-08).
+bool Analyzer::refuseUnbuiltCType(const Node* node, const Type* type, bool isVariadic)
 {
-    if (options_.target != TargetSystem::linuxGnu || node == nullptr || type == nullptr) {
+    if (options_.target.value_or(TargetSystem::windows) == TargetSystem::windows || node == nullptr || type == nullptr) {
         return false;
     }
     const Type* passed = canonical(type);
@@ -2793,7 +2793,8 @@ bool Analyzer::refuseLinuxCType(const Node* node, const Type* type, bool isVaria
     else {
         return false;
     }
-    unsupported(node, "'" + typeName(type) + "', " + what + " in a C function's signature on linux,", "step 4 of the Linux port");
+    unsupported(node, "'" + typeName(type) + "', " + what + " in a C function's signature on " + targetName(*options_.target) + ",",
+                *options_.target == TargetSystem::macos ? "step 4 of the macOS port" : "step 4 of the Linux port");
     return true;
 }
 

@@ -327,6 +327,8 @@ inline constexpr uint32_t metaFirstFieldOffset = 16;
 // defines `__start_bobcls` and `__stop_bobcls` (platform/classRegistry.h).
 inline constexpr const char* classRegistrySection = ".bobcls$m";
 inline constexpr const char* elfClassRegistrySection = "bobcls";
+// Segment and section, which the linker brackets with `section$start$__DATA$__bobcls` and `section$end$…`.
+inline constexpr const char* machOClassRegistrySection = "__DATA,__bobcls";
 // A class with a superclass in another DLL starts without what it inherits: a constant can't
 // hold an imported address, and another version of the DLL may override more. Each has a
 // BobClassLink here, bracketed the same way, which the image's entry gives to bobLinkClasses.

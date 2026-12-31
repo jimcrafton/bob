@@ -38,6 +38,8 @@ struct LinkJob {
 private:
     // ld.lld's, for a hosted Linux program; the options above for Windows images don't apply.
     std::vector<std::string> buildElfArguments(const ToolchainPaths& paths) const;
+    // ld64.lld's, for a hosted macOS program.
+    std::vector<std::string> buildMachOArguments(const ToolchainPaths& paths) const;
 };
 
 std::optional<std::string> runLink(const LinkJob& job, const ToolchainPaths& paths, std::string* commandLine);

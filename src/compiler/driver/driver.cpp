@@ -113,7 +113,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     std::string outputDirectory = directoryOf(outputPath);
     std::string sourceDirectory = directoryOf(options.inputPath);
     std::map<std::string, std::string> made;  // library name -> the .lib made this run
-    if (options.target == TargetSystem::linuxGnu) {
+    if (options.target != TargetSystem::windows) {
         // Only what gets linked matters: a module records its names for the program that imports it.
         const std::string* linked = nullptr;
         if (needs != nullptr && !isModule) {
@@ -123,7 +123,8 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
         }
         return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=linux yet (roadmap LX-12); " +
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap " +
+                                                              (options.target == TargetSystem::macos ? "MX-07" : "LX-12") + "); " +
                                                               "pass the library's .a file");
     }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
@@ -669,8 +670,9 @@ int Driver::runBobSource(const DriverOptions& options)
     else if (sharesRuntime && !isModule) {
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::program;
     }
-    if (sharesRuntime && options.target == TargetSystem::linuxGnu) {
-        return fail("sharing the runtime with bob libraries ('Library load:', bob DLLs) isn't supported for --target=linux yet (roadmap LX-21)");
+    if (sharesRuntime && options.target != TargetSystem::windows) {
+        return fail("sharing the runtime with bob libraries ('Library load:', bob DLLs) isn't supported for --target=" + std::string(targetName(options.target)) +
+                    " yet (roadmap " + (options.target == TargetSystem::macos ? "MX-11" : "LX-21") + ")");
     }
     if (sharesRuntime && isFreestanding(options)) {
         return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs; it loads them itself with 'Library loadImage:'");

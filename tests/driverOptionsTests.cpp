@@ -155,6 +155,14 @@ TEST(DriverOptions, Target)
     EXPECT_EQ(defaultOutputPath(object), "a.o");
     EXPECT_EQ(bob::driver::defaultModulePath(object), "a.o");
 
+    DriverOptions mac;
+    EXPECT_FALSE(parse({"--target=macos", "out/a.bob", "b.o"}, mac));
+    EXPECT_EQ(mac.target, bob::TargetSystem::macos);
+    EXPECT_EQ(defaultOutputPath(mac), "out/a");
+    EXPECT_EQ(bob::driver::defaultModulePath(mac), "out/liba.a");
+    EXPECT_EQ(bob::driver::buildStamp(mac), "O0 cpu=baseline profile=hosted target=macos reflect=invoke contracts=on traces=on");
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(mac)), bob::TargetSystem::macos);
+
     // A module --make compiles is for the same system.
     DriverOptions module = bob::driver::moduleOptions(program, "b.bob", "libb.a", {});
     DriverOptions child;
@@ -171,7 +179,7 @@ TEST(DriverOptions, Target)
         const std::string message = parse(args, options).value_or("");
         EXPECT_NE(message.find(text), std::string::npos) << message;
     };
-    refused({"--target=macos", "a.bob"}, "--target takes windows or linux, not 'macos'");
+    refused({"--target=solaris", "a.bob"}, "--target takes windows, linux or macos, not 'solaris'");
     refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
     refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");
     refused({"--target=linux", "-g", "a.bob"}, "-g isn't supported for --target=linux yet");
@@ -179,6 +187,13 @@ TEST(DriverOptions, Target)
     refused({"--target=linux", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=linux");
     refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");
     refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
+    refused({"--target=macos", "--profile=uefi", "a.bob"}, "--target=macos is for hosted programs");
+    refused({"--target=macos", "--dll", "a.bob"}, "--dll isn't supported for --target=macos yet");
+    refused({"--target=macos", "-g", "a.bob"}, "-g isn't supported for --target=macos yet");
+    refused({"--target=macos", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs, not --target=macos");
+    refused({"--target=macos", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=macos");
+    refused({"--target=macos", "--cpu=v3", "a.bob"}, "--cpu=v3 isn't a processor that --target=macos runs on");
+    refused({bob::isX64(bob::hostSystem) ? "--target=macos" : "--target=linux", "--cpu=native", "a.bob"}, "--cpu=native isn't a processor that");
 }
 
 TEST(DriverOptions, Dll)

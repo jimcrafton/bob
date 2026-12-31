@@ -24,6 +24,11 @@ inline constexpr const char* linuxRuntimeLibraryName = "libbobrt.a";
 inline constexpr const char* linuxLibcStubName = "libc.so.6";
 inline constexpr const char* linuxEntrySymbol = "_start";
 inline constexpr const char* linuxDynamicLinker = "/lib64/ld-linux-x86-64.so.2";
+// Hosted macOS (docs/bob-proposal-macos-port.md): the runtime, the stub that stands in for libSystem while linking,
+// the entry dyld calls, and the oldest system.
+inline constexpr const char* macosRuntimeLibraryName = "libbobrt.a";
+inline constexpr const char* macosSystemStubName = "libSystem.tbd";
+inline constexpr const char* macosVersion = "14.4";
 inline constexpr const char* uefiEntrySymbol = "efi_main";
 
 // The freestanding runtime's hooks (design §6.4), C functions the compiler

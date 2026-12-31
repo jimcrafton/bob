@@ -78,7 +78,8 @@ struct AnalyzeOptions {
     // `sema.otherCompiler`. Empty, as in tools: not checked.
     std::string compilerId;
     // The system the unit is compiled for (`bobc --target=`): an import compiled for another one is
-    // `sema.otherTarget`, and Linux C signatures that bob can't pass yet are refused. Empty, as in
+    // `sema.otherTarget`, C signatures for Linux and macOS that bob can't pass yet are refused, and so is what the
+    // target's processor hasn't. Empty, as in
     // tools: neither is checked.
     std::optional<TargetSystem> target;
     // Interfaces by module name, used before any `.bobi` on disk.

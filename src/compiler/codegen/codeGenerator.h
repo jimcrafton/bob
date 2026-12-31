@@ -54,6 +54,9 @@ uint64_t llvmSizeOf(const sema::Type* type, const sema::SemanticModel& model, co
 // after generating, and again after optimizing, which can raise it.
 void capMemoryAlignment(llvm::Module& module);
 
+// Mach-O has no COMDATs: its linker keeps one of each weak symbol, which is what link-once linkage makes there.
+void dropComdats(llvm::Module& module);
+
 // Before optimizing: checks once, not for each element written, that an array isn't shared (uniqueArrays.cpp).
 void checkArraysOnce(llvm::Module& module);
 

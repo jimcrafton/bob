@@ -1,6 +1,6 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); its runtime also runs on [macOS arm64](#34-macos-arm64-the-runtime-is-built). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); `bobc` and its programs also run on [macOS arm64](#34-macos-arm64), in part. This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
@@ -163,8 +163,8 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
-### 3.4 macOS arm64 (the runtime is built)
-The runtime is done and tested; `bobc` can't make macOS programs yet (`bob-proposal-macos-port.md`, step 2). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+### 3.4 macOS arm64
+`bobc` runs on a Mac and makes programs for it; 194 of the 205 `run` programs pass (`bob-proposal-macos-port.md`, §5). Still missing: records by value and small integers to C (refused, MX-07), `@[links:]`, `bobTests` (MX-06), `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
 - `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.
@@ -176,9 +176,10 @@ The runtime is done and tested; `bobc` can't make macOS programs yet (`bob-propo
   - Stacks are 8 MB unless asked otherwise: macOS's default is 512 KB.
 - `msgSend.S`: `x0`=self, `x1`=selector; saves `x0–x8` and `q0–q7`. arm64 may reorder loads, so it reads an entry's selector with `ldar` before its `imp`.
 - `libSystem.tbd`: a stub with the names of the functions above. Linking needs no Xcode.
+- `macosHeapBlocks.cpp`: the block functions straight on `malloc`, for `bobrtHosted`, as `win64HeapBlocks.cpp`. `hosted/compileThreadPosix.cpp` has the thread that compile-time code runs on: a trap leaves it with `longjmp`, and one that runs too long can't be ended.
 - The class registry is the section `__DATA,__bobcls`, between `section$start$__DATA$__bobcls` and `section$end$__DATA$__bobcls`.
 
-Build: the project in `src/runtime/macos` (building.md, "macOS"). Link: `ld64.lld -arch arm64 -platform_version macos 14.4 14.4 -dead_strip`, which also signs the program ad hoc, as arm64 requires. LLVM adds Mach-O's leading underscore to C symbols.
+Build: with `bobc`, or alone from `src/runtime/macos` (building.md, "macOS"). Link: `ld64.lld -arch arm64 -platform_version macos 14.4 14.4 -dead_strip`, which also signs the program ad hoc, as arm64 requires (`driver/linker.cpp`, `buildMachOArguments`). LLVM adds Mach-O's leading underscore to C symbols.
 
 ### 3.5 Android (sketch)
 Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall numbers and `svc #0`. There are two shapes:
@@ -190,12 +191,12 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 
 | What | Where | For another target |
 |---|---|---|
-| Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
-| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. Mach-O needs `ld64.lld` arguments and library names |
-| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux; LLVM's `writeArchive` does BSD's too |
-| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Only Windows x64 so far: for Linux, `Analyzer::refuseLinuxCType` refuses what would be passed wrongly. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
+| Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux\|macos` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
+| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. macOS: `ld64.lld` (`buildMachOArguments`), `libbobrt.a`, `libSystem.tbd` |
+| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux, Darwin's for macOS |
+| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Only Windows x64 so far: for Linux and macOS, `Analyzer::refuseUnbuiltCType` refuses what would be passed wrongly. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
-| `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
+| `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |
 
 The syntax library (`src/syntax`) and the analyzer (`src/semantic`) are target-independent, apart from the hardware tables above.

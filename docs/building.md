@@ -139,14 +139,20 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
 The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
 
 ## macOS
-bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos-port.md`). `bobc` doesn't build there yet. With Xcode's command line tools, Ninja and CMake 3.30 or later:
+bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos-port.md`). It needs Xcode's command line tools, CMake 3.30 or later, and `brew install llvm lld ninja`. LLVM comes from `/opt/homebrew/opt/llvm`, or from `BOB_LLVM_ROOT` in the environment (`BOB_LLVM_DEBUG_ROOT` for a debug build; the same LLVM does for both here).
 
+- **`bobc` and `bobimport`**, with the runtime beside them (presets `mac-release` and `mac-debug`):
+  ```text
+  cmake --preset mac-release && cmake --build --preset mac-release
+  out/build/mac-release/bin/bobc hello.bob && ./hello
+  ```
+  `bobTests` and the benchmarks don't build there yet (MX-06). `--dll`, `-g`, `@[links:]` and records by value to C are refused, with the task that brings them.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON
   cmake --build out/build/mac-tooling && out/build/mac-tooling/bin/bobToolingTests
   ```
-- **The runtime for macOS programs**, in `src/runtime/macos`. It makes `libbobrt.a` and `libSystem.tbd`, a stub that stands in for the SDK's in a link, in `out/build/macos-release/lib`. Its tests are the Linux runtime's, with macOS's answers where the two differ:
+- **The runtime for macOS programs**, in `src/runtime/macos`. It's built with `bobc` too; this is for its tests. It makes `libbobrt.a` and `libSystem.tbd`, a stub that stands in for the SDK's in a link, in `out/build/macos-release/lib`. Its tests are the Linux runtime's, with macOS's answers where the two differ:
   ```text
   cd src/runtime/macos && cmake --preset macos-release && cmake --build --preset macos-release
   ctest --test-dir ../../../out/build/macos-release --output-on-failure

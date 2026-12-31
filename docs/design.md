@@ -1496,7 +1496,7 @@ src/runtime/
                (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, locks,
                executors, thread-locals, error traces, traps
   platform/    platform.h (the OS contract), common/ (the page heap), win64/ (entry, console, files, memory, threads,
-               DLLs, kernel32.def, msgSend.asm, chkstk.asm), linux/ (the same over libc), freestanding/
+               DLLs, kernel32.def, msgSend.asm, chkstk.asm), linux/ (the same over libc), macos/ (over libSystem), freestanding/
                (Platform hooks, the PE loader)
   hosted/      the runtime inside bobc, for compile-time code
   crt/         memcpy/memset/memmove/memcmp, _fltused

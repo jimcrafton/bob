@@ -860,7 +860,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 
 **Imported modules for another system** (design §11.7, LD5): compile-time code runs where `bobc` does, so with `--target=` naming another system it can't run code of an imported module. Constants the module exports still work, as their values are in its interface. A constant, expression or block that reaches the module's code is `compiletime.otherTarget`.
 
-**Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected.
+**Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected. On macOS code that runs too long can't be stopped, so `bobc` runs no more compile-time code after it.
 
 **`meta`** is a reserved unary message on any value or type. It's always answered from static types, and never evaluates its receiver.
 
@@ -916,6 +916,7 @@ The model is Object Pascal's units (design §11.5).
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
 - **`sema.otherTarget`** (LX-03): the module was compiled for another system than this unit (`bobc --target=`), as its interface records. Compile it again for this one.
+- **`sema.notOnTarget`** (MX-04): the target's processor doesn't have it. On macOS, whose processor is arm64: a port's `contents`, `@[interrupt]`, and every `Cpu` message but `pause`.
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
@@ -1135,7 +1136,7 @@ programs.
 - **Making one:** `T all: s` (every lane), `real64x2 x: a y: b`, `real64x4 x: … y: … z: … w: …` and `real32x4 x:y:z:w:`, `T low: h high: h` for the 256-bit ones from two halves. Arguments are the lane type (halves: the 128-bit vector of the same lane type); another selector is `sema.unknownMessage`, listing the ones there are.
 - **Arithmetic:** `+ - * /` element-wise. The other operand is the same vector, or a scalar the lane type takes (`canWiden`), which goes to every lane: `v * 2.0`, `0.5 * v`, `dt / v`. A literal next to a vector is typed as a lane (`f * 0.5` on a `real32x4` is `real32`). Anything else is `sema.typeMismatch` (a `real64x2` with a `real64x4`, or a `real64` with a `real32x4`: convert one first). `%`, comparisons and the bitwise operators aren't defined on vectors (no masks yet).
 - **Unary:** `negated`, `abs`, `sqrt` (element-wise, sends `negate`/`absolute`/`squareRoot`), `sum` (the lanes added in order, `llvm.vector.reduce.fadd`), `reciprocalSqrtEstimate`, `low` and `high` (the halves of a 256-bit vector), `x y z w` (a lane; only as many as there are), and conversions `asReal64x4`, `asReal32x4`, `asReal64x2`… between vectors with the same lane count (`SendKind::conversion`; real64 lanes to real32 round).
-- **`reciprocalSqrtEstimate`:** SSE's `rsqrtps`, four real32 lanes at a time (real64 lanes go through real32, as the benchmarks game's n-body does; a two-lane vector is padded with ones). About 12 bits; refine it with Newton steps, `r := r * 1.5 - x * 0.5 * r * (r * r)`.
+- **`reciprocalSqrtEstimate`:** SSE's `rsqrtps` (on arm64 `frsqrte` and one `frsqrts` step, at least as exact), four real32 lanes at a time (real64 lanes go through real32, as the benchmarks game's n-body does; a two-lane vector is padded with ones). About 12 bits; refine it with Newton steps, `r := r * 1.5 - x * 0.5 * r * (r * r)`.
 - **Keyword:** `v at: i` (an integer lane; a literal past the last lane is `sema.literalOutOfRange`, a computed one traps with index out of range), `v min: w`, `v max: w` (element-wise, the same vector type).
 - **Sends:** the vector-only messages are `SendKind::vectorOperation` with the selector in `op` and the vector in `operandType`; arithmetic, `negated`, `abs`, `sqrt`, `min:`, `max:` and conversions reuse the scalar kinds with a vector `operandType`.
 - **Target CPU:** `bobc --cpu=baseline` (default: x86-64, SSE2), `v2` (x86-64-v2: SSE4.2, POPCNT), `v3` (x86-64-v3: AVX2, FMA, BMI), `v4` (x86-64-v4: AVX-512) or `native` (the build machine's CPU and features). It sets LLVM's target CPU, so it changes the instructions chosen for all code, not only vectors; results are the same. A program built for `v3` won't start on a CPU without AVX2.
@@ -1723,11 +1724,11 @@ Tasks run: { [group]
   - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
   - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
   - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
-- **On macOS** (the runtime only, so far):
+- **On macOS:**
   - **`name`** keeps 63 bytes, and is cut as on Linux.
   - **`stackSize`** is rounded up to 64 KB. 0 gives 8 MB.
-  - **`priority`:** `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest priority. None needs special rights, and a thread that such a thread starts is normal (MD6, open).
-  - **`processors`:** macOS can't keep a thread on some of them. Naming all of them works, naming some traps (`threadNotStarted`), and one that doesn't exist traps as elsewhere (MD5, open).
+  - **`priority`:** `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest priority. None needs special rights, and a thread that such a thread starts is normal (MD6).
+  - **`processors`:** macOS can't keep a thread on some of them. Naming all of them works, naming some traps (`threadNotStarted`), and one that doesn't exist traps as elsewhere (MD5).
   - **`apartment`** traps, as on Linux.
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 

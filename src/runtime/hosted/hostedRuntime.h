@@ -19,6 +19,9 @@ struct Diagnostic {
 struct RunResult {
     bool completed = false;
     bool timedOut = false;
+    // With timedOut, where a thread can't be ended from outside: the code may still be running, so its memory has to
+    // stay, and `run` won't run anything else.
+    bool stillRunning = false;
     int32_t trapReason = 0;
     // With TrapReason::linkedLater: the symbol whose code the compiler doesn't have.
     std::string unavailable;
