@@ -446,6 +446,18 @@ void Generator::describeClasses()
         }
         debugType(info->type);
         llvm::GlobalVariable* global = classGlobals_.at(info.get());
+        if (debug_->isDwarf()) {
+            // What bobDebug.py goes by from an object to the type of its own class: the class's symbol names a variable
+            // here, and that one's type has the class as its argument.
+            llvm::DIType* object = llvm::cast<llvm::DIDerivedType>(debugType(info->type))->getBaseType();
+            const std::string name = "classOf<" + debugClassName(info.get()) + ">";
+            llvm::DICompositeType* of = debugStruct(name, name, offsetof(BobClass, instanceSize));
+            dib.replaceArrays(of, dib.getOrCreateArray({dib.createInheritance(of, debugClassInfo(), 0, 0, llvm::DINode::FlagPublic)}),
+                              dib.getOrCreateArray({dib.createTemplateTypeParameter(nullptr, "T", object, false)}));
+            global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), global->getName(), "", debug_->file(info->decl->range),
+                                                                   debug_->line(info->decl->range), of, global->hasInternalLinkage()));
+            continue;
+        }
         global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(info->decl->range),
                                                                debug_->line(info->decl->range), debugClassInfo(), global->hasInternalLinkage()));
     }

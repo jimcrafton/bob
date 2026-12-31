@@ -23,4 +23,12 @@ _start:
     .cfi_endproc
     .size   _start, . - _start
 
+// The script that shows bob's values, where gdb looks for one: 4 is Python, then a name and the script. It's in every
+// program, as this file is, and --strip-debug takes it out of those built without -g.
+    .section .debug_gdb_scripts, "MS", @progbits, 1
+    .byte   4
+    .ascii  "gdb.inlined-script.bobDebug\n"
+    .incbin "bobDebug.py"
+    .byte   0
+
     .section .note.GNU-stack, "", @progbits

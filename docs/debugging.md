@@ -72,11 +72,33 @@ step, next, finish, continue                        step, next, finish, continue
   them. Put it in `~/.gdbinit` or `~/.lldbinit`. Without it everything works but showing the source.
 - **Names** are bob's, as in the table below. gdb adds the types of the parameters, `Shape>>areaOf:scale:(Size, int32)`.
   A plain `break pick:` doesn't work in gdb, because `:` separates a file from a line; `break -function pick:` does.
-- **Types** have the names below. Values are still shown as they're stored: a `string` is `buffer`, `info` and
-  `inlineBytes`, an array is `storage`, an object is an address (`print *self`). Showing them in bob's terms is LX-19.
+- **Types** have the names below. With the script that follows, their values are in bob's terms. Without it they're
+  shown as they're stored: a `string` is `buffer`, `info` and `inlineBytes`, an array is `storage`.
 - **Stepping** is as on Windows, but gdb goes from the last statement of a `for` loop over a range straight to the first,
   without stopping on the header in between. lldb stops there.
 - **Code without lines** is line 0 in the line table, DWARF's way to say so.
+
+**Strings, containers and objects.** `bobDebug.py` does for both debuggers what the Natvis does on Windows. Each has to be
+told about it once:
+- **gdb** finds it in the program: `-g` programs have it in a `.debug_gdb_scripts` section, so it always fits the
+  program, also on another machine or with a core dump. gdb runs such a script only from folders you trust. Until then it
+  says "auto-loading has been declined". Name the folder your programs are in, in `~/.gdbinit`:
+  `add-auto-load-safe-path /mnt/d/code`.
+- **lldb** doesn't look in programs. The file is beside `libbobrt.a`; put this in `~/.lldbinit`, with the whole path:
+  `command script import /mnt/d/code/bob/out/build/linux-release/lib/bobDebug.py`. gdb takes the same file with `source`.
+
+| | gdb | lldb |
+|---|---|---|
+| string, optional, enum, tuple | as in the table below; records and tuples in gdb's own way, `{w = 3, h = 4}` | as in the table below |
+| array, slice, set | `{count = 3} = {10, 20, 30}` | `{count = 3}`, then `[0] = 10` … |
+| dictionary, hashtable | `{count = 2} = {["bo"] = 7, ["cy"] = 9}` | `{count = 2}`, then `[0] = "bo" = 7` … |
+| a variable that is an object | its own class and where it is, `Puppy @ 0x7ffff7ea0180` | the same, `0x00007ffff7ea0180 Puppy` |
+| the object, `print *animal` or `frame variable *animal` | `Puppy = {legs = 4, …, weeks = 8, [refs] = 2}` | the same, a line each |
+
+- An object has every field of the class it is, whatever the variable's type, by way of the class's symbol. If that class's
+  module was built without `-g`, it has its name and the fields of the variable's type.
+- `print/r` in gdb and `frame variable -R` in lldb show what's underneath. Fields go by the names they're stored under:
+  `print dog->owner`, `print numbers.storage->elements[2]`.
 
 ## With codetools
 Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are: breakpoints by file and line (on
@@ -184,7 +206,7 @@ and lays blocks out in source order, a loop's step before its body. At every lev
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
 breakpoints, the stack, variables, what the Natvis shows, and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
 `tests/linuxDebugTests.cpp` checks the DWARF with `llvm-dwarfdump --verify` and gives gdb and lldb the same scripted sessions in
-WSL; each is skipped without its debugger.
+WSL; each is skipped without its debugger. Some of them load `bobDebug.py`, as described above, and look at a value of every kind.
 
 ## Not built
 In the order `bob-proposal-debugging.md` puts them:

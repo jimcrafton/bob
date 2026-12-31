@@ -98,12 +98,18 @@ struct Debugger {
     std::string print;
 };
 
+// D:/… is /mnt/d/… in WSL.
+std::string mountedDrive(const std::string& path)
+{
+    return "/mnt/" + llvm::StringRef(path).take_front(1).lower() + "/";
+}
+
 std::vector<Debugger> debuggers()
 {
-    // The sources are at D:/… for bobc and at /mnt/d/… in WSL.
+    // The sources are at D:/… for bobc.
     const std::string drive(1, BOB_TEST_PROGRAMS_DIR[0]);
-    const std::string mounted = "/mnt/" + llvm::StringRef(drive).lower() + "/";
-    return {{"gdb", BOB_TEST_GDB, {"-q", "-nx", "-batch", "-x", "script"},
+    const std::string mounted = mountedDrive(drive);
+    return {{"gdb", BOB_TEST_GDB, {"-q", "-nx", "-batch", "-ix", "before", "-x", "script"},
              "set confirm off\nset debuginfod enabled off\nset width 0\nset substitute-path " + drive + ":/ " + mounted + "\n",
              [](const std::string& file, const std::string& line) { return "break " + file + ":" + line; }, "break -function ", "backtrace",
              "info args\ninfo locals", "print "},
@@ -136,9 +142,26 @@ protected:
     // Builds `name` and gives the debugger the commands one after another.
     void session(const std::string& name, const std::vector<Step>& steps, int optLevel = 0)
     {
-        const Debugger& debugger = GetParam();
         ASSERT_NO_FATAL_FAILURE(build(debugProgram(name), "program", [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }));
+        converse(steps);
+    }
+
+    // The same with bobDebug.py: gdb finds it in the program, once it trusts the folder, and lldb is told where it is.
+    void scriptedSession(const std::string& name, const std::vector<Step>& steps, int optLevel = 0)
+    {
+        ASSERT_NO_FATAL_FAILURE(build(debugProgram(name), "program", [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }));
+        converse(steps, true);
+    }
+
+    void converse(const std::vector<Step>& steps, bool withScript = false)
+    {
+        const Debugger& debugger = GetParam();
         std::string script = debugger.setup;
+        const std::string runtime = BOB_TEST_LINUX_RUNTIME_DIR;
+        std::ofstream(workPath("before"), std::ios::binary) << (withScript ? "add-auto-load-safe-path /mnt\n" : "set auto-load python-scripts off\n");
+        if (withScript && debugger.name == "lldb") {
+            script += "command script import \"" + mountedDrive(runtime) + runtime.substr(3) + "/bobDebug.py\"\n";
+        }
         const auto mark = [](size_t i) { return "==step " + std::to_string(i) + "=="; };
         for (size_t i = 0; i <= steps.size(); ++i) {
             script += (debugger.name == "gdb" ? "echo " + mark(i) + "\\n" : "script print('" + mark(i) + "')") + "\n";
@@ -158,7 +181,7 @@ protected:
             const size_t from = output.find("\n" + mark(i) + "\n");
             const size_t to = output.find("\n" + mark(i + 1) + "\n");
             ASSERT_TRUE((i == 0 || from != std::string::npos) && to != std::string::npos) << steps[i].command << everything;
-            const std::string answer = output.substr(i == 0 ? 0 : from, to - (i == 0 ? 0 : from));
+            const std::string answer = output.substr(i == 0 ? 0 : from, to + 1 - (i == 0 ? 0 : from));
             size_t at = 0;
             for (const std::string& shown : steps[i].shown) {
                 at = answer.find(shown, at);
@@ -206,7 +229,7 @@ TEST_F(LinuxDebugInfo, OnlyWithTheOption)
         GTEST_SKIP() << "no runtime for Linux";
     }
     ASSERT_NO_FATAL_FAILURE(build(debugProgram("debugShapes"), "with"));
-    EXPECT_FALSE(debugSections("with").empty());
+    EXPECT_EQ(std::ranges::count(debugSections("with"), ".debug_gdb_scripts"), 1);
     EXPECT_FALSE(llvm::sys::fs::exists(workPath("with.natvis")));
     ASSERT_NO_FATAL_FAILURE(build(debugProgram("debugShapes"), "without", [](bob::driver::DriverOptions& options) { options.debugInfo = false; }));
     EXPECT_EQ(debugSections("without"), std::vector<std::string>());
@@ -324,6 +347,145 @@ TEST_P(LinuxDebugger, StopsWhereAProgramTraps)
             {debugger.stack, {"bobRuntimeTrap", "double:", marked("debugOverflow", "overflow"), "main"}},
         }, optLevel);
     }
+}
+
+// bobDebug.py shows what the Natvis shows on Windows (Debugger.ShowsBuiltInTypes), in each debugger's own form.
+TEST_P(LinuxDebugger, ShowsBuiltInTypes)
+{
+    const Debugger& debugger = GetParam();
+    const bool isGdb = debugger.name == "gdb";
+    std::vector<Step> steps = {{breakAt(marked("debugNatvis", "look")), {}}, {"run", {marked("debugNatvis", "look")}}};
+    // `lldb`: when it says it another way.
+    const auto shows = [&](const std::string& name, const std::string& gdb, const std::vector<std::string>& lldb = {}) {
+        std::vector<std::string> shown = {"= " + gdb + "\n"};
+        if (!isGdb && !lldb.empty()) {
+            shown = lldb;
+        }
+        steps.push_back({debugger.print + name, shown});
+    };
+    shows("tiny", "-5");
+    shows("none", "\"\"");
+    shows("inlined", "\"short\"");
+    shows("buffered", "\"longer than fifteen bytes\"");
+    shows("accents", "\"\u00e9\u2192\"");
+    shows("accentsBuffered", "\"na\u00efve caf\u00e9, d\u00e9j\u00e0 vu \u20ac\"");
+    shows("cut", "\"a\\000b\"", {"= \"a\\0b\"\n"});
+    shows("empty", "{count = 0}");
+    shows("full", "{count = 3} = {10, 20, 30}", {"= {count = 3} {\n", "[0] = 10\n", "[1] = 20\n", "[2] = 30\n}"});
+    shows("words", "{count = 2} = {\"one\", \"two\"}", {"= {count = 2} {\n", "[0] = \"one\"\n", "[1] = \"two\"\n}"});
+    // The hashes, and with them the order, are the same in every run. A removed entry isn't shown.
+    shows("ages", "{count = 2} = {[\"bo\"] = 7, [\"cy\"] = 9}", {"= {count = 2} {\n", "[0] = \"bo\" = 7\n", "[1] = \"cy\" = 9\n}"});
+    shows("noAges", "{count = 0}");
+    shows("codes", "{count = 1} = {[404] = \"missing\"}", {"= {count = 1} {\n", "[0] = 404 = \"missing\"\n}"});
+    shows("seen", "{count = 1} = {7}", {"= {count = 1} {\n", "[0] = 7\n}"});
+    shows("suits", "clubs | hearts (0x5)");
+    shows("noSuits", "(0x0)");
+    shows("maybe", "6");
+    shows("nothing", "nil");
+    shows("maybeText", "\"yes\"");
+    shows("size", "{w = 3, h = 4}", {"= (w = 3, h = 4)\n"});
+    shows("odd", "{short = 65, class = true}", {"= (short = 65, class = true)\n"});
+    shows("pair", "{_0 = 1, _1 = \"two\"}", {"= (1, \"two\")\n"});
+    shows("bounds", "{low = 1, high = 9}", {"= (low = 1, high = 9)\n"});
+    shows("point", "point");
+    shows("circle", "circle: (radius = 2.5)");
+    shows("box", "box: (w = 3, h = 4)");
+    shows("label", "label: \"tag\"");
+    shows("doubled", "double: 8");
+    shows("bytes", "{7, 8, 9, 10}");
+    shows("part", "{count = 3} = {7, 8, 9}", {"= {count = 3} {\n", "[0] = 7\n", "[1] = 8\n", "[2] = 9\n}"});
+    shows("far", "12");
+    shows("percent", "40");
+    shows("action", "[] in main");
+    shows("header", "{length = 20}", {"= (length = 20)\n"});
+    shows("tcpHeader", "{window = 64, flags = 1}", {"= (window = 64, flags = 1)\n"});
+    scriptedSession("debugNatvis", steps);
+}
+
+TEST_P(LinuxDebugger, ShowsAnObjectAsItsOwnClass)
+{
+    const Debugger& debugger = GetParam();
+    const bool isGdb = debugger.name == "gdb";
+    std::vector<Step> steps = {{breakAt(marked("debugNatvis", "look")), {}}, {"run", {marked("debugNatvis", "look")}}};
+    // The class's name and every field, in order and with nothing between them.
+    const auto shows = [&](const std::string& name, const std::string& className, const std::vector<std::string>& fields) {
+        std::string shown = className + (isGdb ? " = {" : " {\n");
+        for (const std::string& field : fields) {
+            shown += isGdb ? field + ", " : "  " + field + "\n";
+        }
+        steps.push_back({debugger.print + "*" + name, {"= " + shown + (isGdb ? "" : "  ") + "[refs] = "}});
+    };
+    shows("plain", "Animal", {"legs = 3", "title = \"animal\""});
+    // Two levels below the variable's type.
+    shows("animal", "Puppy", {"legs = 4", "title = \"animal\"", "owner = \"Bo\"", "weeks = 8"});
+    shows("stray", "Stray", {"legs = 3", "title = \"animal\""});
+    shows("ghost", "Ghost", {"legs = 4", "title = \"animal\"", "seen = true"});
+    shows("protocol", "Dog", {"legs = 4", "title = \"animal\"", "owner = \"Cy\""});
+    shows("busy", "Kind17", {"id = 1", "extra17 = 17"});
+    shows("socket", "Socket", {"port = 8080"});
+    shows("tcpSocket", "Socket", {"state = \"closed\""});
+    // The variable itself is the class and the address.
+    steps.push_back({debugger.print + "animal", {isGdb ? "= Puppy @ 0x" : "= 0x", isGdb ? "\n" : " Puppy\n"}});
+    steps.push_back({debugger.print + "noDog", {isGdb ? "= nil\n" : "= nullptr\n"}});
+    steps.push_back({debugger.print + "zoo", {"{count = 3}", "Animal", "Puppy", "Dog"}});
+    // Fields by name, as without the script.
+    steps.push_back({debugger.print + "dog->owner", {"= \"Al\"\n"}});
+    scriptedSession("debugNatvis", steps);
+}
+
+TEST_P(LinuxDebugger, ShowsGenericClasses)
+{
+    const Debugger& debugger = GetParam();
+    for (int optLevel : {0, 2}) {
+        std::vector<Step> steps = {
+            {breakAt(marked("debugGenerics", "look")), {}},
+            {"run", {marked("debugGenerics", "look")}},
+            {debugger.print + "*ints", {"Vector of: int32", "count = 1", "last = 5"}},
+            {debugger.print + "*sized", {"Vector of: int32", "count = 1", "last = 5"}},
+            {debugger.print + "*plain", {"Plain", "width = 9"}},
+            {debugger.print + "*pair", {"Pair of: [string, int32]", "key = \"k\"", "value = 1"}},
+        };
+        if (optLevel == 0) {
+            steps.push_back({debugger.print + "*dates", {"Vector of: other.Date", "last = (day = 3)"}});
+            steps.push_back({debugger.print + "*above", {"Named of: int32", "last = nil", "name = \"none\""}});
+            steps.push_back({debugger.print + "found", {"= at: 4\n"}});
+        }
+        scriptedSession("debugGenerics", steps, optLevel);
+    }
+}
+
+// Classes of modules, each described in its own library.
+TEST_P(LinuxDebugger, ShowsObjectsOfModules)
+{
+    const Debugger& debugger = GetParam();
+    for (const char* name : {"geometry.bob", "shapes.bob", "app.bob"}) {
+        ASSERT_FALSE(llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/modules/" + name, workPath(name)));
+    }
+    ASSERT_NO_FATAL_FAILURE(build(workPath("app.bob"), "program", [](bob::driver::DriverOptions& options) {
+        options.make = true;
+        options.jobs = 1;
+    }));
+    const llvm::StringRef text = "shape describe = ";
+    const std::string source = readFileOrEmpty(workPath("app.bob"));
+    const std::string place = "app.bob:" + std::to_string(1 + llvm::StringRef(source).take_front(source.find(text)).count('\n'));
+    converse({
+        {breakAt(place), {}},
+        {"run", {place}},
+        {debugger.print + "p", {"x = -2, y = 5"}},
+        {debugger.print + "*sq", {"Square", "side = 4", "cachedArea = 16"}},
+        {debugger.print + "*shape", {"Rectangle", "corner = ", "x = 0, y = 0", "width = 5", "height = 2"}},
+    }, true);
+}
+
+// Every variable is listed from the start, with whatever is in memory: no errors, and no hang.
+TEST_P(LinuxDebugger, ShowsVariablesThatAreNotSet)
+{
+    const Debugger& debugger = GetParam();
+    const std::string first = "debugNatvis.bob:95";
+    scriptedSession("debugNatvis", {{breakAt(first), {}}, {"run", {first}}, {debugger.variables, {"tiny = -5", "zoo = ", "total = "}}});
+    const std::string output = readFileOrEmpty(workPath("stdout.txt")) + readFileOrEmpty(workPath("stderr.txt"));
+    EXPECT_EQ(output.find("Traceback"), std::string::npos) << output;
+    EXPECT_EQ(output.find("Error"), std::string::npos) << output;
 }
 
 INSTANTIATE_TEST_SUITE_P(Linux, LinuxDebugger, ::testing::ValuesIn(debuggers()),

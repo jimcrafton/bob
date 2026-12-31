@@ -30,7 +30,7 @@ flowchart LR
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
 | 4. C calls: records by value, small integers | LX-12 to LX-14 | **next** |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
-| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | under way: LX-18 is done |
+| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | under way: LX-18 and LX-19 are done |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
 
 **What a Linux program can and can't do today:**
@@ -43,7 +43,7 @@ flowchart LR
 | Modules | work as static libraries; each is compiled for one system (`sema.otherTarget`) |
 | `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
 | Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
-| `-g` | works: lines, names and variables in gdb and lldb ([debugging.md](debugging.md#on-linux)). Strings, containers and objects are shown as they're stored until LX-19 |
+| `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux)) |
 | `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, with the task that brings them |
 | Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
 
