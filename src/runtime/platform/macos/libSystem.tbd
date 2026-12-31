@@ -17,5 +17,5 @@ exports:
                    _pthread_attr_setstacksize, _pthread_create, _pthread_detach, _pthread_getspecific,
                    _pthread_join, _pthread_key_create, _pthread_mutex_lock, _pthread_mutex_unlock, _pthread_self,
                    _pthread_set_qos_class_self_np, _pthread_setname_np, _pthread_setschedparam,
-                   _pthread_setspecific, _pthread_threadid_np, _read, _sched_get_priority_max, _signal, _stat, _sysctlbyname, _write ]
+                   _pthread_setspecific, _pthread_threadid_np, _raise, _read, _sched_get_priority_max, _sigaction, _sigaltstack, _signal, _stat, _sysctlbyname, _write ]
 ...

@@ -1,0 +1,17 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: stack overflow
+# Frames of 256 KB on a stack of 1 MB, much larger than the guard page below it (docs/semantics.md, "Stack overflow").
+program trapStackOverflow, 0.1.0
+{
+    msg deep: (level: int32) -> int32 {
+        room: array of: int32 by: [0 to: 65535];
+        room at: level put: level;
+        below := if level < 1000 { self deep: level + 1 } else { 0 };
+        return below + (room at: below % 65536);   # needs the whole array, so optimizing can't drop it
+    }
+
+    msg main: (args: array) -> int32 {
+        task := { return self deep: 0; } startOnNewThread: (ThreadOptions stackSize: 1048576);
+        return task wait;
+    }
+}

@@ -999,6 +999,39 @@ TEST_F(LinuxTarget, ObjectsAndArchivesAreElf)
     EXPECT_NE(output.find("compiling 'geometry'"), std::string::npos) << output;
 }
 
+// A large frame touches each of its pages, so it can't step over the guard page: in the code itself, and on Windows
+// in __chkstk. The frames here are never written to, so nothing else would touch them.
+TEST_F(LinuxTarget, LargeFramesAreProbed)
+{
+    write("large.ll", "declare void @use(ptr)\ndefine void @large() {\n  %room = alloca [262144 x i8], align 16\n"
+                      "  call void @use(ptr %room)\n  ret void\n}\n");
+    write("small.ll", "declare void @use(ptr)\ndefine void @small() {\n  %room = alloca [256 x i8], align 16\n"
+                      "  call void @use(ptr %room)\n  ret void\n}\n");
+    const std::string x64Probe("\x48\xC7\x04\x24\0\0\0\0", 8);   // movq $0, (%rsp)
+    const std::string arm64Probe("\xFF\x03\0\xF9", 4);          // str xzr, [sp]
+    std::string error;
+    const bool hasArm64 = !bob::driver::targetDataLayout(bob::TargetSystem::macos, error).empty();
+    for (int level : {0, 2}) {
+        auto objectOf = [&](bob::TargetSystem target, const std::string& name) {
+            std::string output;
+            const int code = buildFor(target, name + ".ll", output, [&](bob::driver::DriverOptions& options) {
+                options.compileOnly = true;
+                options.optLevel = level;
+            });
+            EXPECT_EQ(code, 0) << output;
+            return readWork((name + bob::objectExtension(target)).c_str());
+        };
+        EXPECT_NE(objectOf(bob::TargetSystem::linuxGnu, "large").find(x64Probe), std::string::npos);
+        EXPECT_EQ(objectOf(bob::TargetSystem::linuxGnu, "small").find(x64Probe), std::string::npos);
+        const std::string windows = objectOf(bob::TargetSystem::windows, "large");
+        EXPECT_NE(windows.find("__chkstk"), std::string::npos);
+        EXPECT_EQ(windows.find(x64Probe), std::string::npos);
+        if (hasArm64) {
+            EXPECT_NE(objectOf(bob::TargetSystem::macos, "large").find(arm64Probe), std::string::npos);
+        }
+    }
+}
+
 // ld.lld makes a position-independent executable from a program, the runtime's archive and libc's stub.
 // The runtime here is a stand-in with only what the program calls; the stub is an empty linker script.
 TEST_F(LinuxTarget, LinksWithLdLld)

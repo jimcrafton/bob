@@ -205,6 +205,10 @@ int main(int argc, char** argv)
     const Result foreignLeak = run({"foreign leaks"});
     check("a leak on one", {foreignLeak.output, foreignLeak.errors.substr(0, 23), foreignLeak.code}, 0, end, "bob: leak: 1 object(s),");
     check("a trap on one", run({"foreign traps"}), 101, "", "bob: runtime trap: index out of range\n");
+    check("a stack overflow", run({"overflow"}), 101, "", "bob: runtime trap: stack overflow\n");
+    check("one on another thread", run({"overflow there"}), 101, "", "bob: runtime trap: stack overflow\n");
+    check("a bad address isn't one", run({"bad address"}), -SIGSEGV, "", "");
+    check("nor is a signal that's sent", run({"sent signal"}), -SIGSEGV, "", "");
     check("input", run({"input"}, Reader::all, systemFile), 0, contentsOf(systemFile) + end, "");
     check("no input", run({"input"}), 0, end, "");
     const std::string beside = std::filesystem::path(program).parent_path().string() + "/";

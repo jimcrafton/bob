@@ -1,5 +1,6 @@
 #include "abi.h"
 #include "bobRuntime.h"
+#include "common/stackOverflow.h"
 #include "objectModel.h"
 #include "platform.h"
 #include "runtimeInternal.h"
@@ -67,6 +68,7 @@ extern "C" [[noreturn]] void bobLinuxMain(int count, char** arguments, char** en
 {
     // Writing to a pipe nobody reads is an error for the write to report, not the end of the program.
     signal(SIGPIPE, SIG_IGN);
+    bob::runtime::trapStackOverflows();
     startHashes(environment);
     bobThreadMain();
     void* args = argumentArray(count, arguments);

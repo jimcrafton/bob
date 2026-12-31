@@ -1995,7 +1995,7 @@ Output is UTF-8. A Windows console's input is converted from UTF-16, and invalid
 - **Exit code:** what `main:` returns. A trap exits with 101.
 - **Standard input:** text only, a line at a time with `Console readLine`. There's no binary stdin yet; to read bytes, read a file.
 - **Environment variables:** none yet. A C import of `GetEnvironmentVariableW` works in the meantime (Part 15).
-- **Stack overflow** isn't caught by bob. Deep enough recursion, or a local value near 1 MB, hits Windows' guard page, and Windows ends the process with `0xC00000FD` and no bob message. Task threads have the default 1 MB stack.
+- **Stack overflow** always ends the program: deep enough recursion, or a local value near the size of the stack. On Linux and macOS it's a trap, `stack overflow`. On Windows it isn't one yet: Windows ends the process with `0xC00000FD` and no bob message. There the first thread and task threads have 1 MB, unless `ThreadOptions stackSize:` says otherwise.
 
 ### How do I read from and write to disk?
 `File` operations can fail, and they fail the ordinary way (Part 6) with an `IoError`: `notFound`, `accessDenied`, `alreadyExists`, `invalidUtf8`, `closed` or `other`. So each one is handled at the send or in an `error` section:
@@ -2376,7 +2376,7 @@ The compiler can't check what unsafe code does, and these are the ways it can br
 - **Storing nil through a pointer** to an optional local defeats flow narrowing, so the compiler never narrows a local whose address has been taken.
 - **A foreign exception** (C++, SEH or `longjmp`) unwinding through bob frames skips their cleanup: references leak, and `@[mutex]` locks and shareable objects' turns stay held. C and C++ code must catch its own exceptions (Part 15).
 
-Two limits outside `unsafe` to know about: a stack overflow (deep recursion, or a value near 1 MB in a local) isn't a bob trap. Windows ends the process with `0xC00000FD`. In a freestanding program nothing guards the stack unless your kernel does, so deep recursion writes over whatever is below it. And contract conditions must not change anything, because they can be switched off.
+Two limits outside `unsafe` to know about: a stack overflow (deep recursion, or a value near the stack's size in a local) ends the program, on Linux and macOS as a trap and on Windows with `0xC00000FD`. It can't write over other memory first, however large the function's locals. In a freestanding program nothing guards the stack unless your kernel does, so deep recursion writes over whatever is below it. And contract conditions must not change anything, because they can be switched off.
 
 ---
 
@@ -2741,6 +2741,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:`; `ui assume:` on another thread |
 | `an executor was run twice at the same time` | `ui run:` while another one hasn't ended |
 | `changed an array while it was being sorted` | the block of a `sort:` put something into the array it's sorting |
+| `stack overflow` | recursion too deep, or locals too large for the thread's stack; on Linux and macOS only (Windows ends the process with `0xC00000FD`) |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 

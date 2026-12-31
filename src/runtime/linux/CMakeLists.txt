@@ -40,6 +40,7 @@ set(bobCoreSources
 set(bobSharedPlatformSources
     crt/crtSupport.cpp
     platform/common/pageHeap.cpp
+    platform/common/stackOverflow.cpp
 )
 set(bobLinuxSources
     platform/linux/linuxConsole.cpp
@@ -62,9 +63,10 @@ set_target_properties(bobrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_
 # As the Windows runtime is built (/GS- /GR- /EHs-c- /Zc:threadSafeInit-): no stack cookies, RTTI,
 # exceptions or guarded statics, which would all need the C++ runtime. Loops that count a string's bytes
 # stay loops, as the stub libc has no strlen. A section each, so a link drops what the program doesn't use.
+# Large frames are touched a page at a time, as in bobc's own code (codegen/stackProbes.cpp).
 target_compile_options(bobrt PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics
-        -fno-builtin-strlen -fno-builtin-wcslen -ffunction-sections -fdata-sections
+        -fno-builtin-strlen -fno-builtin-wcslen -ffunction-sections -fdata-sections -fstack-clash-protection
         -Wall -Wextra -Wno-missing-field-initializers -Werror>
 )
 

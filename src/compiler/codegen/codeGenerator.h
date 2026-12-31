@@ -62,6 +62,9 @@ void dropComdats(llvm::Module& module);
 void splitSmallArguments(llvm::Module& module);
 void alignLocalsInCode(llvm::Module& module);
 
+// Last before machine code, for a target whose code probes its own stack (probesStackInCode).
+void probeStacks(llvm::Module& module, TargetSystem target);
+
 // Before optimizing: checks once, not for each element written, that an array isn't shared (uniqueArrays.cpp).
 void checkArraysOnce(llvm::Module& module);
 

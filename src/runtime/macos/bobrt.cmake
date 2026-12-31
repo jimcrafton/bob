@@ -21,6 +21,7 @@ set(bobCoreSources
 )
 # What the runtime inside bobc shares with a program's.
 set(bobMacosHostSources
+    platform/common/stackOverflow.cpp
     platform/macos/macosIo.cpp
     platform/macos/macosMemory.cpp
     platform/macos/macosThreads.cpp

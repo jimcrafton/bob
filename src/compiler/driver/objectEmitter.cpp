@@ -181,6 +181,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, TargetSystem tar
     }
 
     begin("machine code");
+    codegen::probeStacks(module, target);
     if (target == TargetSystem::macos) {
         codegen::splitSmallArguments(module);
         if (optLevel == 0) {

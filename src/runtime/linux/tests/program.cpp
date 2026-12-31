@@ -7,10 +7,10 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <pthread/qos.h>
-#include <signal.h>
 #include <sys/resource.h>
 #endif
 
@@ -1114,6 +1114,15 @@ void leaveThread()
     ready.wait();
 }
 
+__attribute__((noinline)) int32_t useStack(int32_t levels)
+{
+    volatile int32_t room[256];
+    room[0] = levels;
+    return levels == 0 ? 0 : useStack(levels - 1) + room[0];
+}
+
+constexpr int32_t tooManyLevels = 1 << 20;   // 1 GB
+
 // libc's start-up runs the first; `exit` runs the second, and a trap's `_exit` doesn't.
 __attribute__((constructor)) void begin()
 {
@@ -1217,6 +1226,26 @@ extern "C" int32_t bobMain(void* arguments)
         }, nullptr);
         pthread_join(thread, nullptr);
         return 0;
+    }
+    if (is(args[0], "overflow")) {
+        return useStack(tooManyLevels);
+    }
+    if (is(args[0], "overflow there")) {
+        static volatile uint32_t done = 0;
+        const ThreadOptions options = optionsWith("deep", 1 << 20);
+        bob::runtime::platformThreadStart([](void*) {
+            useStack(tooManyLevels);
+            bob::runtime::atomic::store(&done, 1);
+            bob::runtime::platformWakeAll(&done);
+        }, nullptr, &options, nullptr);
+        bob::runtime::platformWaitWhile(&done, 0, -1);
+        return 1;
+    }
+    if (is(args[0], "bad address")) {
+        *reinterpret_cast<volatile int*>(startedBy * 64) = 1;
+    }
+    if (is(args[0], "sent signal")) {
+        raise(SIGSEGV);
     }
     if (is(args[0], "input")) {
         static uint8_t bytes[4096];

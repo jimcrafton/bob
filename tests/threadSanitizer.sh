@@ -25,6 +25,7 @@ else
     platformFiles="$(ls src/runtime/platform/linux/linux*.cpp) $out/runtime/main.cpp"
     versions=tests/programs/runLinux skipped=payloadEnumsManaged   # LX-12
 fi
+skipped+=" trapStackOverflow trapDeepRecursion"   # ThreadSanitizer reports an overflow itself
 rm -rf "$out"
 mkdir -p "$out"/{runtime,programs,runs}
 # macOS has no `timeout`.
@@ -36,7 +37,7 @@ export flags
 # The system's own start-up, as ThreadSanitizer needs it, and its memcpy.
 [ "$system" = macos ] || echo 'extern "C" [[noreturn]] void bobLinuxMain(int, char**, char**);
 int main(int count, char** arguments) { bobLinuxMain(count, arguments, nullptr); }' > "$out/runtime/main.cpp"
-ls src/runtime/core/*.cpp src/runtime/platform/common/pageHeap.cpp $platformFiles |
+ls src/runtime/core/*.cpp src/runtime/platform/common/{pageHeap,stackOverflow}.cpp $platformFiles |
     xargs -P "$jobs" -I{} bash -c '$CLANG $flags -c {} -o $out/runtime/$(basename {} .cpp).o' || exit 1
 $CLANG $compile -x assembler-with-cpp -c src/runtime/platform/$system/msgSend.S -o "$out/runtime/msgSend.o" || exit 1
 

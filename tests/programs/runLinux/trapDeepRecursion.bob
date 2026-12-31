@@ -1,0 +1,13 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: stack overflow
+# On the first thread, whose stack grows until it meets its limit.
+program trapDeepRecursion, 0.1.0
+{
+    msg depth: (level: int64) -> int64 {
+        return if level > 1000000000000 { 0 } else { level - (self depth: level + 1) };
+    }
+
+    msg main: (args: array) -> int32 {
+        return (self depth: 0) asInt32;
+    }
+}

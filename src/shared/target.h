@@ -41,6 +41,13 @@ inline constexpr bool isX64(TargetSystem target)
     return target != TargetSystem::macos;
 }
 
+// Whether a function with a large frame touches each page of it itself, so that it can't step over the guard page
+// below the stack. For Windows, LLVM calls __chkstk instead, unasked. A new target needs one or the other.
+inline constexpr bool probesStackInCode(TargetSystem target)
+{
+    return target != TargetSystem::windows;
+}
+
 inline constexpr const char* objectExtension(TargetSystem target)
 {
     return target == TargetSystem::windows ? ".obj" : ".o";

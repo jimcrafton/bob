@@ -116,7 +116,10 @@ A freestanding image has no such entry: it starts at the program's own C export 
 ### 2.4 ABI glue, per CPU and calling convention (assembly)
 - **`bob_msgSend`:** the trampoline for dynamic sends. It probes the receiver class's method cache (`BobClass.cache` at offset 48, `{mask, entries[{selector, imp}]}`). On a miss it saves every argument register, calls `bobMsgSendLookup(isa, selector)`, restores them and **tail-jumps** to the implementation, so the callee sees the caller's arguments unchanged. One per calling convention (§3).
 - **The class registry** (`platform/classRegistry.h`), per object format: the linker gathers a pointer to each class at `invoke` in one section, and the header gives the core its range. COFF brackets `.bobcls$m` with sections that sort before and after it (`platform/common/coffClassRegistry.cpp`); ELF linkers define `__start_bobcls` and `__stop_bobcls`. A Mach-O port adds its own.
-- **Stack probe:** Windows only (`__chkstk`, for frames larger than 4 KB). ELF and Mach-O toolchains don't emit calls to it.
+- **Stack probe:** a frame larger than a page must touch each page as it's taken, or it can step over the guard page. A new target needs one of two:
+  - `__chkstk`, which LLVM calls unasked on Windows, freestanding and UEFI included.
+  - Probes in the code itself, for the targets that `probesStackInCode` names (`shared/target.h`): Linux and macOS. They're 4 KB apart, so the guard has to be at least that. The runtime's own C++ needs them too: `-fstack-clash-protection` on Linux; Apple's clang does it unasked.
+- **Stack overflow:** `platform/common/stackOverflow.cpp`, for Linux and macOS. A program's entry calls `trapStackOverflows()`, which handles `SIGSEGV` and `SIGBUS` on a signal stack, and each thread bob starts has a `SignalStack`. A fault within a page of the stack pointer is an overflow, thanks to the probes. Any other ends the program as if there were no handler, so core dumps and exit codes stay the same.
 
 ### 2.5 Steps for a new platform
 1. Create `src/runtime/platform/<os>/` with memory, console and entry files implementing §2.1 and §2.2. Reuse `platform/common/pageHeap.cpp` if the OS gives you pages.

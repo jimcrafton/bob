@@ -1,6 +1,7 @@
 #include "abi.h"
 #include "atomics.h"
 #include "bobRuntime.h"
+#include "common/stackOverflow.h"
 #include "platform.h"
 
 #include <errno.h>
@@ -206,6 +207,7 @@ constexpr uint32_t optionsRefused = 2;
 
 void* threadMain(void* argument)
 {
+    const bob::runtime::SignalStack signalStack;
     auto* thread = static_cast<Thread*>(argument);
     if (const ThreadOptions* options = thread->options) {
         if (options->nameCount != 0) {

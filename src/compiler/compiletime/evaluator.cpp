@@ -534,6 +534,7 @@ private:
             codegen::dropComdats(*module);
             codegen::splitSmallArguments(*module);
         }
+        codegen::probeStacks(*module, hostSystem);
         std::string problems;
         llvm::raw_string_ostream stream(problems);
         if (verifyIr_ && llvm::verifyModule(*module, &stream)) {

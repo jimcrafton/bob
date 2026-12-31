@@ -55,7 +55,7 @@ Behaviour to settle in code and document:
 - **Sleeping and timeouts** *(changed on main in P12-54)*: tasks, locks and pools sleep on a 32-bit word through `platformWaitWhile`, `platformWakeOne` and `platformWakeAll` (`platform.h`), so there are no events or semaphores to provide. `futex` does this, with timeouts on the monotonic clock, so changing the system time can't affect `wait:`.
 - **Opening files:** Linux doesn't lock files opened for writing. The Windows `accessDenied` on a second open won't happen.
 - **Arguments** that aren't valid UTF-8 are converted lossily.
-- **Stack overflow** ends the program with `SIGSEGV` instead of `0xC00000FD`.
+- **Stack overflow** is a trap *(since P34-07; this draft had it end with `SIGSEGV`)*.
 
 ### 3.3 The class registry
 Put entries in a section named `bobcls`. ELF linkers then define `__start_bobcls` and `__stop_bobcls` around it. The prototype did this and counted its classes correctly.
