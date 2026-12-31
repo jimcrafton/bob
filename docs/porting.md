@@ -45,7 +45,7 @@ flowchart LR
 | Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
 | `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux-and-macos)) |
 | `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, with the task that brings them |
-| Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
+| Windows-only features, such as COM apartments | refused when compiling (`sema.notOnTarget`, `Analyzer::refuseWindowsOnly`); `platformApartmentOpen` answers false |
 
 **How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 205 of the 206 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 

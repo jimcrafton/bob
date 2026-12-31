@@ -959,7 +959,7 @@ The model is Object Pascal's units (design §11.5).
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
 - **`sema.otherTarget`** (LX-03): the module was compiled for another system than this unit (`bobc --target=`), as its interface records. Compile it again for this one.
-- **`sema.notOnTarget`** (MX-04): the target's processor doesn't have it. On macOS, whose processor is arm64: a port's `contents`, `@[interrupt]`, and every `Cpu` message but `pause`.
+- **`sema.notOnTarget`** (MX-04, TG-06): the target doesn't have it. Its processor: on macOS, which is arm64, a port's `contents`, `@[interrupt]`, and every `Cpu` message but `pause`. Its system: on Linux and macOS, `ThreadOptions apartment:`. Not in an unused side ("Conditions decided when compiling").
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
@@ -1855,7 +1855,7 @@ Tasks run: { [group]
 | `stackSize` | `int64` | Bytes of address space for the stack, rounded up by Windows. 0: the program's default |
 | `priority` | `ThreadPriority?` | `idle`, `low`, `normal`, `high`, `realtime`: Windows' `IDLE`, `LOWEST`, `NORMAL`, `HIGHEST`, `TIME_CRITICAL`. nil: normal |
 | `processors` | `array of: int64` | The logical processors it may run on, 0 to 63. Empty: all |
-| `apartment` | `ComApartment?` | `sta` or `mta`: the COM apartment the thread joins. nil: none |
+| `apartment` | `ComApartment?` | `sta` or `mta`: the COM apartment the thread joins. nil: none. **Only on Windows** (`sema.notOnTarget`) |
 
 - **The options are read when the task starts**, and set before its block runs. Changing the object later doesn't affect the task.
 - **The block** follows the rules of `{ … } start`.
@@ -1864,6 +1864,7 @@ Tasks run: { [group]
 - **`apartment`** calls `CoInitializeEx` before the block, and `CoUninitialize` after the task has let go of everything: the block's variables, what it captured, and a result nobody kept.
   - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
   - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
+  - **Only Windows has COM** (LD4, TG-06). In a program for Linux or macOS, the field is `sema.notOnTarget` wherever it's used: given to a constructor, set, or read, `nil` included. An unused side may use it: `if Target os = TargetOs windows { options apartment := ComApartment sta; }`. `ComApartment` itself is on every system. The other fields work on every system, each in the way listed below.
 - **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`, except in an unused side ("Conditions decided when compiling"). In compile-time code the messages are `sema.invalidThread`.
 - **On Linux:**
   - **`name`** keeps 15 bytes: a longer one is cut, never inside a character.
@@ -1871,13 +1872,11 @@ Tasks run: { [group]
   - **`priority`:** `idle` is `SCHED_IDLE`, `low` adds 10 to the nice value, `high` takes 10 off, and `realtime` is `SCHED_FIFO`. One the system refuses traps (`threadNotStarted`): `high` and `realtime` usually need `CAP_SYS_NICE`, or a raised `ulimit -e` or `ulimit -r`.
   - **A thread that an `idle` or `low` one starts** runs at that priority too, whatever its own options say, as Linux lets only privileged threads go back up. This includes pool workers. One that a `high` or `realtime` thread starts is normal.
   - **`processors`** is checked against those the program may use, which `taskset` or a container can limit. The default pool has a worker for each of them.
-  - **`apartment`** traps (`threadNotStarted`), as there's no COM. It becomes a compile error, `sema.notOnTarget` (TG-06).
 - **On macOS:**
   - **`name`** keeps 63 bytes, and is cut as on Linux.
   - **`stackSize`** is rounded up to 64 KB. 0 gives 8 MB.
   - **`priority`:** `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive; `realtime` is `SCHED_FIFO` at its highest priority. None needs special rights, and a thread that such a thread starts is normal (MD6).
   - **`processors`:** macOS can't keep a thread on some of them. Naming all of them works, naming some traps (`threadNotStarted`), and one that doesn't exist traps as elsewhere (MD5).
-  - **`apartment`** traps, as on Linux.
 - **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
 
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.

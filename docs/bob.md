@@ -2172,7 +2172,7 @@ audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" pri
 | `stackSize` | `1048576` (bytes) |
 | `priority` | `ThreadPriority idle`, `low`, `normal`, `high` or `realtime` |
 | `processors` | `[0, 1]`: run only on these |
-| `apartment` | `ComApartment sta` or `mta`: COM is set up before the block runs and closed after its last object is gone |
+| `apartment` | `ComApartment sta` or `mta`: COM is set up before the block runs and closed after its last object is gone. Only on Windows: elsewhere it's an error outside `if Target os = TargetOs windows { … }` |
 
 Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that Windows can't create.
 
@@ -2735,7 +2735,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
 | `sema.otherTarget` | a module was compiled for the other system; compile it with this program's `--target=` |
-| `sema.notOnTarget` | the target's processor doesn't have it: ports, interrupts and most of `Cpu` are for x86-64 |
+| `sema.notOnTarget` | the target doesn't have it: ports, interrupts and most of `Cpu` are for x86-64, `ThreadOptions apartment:` is for Windows; put it in an `if` or `case` on `Target`, or a platform folder |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousImport` | a module is in a system's platform folder and in a processor's, and neither is more specific; put the one to use in `platform/<os>/<architecture>/` |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |

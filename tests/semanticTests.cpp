@@ -3227,6 +3227,55 @@ TEST(Semantic, UnusedSidesAreCheckedButForTheTarget)
     EXPECT_EQ(analyzeMain("if Target os = TargetOs none { _ := Interrupts runDeferred; } return 0;")->diagnostics.errorCount(), 0u);
 }
 
+// LD4: what only Windows has is an error for the other systems, in code they keep.
+TEST(Semantic, ApartmentsAreWindowsOnly)
+{
+    using bob::TargetSystem;
+    const std::pair<const char*, size_t> uses[] = {
+        {"o := ThreadOptions apartment: ComApartment sta; _ := o;", 1},
+        {"o := ThreadOptions name: \"ui\" apartment: ComApartment mta; _ := o;", 1},
+        {"_ := { return 1; } startOnNewThread: (ThreadOptions apartment: ComApartment sta);", 1},
+        {"o: ThreadOptions; o apartment := nil;", 1},
+        {"o: ThreadOptions; if o apartment = nil { return 1; }", 1},
+        // The rest of them is on every system, the enum's names too.
+        {"o := ThreadOptions name: \"ui\" stackSize: 65536 priority: ThreadPriority low processors: [0]; o name := \"b\";", 0},
+        {"a := ComApartment sta; check that: a = ComApartment sta;", 0},
+    };
+    for (const auto& [code, errors] : uses) {
+        for (TargetSystem target : {TargetSystem::windows, TargetSystem::linuxGnu, TargetSystem::macos}) {
+            bob::sema::AnalyzeOptions options;
+            options.target = target;
+            const size_t expected = target == TargetSystem::windows ? 0 : errors;
+            auto kept = analyzeMain(std::string(code) + " return 0;", "", "", options);
+            EXPECT_EQ(kept->diagnostics.errorCount(), expected) << code << kept->text();
+            EXPECT_EQ(kept->hasCode("sema.notOnTarget"), expected != 0) << code << kept->text();
+            if (expected != 0) {
+                const std::string message = std::string("'ThreadOptions apartment:' is for COM, which only windows has, and this program is for ") + bob::targetName(target);
+                EXPECT_NE(kept->text().find(message), std::string::npos) << kept->text();
+            }
+            auto unused = analyzeMain(std::string("if Target os = TargetOs windows { ") + code + " } return 0;", "", "", options);
+            EXPECT_EQ(unused->diagnostics.errorCount(), 0u) << code << unused->text();
+        }
+    }
+    bob::sema::AnalyzeOptions options;
+    options.target = TargetSystem::linuxGnu;
+    // Named at the field, not at the whole send.
+    auto where = analyzeMain("_ := ThreadOptions name: \"ui\" apartment: ComApartment sta; return 0;", "", "", options);
+    ASSERT_EQ(where->diagnostics.errorCount(), 1u) << where->text();
+    const bob::SourceRange range = where->diagnostics.diagnostics().front().range;
+    EXPECT_EQ(where->source.substr(range.begin, 9), "apartment") << where->text();
+    // A subclass reaches it by name.
+    for (const std::string& use : {"apartment := ComApartment sta;", "self.apartment := nil;", "_ := apartment;", "_ := self.apartment;", "self apartment := nil;"}) {
+        const std::string items = "class Mine inherits ThreadOptions { msg go { " + use + " } }";
+        auto inside = analyzeMain("m: Mine; m go; return 0;", "", items, options);
+        EXPECT_EQ(inside->diagnostics.errorCount(), 1u) << inside->text();
+        EXPECT_TRUE(inside->hasCode("sema.notOnTarget")) << inside->text();
+        EXPECT_EQ(analyzeMain("m: Mine; m go; return 0;", "", items)->diagnostics.errorCount(), 0u) << use;
+    }
+    // Tools have no target, so they refuse nothing.
+    EXPECT_EQ(analyzeMain("_ := ThreadOptions apartment: ComApartment sta; return 0;")->diagnostics.errorCount(), 0u);
+}
+
 TEST(Semantic, BoundInterruptHandlers)
 {
     const std::string frame = "(frame: pointer to: InterruptFrame)";

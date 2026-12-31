@@ -223,4 +223,12 @@ void Analyzer::noteSystemType(const Node* name, const Declaration& declared)
     }
 }
 
+void Analyzer::refuseWindowsOnly(SourceRange range, const FieldInfo* field)
+{
+    const TargetSystem target = options_.target.value_or(TargetSystem::windows);
+    if (target != TargetSystem::windows && field->owner != nullptr && field->owner == model_.threadOptionsClass && field->name == "apartment") {
+        reportNotOnTarget(range, "sema.notOnTarget", std::string("'ThreadOptions apartment:' is for COM, which only windows has, and this program is for ") + targetName(target));
+    }
+}
+
 }

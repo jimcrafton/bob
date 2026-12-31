@@ -1886,6 +1886,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     }
     // Unless a subclass replaces it, an accessor is a plain load or store.
     if (target != nullptr && target->accessorField != nullptr) {
+        refuseWindowsOnly(selectorRange, target->accessorField);
         const bool fromOutside = isSetterSelector(selector) && info->isShareable && !insideShareable(receiverNode, info);
         if (isSuper || fromOutside || !isOverriddenBelow(info, target)) {
             target = nullptr;
@@ -1909,6 +1910,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (field != nullptr && (field->isPublic || canAccessField(field, receiverNode))) {
             bool outside = info->isShareable && !insideShareable(receiverNode, info);
             checkMutexUse(send, field);
+            refuseWindowsOnly(selectorRange, field);
             if (setter) {
                 checkArgument(arguments[0], field->type);
                 if (field->onlyReadable && !canSetField(field, receiverNode)) {
@@ -3432,6 +3434,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             model_.selfFieldRefs[identifier->id] = field;
             remember(identifier, field->type);
             checkOutsideFieldName(identifier, field);
+            refuseWindowsOnly(identifier->range, field);
             if (const LocalInfo* self = valueSelf(identifier); self != nullptr && self->readOnly) {
                 error(identifier, "sema.assignToReadOnly",
                       "'" + identifier->name + "' is a field of 'self', which is a copy of the record here; make the message @[mutating] to change "
@@ -4658,6 +4661,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* 
         model_.selfFieldRefs[identifier->id] = field;
         checkOutsideFieldName(identifier, field);
         checkMutexUse(identifier, field);
+        refuseWindowsOnly(identifier->range, field);
         return field->type;
     }
     if (!model_.program.name.empty() && identifier->name == model_.program.name && lookupModule_ == nullptr) {
@@ -4789,6 +4793,7 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
         }
         model_.fieldRefs[access->id] = field;
         checkMutexUse(access, field);
+        refuseWindowsOnly(access->fieldRange, field);
         return field->type;
     }
     // `p.x`: the field of the record a pointer points at, reached without loading the rest.

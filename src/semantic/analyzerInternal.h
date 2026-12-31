@@ -1062,6 +1062,8 @@ private:
     // `needs`: "" or what of the system it needs, "'s threads".
     bool requireSystem(SourceRange range, const std::string& what, const char* needs = "");
     void noteSystemType(const Node* name, const Declaration& declared);
+    // A field of a built-in class that only Windows has: `apartment` of `ThreadOptions`.
+    void refuseWindowsOnly(SourceRange range, const FieldInfo* field);
     std::unordered_map<const ConstantInfo*, std::optional<Decided>> decidedConstants_;
     int constantChain_ = 0;
     std::set<std::string> refusedTypes_;

@@ -578,8 +578,10 @@ const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const 
         unsupported(send, "constructing a class with more than 64 fields", "a later phase");
         return types_.error();
     }
+    auto keyword = nodeCast<KeywordSend>(send);
     for (size_t i = 0; i < arguments.size(); ++i) {
         checkArgument(arguments[i], fields[i]->type);
+        refuseWindowsOnly(keyword != nullptr && i < keyword->partRanges.size() ? keyword->partRanges[i] : selectorRange, fields[i]);
     }
     std::string missing;
     for (const FieldInfo& field : info->fields) {
