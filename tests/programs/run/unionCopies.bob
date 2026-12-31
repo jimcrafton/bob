@@ -1,6 +1,5 @@
 # expect-exit: 0
-# A copy of a union by value keeps every byte, also where its most aligned field has padding. Windows and Linux
-# lose those bytes for now, so this is a program for macOS only.
+# A copy of a union by value keeps every byte, also where its most aligned field has padding.
 program unionCopies, 0.1.0
 {
     record Gap { small: uint8; large: uint32; }

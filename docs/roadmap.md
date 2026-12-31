@@ -435,7 +435,7 @@ From `bob-proposal-macos-port.md`, which has the tasks MX-01 to MX-11, their "Do
 - **Done 2026-12-30:** MX-06, `bobTests` on macOS: 1025 pass in debug and release, and 35 are skipped, each with its reason. 202 of the 205 `run` programs run, the other three are listed (the proposal's §6).
 - **Done 2026-12-30:** MX-07 and MX-08, C calls by Apple's arm64 rules, `@[links:]`, and the generated test: 40,000 signatures agree with clang. 203 of the 205 `run` programs run (the proposal's §7).
 - **Done 2026-12-30:** MX-09, ThreadSanitizer (78 programs, 100 times each, no reports) and a macOS part in `tools/check.py` (the proposal's §8).
-- **To decide:** a union copied by value can lose bytes on Windows and Linux; it's fixed on macOS only (the proposal's §7).
+- **Fixed 2026-12-30, on every system:** a union copied by value could lose bytes (the proposal's §7). Found on macOS; the code for unions changes on Windows and Linux too.
 - **Next:** step 6, DWARF and `lldb` display scripts: MX-10.
 
 ### Targets and build options (TG)

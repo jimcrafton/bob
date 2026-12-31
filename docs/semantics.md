@@ -1168,7 +1168,7 @@ r := Quad whole: 42;                      # created from one field, the rest zer
   - a compile-time constant of it, or of a record that holds one (`sema.notEmbeddable`): its bytes have no one meaning to write down.
 - **Everything else** works as for records: passing and returning by value, fields of records, optionals, fixed arrays, pointers (`p.whole` through a pointer is unsafe anyway), C functions (an 8-byte union travels as an integer, a larger one by reference).
 - **Interfaces** write `@[union]` back (`@[union, align: 8] record Word { … }`). `bobimport` binds C unions this way (docs/bobimport.md).
-- **Code generation:** the LLVM struct is the most-aligned field followed by padding to the union's size, plus the alignment marker (for macOS, integers of the union's size, so that a copy by value keeps every byte). Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
+- **Code generation:** the LLVM struct is integers of the union's size and alignment, plus the alignment marker past 8. A field's own type may have padding, whose bytes a copy by value would lose. Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
 
 ## Bit-fields (phase 12, design §6.9 step 6)
 `@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.

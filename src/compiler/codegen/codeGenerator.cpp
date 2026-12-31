@@ -1498,37 +1498,14 @@ llvm::StructType* Generator::structType(const sema::RecordInfo* record)
     auto marker = [&](uint64_t align) { return llvm::ArrayType::get(llvm::FixedVectorType::get(builder_.getInt8Ty(), static_cast<unsigned>(align)), 0); };
     std::vector<llvm::Type*> fields;
     std::vector<unsigned> slots;
-    // A union is its most aligned field padded to the union's size; every field is
-    // reached at offset 0 through the union's address (unionField).
-    if (record->isUnion && !record->fields.empty() && shared_.target == TargetSystem::macos) {
-        // Its bytes as integers. The most aligned field's own type, below, may have padding, which a copy of the union
-        // by value drops, with what another field holds there. Windows and Linux still have that mistake.
+    // A union is its bytes as integers, and every field is reached at offset 0 through the union's address
+    // (unionField). A field's own type may have padding, which a copy by value drops, with what another field holds there.
+    if (record->isUnion && !record->fields.empty()) {
         const uint64_t align = sema::alignmentOf(record->type);
         const uint64_t unit = std::min<uint64_t>(align, 8);
         fields.push_back(llvm::ArrayType::get(builder_.getIntNTy(static_cast<unsigned>(unit * 8)), sema::sizeOf(record->type) / unit));
         if (align > unit) {
             fields.push_back(marker(align));
-        }
-        type->setBody(fields, false);
-        recordSlots_[record] = std::vector<unsigned>(record->fields.size(), 0);
-        return type;
-    }
-    if (record->isUnion && !record->fields.empty()) {
-        const sema::FieldInfo* widest = &record->fields[0];
-        for (const sema::FieldInfo& field : record->fields) {
-            uint64_t align = sema::alignmentOf(field.type);
-            uint64_t best = sema::alignmentOf(widest->type);
-            if (align > best || (align == best && sema::sizeOf(field.type) > sema::sizeOf(widest->type))) {
-                widest = &field;
-            }
-        }
-        fields.push_back(llvmType(widest->type));
-        uint64_t padding = sema::sizeOf(record->type) - sema::sizeOf(widest->type);
-        if (padding != 0) {
-            fields.push_back(llvm::ArrayType::get(builder_.getInt8Ty(), padding));
-        }
-        if (record->align > 1) {
-            fields.push_back(marker(record->align));
         }
         type->setBody(fields, false);
         recordSlots_[record] = std::vector<unsigned>(record->fields.size(), 0);
