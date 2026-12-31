@@ -2794,6 +2794,6 @@ As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linu
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
+- **Tools:** DWARF for freestanding and UEFI programs, so no source debugging of those; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** the rest of the Linux port (C calls with records, debugging, shared libraries, `bobc` itself); macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

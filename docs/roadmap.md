@@ -422,7 +422,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |
 | 6 (S, M) ✅ | LX-18 | **Done 2026-12-30** (`codegen/debugInfo.h`, debugging.md "On Linux"). DWARF: line numbers, names and variables. Most is shared with CodeView; `DebugInfo::isDwarf` is asked for the rest: hidden lines (0, not `0xFEEFEE`), variables behind an address, bob's names for basic types, no Natvis. Windows output is what it was. gdb and lldb run the same scripted sessions in WSL (`tests/linuxDebugTests.cpp`) |
 | 6 ✅ | LX-19 | **Done 2026-12-30** (`src/runtime/platform/linux/bobDebug.py`, debugging.md "On Linux"). One Python script for both debuggers shows strings, containers, optionals, enums with payloads and blocks as the Natvis does, and an object as its own class. gdb reads it from the program (`.debug_gdb_scripts`), lldb from the file beside `libbobrt.a`. The sessions are in `tests/linuxDebugTests.cpp` |
-| 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
+| 6 ✅ | LX-20 | **Tried 2026-12-30**, nothing built (debugging.md, "Freestanding programs under QEMU"). gdb debugs a UEFI program and the boot test's kernel under QEMU at `-O0`: lines, stepping, strings, arrays and objects. It would take an option that writes DWARF in place of the PDB, and a gdb script that finds the image and reads its `.pdata`. **Step 6's "Done when" holds** for Linux programs: scripted gdb and lldb sessions stop on a bob line and show a string, an array and an object |
 | 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |
 | 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
 
@@ -450,7 +450,7 @@ Steps 2 to 8 of `bob-proposal-debugging.md` §7, as DBG-2 to DBG-8. Step 1 is bu
 | DBG-5 | Heap queries, leaks and cycles in the debugger | After DBG-2 and phase 34 |
 | DBG-6 | The task table and finding deadlocks | After DBG-2 and phase 41 |
 | DBG-7 | bob expressions in the debugger | After P44-04's work on effects |
-| DBG-8 | DWARF and the module table for QEMU | With LX-20 |
+| DBG-8 | DWARF and the module table for QEMU | LX-20 tried it and says what it takes |
 
 ### Compiler speed (CS)
 From R31 §3 C. LLVM takes 70% of an `-O0` compile and 97% of an `-O2` one, so the gains are in what bob gives it.

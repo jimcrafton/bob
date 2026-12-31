@@ -184,8 +184,9 @@ the columns, so the header's code has to be in one place; marking part of it wou
   arm of an `if`.
 - **Variables before their declaration.** They are listed from the start of their scope, with whatever is in memory.
 - **`pre` variables** while stepping through that message's own `post`.
-- **UEFI and freestanding images.** The image and its PDB are built and checked, but nothing has debugged one. QEMU's
-  gdbstub needs DWARF, which `bobc` writes only for Linux.
+- **UEFI and freestanding images** in a debugger. The image and its PDB are built and checked, but QEMU's gdbstub needs a
+  debugger that reads DWARF, which `bobc` writes only for Linux. An experiment (LX-20, 2026-12-30) shows it can work:
+  see [below](#freestanding-programs-under-qemu-an-experiment).
 
 ## With `-O2`
 `-g -O2` builds the same instructions as `-O2`, and a breakpoint by line still stops on its line. What's lost:
@@ -194,6 +195,8 @@ the columns, so the header's code has to be in one place; marking part of it wou
   recorded at `-O0` are still there at `-O2`.
 - **Frames.** Small messages are inlined. They still show in the stack, marked `(Inline Function)`, with their names and
   lines, but `bp` by name needs `bm`.
+- **Whole programs behind an `@[extern: "C"]` entry.** The entry itself has no debug information, and what's inlined into it
+  loses its own. A small UEFI program that is all inlined into `efi_main` has no lines left.
 - **Order.** Stepping jumps between lines, skips some, and can run past the end of the program's code after an inlined call.
 - **Captured variables and large records.** Variables a block captures can be unreadable. Records passed by address are
   listed as locals rather than parameters.
@@ -201,6 +204,23 @@ the columns, so the header's code has to be in one place; marking part of it wou
 At `-O0`, `-g` changes the code a little: it adds stack slots (`<name>.debug`) holding the addresses of captured variables
 and large record parameters, puts an instruction after calls that never return (so a trap's frame shows its own line),
 and lays blocks out in source order, a loop's step before its body. At every level it adds unwind tables to all functions.
+
+## Freestanding programs under QEMU: an experiment
+Tried with a `bobc` changed to write DWARF for `--profile=uefi` and `freestanding`, linked with `lld-link /debug:dwarf`, and
+gdb 15 in WSL. No released `bobc` does this. gdb started QEMU itself, `target remote | qemu-system-x86_64.exe … -S -gdb stdio`,
+so no port had to be opened between WSL and Windows.
+
+| At `-O0` | |
+|---|---|
+| Breakpoints, source, `step`, `next`, variables | work, in a UEFI program, the boot loader, the kernel and its timer's interrupt handler |
+| Strings, arrays, dictionaries, objects | work, with `bobDebug.py` as it is |
+| The stack, `up`, `finish` | wrong after the first frame: images have Windows' unwind tables, not DWARF's. Right with a gdb unwinder in Python (60 lines) that reads `.pdata`, from the kernel through the boot loader to the firmware. It stops at an interrupt's entry |
+| Where the image is | the firmware chooses. A script finds it in the table of loaded images that UEFI keeps for debuggers, before the program starts, in 8 seconds. For the kernel, the boot loader's variable `kernel.base` has it |
+| The runtime | function names only: its library has CodeView |
+
+- **It's one or the other.** `lld-link` writes a PDB or keeps DWARF, not both, so this needs an option of its own.
+- **Size.** In a small UEFI program the file is 30 KB larger than with a PDB, and the same size in memory.
+- **At `-O2`** there was little to see, with the PDB as with DWARF: see the entry above.
 
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
@@ -212,4 +232,4 @@ WSL; each is skipped without its debugger. Some of them load `bobDebug.py`, as d
 In the order `bob-proposal-debugging.md` puts them:
 - **`.bobmeta`**, a section in the image: build id, classes and interfaces, for crash handlers and tools.
 - **The `.bobdb` sidecar**: what CodeView can't say, such as blocks' home messages, dispatch and spawn sites.
-- **DWARF** for freestanding targets.
+- **DWARF** for freestanding targets: [tried](#freestanding-programs-under-qemu-an-experiment), not built.

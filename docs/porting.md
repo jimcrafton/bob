@@ -30,7 +30,7 @@ flowchart LR
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
 | 4. C calls: records by value, small integers | LX-12 to LX-14 | **next** |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
-| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | under way: LX-18 and LX-19 are done |
+| 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | ✅ LX-20, DWARF for freestanding programs, was tried and not built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)) |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
 
 **What a Linux program can and can't do today:**
