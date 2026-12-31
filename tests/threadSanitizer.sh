@@ -13,8 +13,8 @@ if [ "$(uname)" = Darwin ]; then
     # The checks and the library they call are from one LLVM: Xcode's clang has another.
     llvm=$(llvmOf out/build/mac-release)
     export system=macos BOBC=${BOBC:-out/build/mac-release/bin/bobc} OPT=${OPT:-$llvm/bin/opt} CLANG=${CLANG:-$llvm/bin/clang++}
-    # With its main, which is an ordinary one, and without the heap of the runtime inside bobc.
-    platformFiles=$(ls src/runtime/platform/macos/macos*.cpp | grep -v macosHeapBlocks)
+    # With its main, which is an ordinary one, and without the heap of the runtime inside bobc and what only libraries need.
+    platformFiles=$(ls src/runtime/platform/macos/macos*.cpp | grep -vE 'macos(HeapBlocks|Library|Images)')
     export compile="-isysroot $(xcrun --show-sdk-path) -mmacosx-version-min=14.4"
     # As bobc links (driver/linker.cpp, buildMachOArguments).
     export link="$compile -Wl,-alias,_bobRuntimeTrap,_bobCompilerDiagnostic"

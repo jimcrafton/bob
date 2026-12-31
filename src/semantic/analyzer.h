@@ -114,7 +114,7 @@ bool versionSatisfies(const std::string& available, const std::string& requested
 // The C header of a unit built as a DLL (`bobc --dll`, design §6.9): a prototype for each
 // `@[extern: "C"]` message with a body (its exports), and the C types they use (records,
 // unions, enums, function pointers, handles) laid out as bob lays them out.
-std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model);
+std::string writeCHeader(const ast::Unit* unit, const SemanticModel& model, TargetSystem target);
 
 // The C symbols a unit exports: its own `@[extern: "C"]` messages with bodies.
 std::vector<std::string> cExports(const SemanticModel& model);

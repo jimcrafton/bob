@@ -26,15 +26,14 @@ void* argumentArray(int count, char** arguments)
 
 }
 
-// The program's entry: dyld calls it once C libraries are ready. Leaves with `exit`, which lets them clean up; a
-// trap doesn't (macosConsole.cpp).
-int main(int count, char** arguments)
+// Leaves with `exit`, which lets C libraries clean up; a trap doesn't (macosConsole.cpp).
+extern "C" [[noreturn]] void bobRunProgram(int32_t (*main)(void*), int count, char** arguments)
 {
     // Writing to a pipe nobody reads is an error for the write to report, not the end of the program.
     signal(SIGPIPE, SIG_IGN);
     bobThreadMain();
     void* args = argumentArray(count, arguments);
-    int32_t result = bobMain(args);
+    int32_t result = main(args);
     bobRelease(args);
     bobThreadLocalsRelease();
     if (bobTasksQuiesce()) {

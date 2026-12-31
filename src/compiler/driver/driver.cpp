@@ -373,7 +373,7 @@ int Driver::linkKeptProgram(const DriverOptions& options, const ProgramRecord& r
     for (const ProgramRecord::Module& module : record.modules) {
         const std::string& interfacePath = interfaces[module.name];
         needs.modules.push_back({module.name, interfacePath, module.dll, readInterfaceHeader(interfacePath).links});
-        std::string library = joined(directoryOf(interfacePath), staticLibraryName(options.target, module.name));
+        std::string library = joined(directoryOf(interfacePath), linkedLibraryName(options.target, module.name, module.dll));
         if (!llvm::sys::fs::exists(library)) {
             library = replaceExtension(interfacePath, objectExtension(options.target));
         }
@@ -682,9 +682,8 @@ int Driver::runBobSource(const DriverOptions& options)
     else if (sharesRuntime && !isModule) {
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::program;
     }
-    if (sharesRuntime && options.target != TargetSystem::windows) {
-        return fail("sharing the runtime with bob libraries ('Library load:', bob DLLs) isn't supported for --target=" + std::string(targetName(options.target)) +
-                    " yet (roadmap " + (options.target == TargetSystem::macos ? "MX-11" : "LX-21") + ")");
+    if (sharesRuntime && options.target == TargetSystem::linuxGnu) {
+        return fail("sharing the runtime with bob libraries ('Library load:', bob DLLs) isn't supported for --target=linux yet (roadmap LX-21)");
     }
     if (sharesRuntime && isFreestanding(options)) {
         return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs; it loads them itself with 'Library loadImage:'");
@@ -757,7 +756,7 @@ int Driver::runBobSource(const DriverOptions& options)
         return fail("a DLL exports its @[extern: \"C\"] messages that have bodies, and '" + parsed.unit->name + "' has none");
     }
     std::string dllPath = defaultOutputPath(options);
-    std::string headerPath = replaceExtension(dllPath, ".h");
+    std::string headerPath = interfacePathFor(options, dllPath, parsed.unit->name, ".h");
     std::string interfaceText;
     if (options.bobDll) {
         // Its interface, for bob code that imports it (design §6.9): it names the DLL.
@@ -774,7 +773,7 @@ int Driver::runBobSource(const DriverOptions& options)
         if (ec) {
             return fail("cannot write '" + headerPath + "': " + ec.message());
         }
-        header << sema::writeCHeader(parsed.unit, model);
+        header << sema::writeCHeader(parsed.unit, model, options.target);
     }
     int result = produceOutput(options, emit, libraries, [&](LinkJob& job) {
         job.dll = true;
@@ -786,7 +785,7 @@ int Driver::runBobSource(const DriverOptions& options)
         return result;
     }
     if (options.bobDll) {
-        std::string interfacePath = replaceExtension(dllPath, ".bobi");
+        std::string interfacePath = interfacePathFor(options, dllPath, parsed.unit->name);
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
         }
@@ -795,7 +794,7 @@ int Driver::runBobSource(const DriverOptions& options)
         }
     }
     if (options.verbose) {
-        err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
+        err_ << "bobc: wrote " << dllPath << (options.target == TargetSystem::windows ? ", " + replaceExtension(dllPath, ".lib") : "") << " and " << headerPath << "\n";
     }
     return 0;
 }
@@ -807,7 +806,7 @@ int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeO
                               const std::string& interfaceText)
 {
     const bool isGiven = !options.compareInterface.empty();
-    const std::string path = isGiven ? options.compareInterface : replaceExtension(defaultOutputPath(options), ".bobi");
+    const std::string path = isGiven ? options.compareInterface : interfacePathFor(options, defaultOutputPath(options), unit.name);
     std::optional<std::string> before = readWhole(path);
     if (isGiven && !before) {
         return fail("cannot read '" + path + "', which --compare-interface names");
@@ -843,15 +842,15 @@ int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeO
     return reportDiagnostics(diagnostics, file);
 }
 
-// An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
-// Windows looks first: next to it.
+// An image that shares the runtime needs bobrt.dll (libbobrt.dylib), and the bob DLLs it imports, where
+// Windows looks first, and where bobc tells macOS to look: next to it.
 int Driver::copySharedDlls(const DriverOptions& options, const LinkNeeds& needs, const std::string& outputPath)
 {
     std::string directory = std::string(llvm::sys::path::parent_path(outputPath));
     if (directory.empty()) {
         directory = ".";
     }
-    std::vector<std::string> sources = {joined(options.runtimeDir, abi::sharedRuntimeDllName)};
+    std::vector<std::string> sources = {joined(options.runtimeDir, options.target == TargetSystem::macos ? abi::macosSharedRuntimeName : abi::sharedRuntimeDllName)};
     for (const LinkNeeds::Module& imported : needs.modules) {
         if (!imported.dll.empty()) {
             sources.push_back(joined(directoryOf(imported.interfacePath), imported.dll));
@@ -865,7 +864,21 @@ int Driver::copySharedDlls(const DriverOptions& options, const LinkNeeds& needs,
         if (!llvm::sys::fs::getUniqueID(source, from) && !llvm::sys::fs::getUniqueID(target, to) && from == to) {
             continue;
         }
-        if (std::error_code ec = llvm::sys::fs::copy_file(source, target)) {
+        std::error_code ec;
+        if (options.target == TargetSystem::macos) {
+            // As a new file: a running program may have the old one mapped, and macOS lets it be written over.
+            llvm::SmallString<260> fresh;
+            ec = llvm::sys::fs::getPotentiallyUniqueFileName(target + ".%%%%%%", fresh);
+            ec = ec ? ec : llvm::sys::fs::copy_file(source, fresh);
+            ec = ec ? ec : llvm::sys::fs::rename(fresh, target);
+            if (ec && !fresh.empty()) {
+                llvm::sys::fs::remove(fresh);
+            }
+        }
+        else {
+            ec = llvm::sys::fs::copy_file(source, target);
+        }
+        if (ec) {
             return fail("cannot copy '" + source + "' next to '" + outputPath + "': " + ec.message());
         }
     }
@@ -1341,7 +1354,7 @@ private:
             return notFound;
         }
         if (module.source.empty()) {
-            module.libraryPath = joined(directoryOf(module.interfacePath), staticLibraryName(options_.target, name));
+            module.libraryPath = joined(directoryOf(module.interfacePath), linkedLibraryName(options_.target, name, readInterfaceHeader(module.interfacePath).dll));
             module.state = State::done;
             module.hasInterface = true;
             module.fingerprint = readInterfaceHeader(module.interfacePath).fingerprint;
@@ -1356,6 +1369,7 @@ private:
             module.interfacePath = joined(output, name + ".bobi");
             if (InterfaceHeader header = readInterfaceHeader(module.interfacePath); !header.dll.empty()) {
                 module.dllPath = joined(output, header.dll);
+                module.libraryPath = joined(output, linkedLibraryName(options_.target, name, header.dll));
             }
             readFiles_.push_back(module.source);
         }

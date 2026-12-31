@@ -26,7 +26,7 @@ struct LinkJob {
     std::vector<std::string> exports;
     std::string importLibrary;
     // The image shares bobrt.dll (design §6.9): its own entry (bobStart, or the bob DLL
-    // entry), and bobrt.dll's import library in place of the static runtime.
+    // entry), and bobrt.dll's import library in place of the static runtime. On macOS that's libbobrt.dylib.
     bool sharedRuntime = false;
     // `bobc -g`: a PDB beside the image, which names it.
     bool debugInfo = false;
@@ -38,7 +38,7 @@ struct LinkJob {
 private:
     // ld.lld's, for a hosted Linux program; the options above for Windows images don't apply.
     std::vector<std::string> buildElfArguments(const ToolchainPaths& paths) const;
-    // ld64.lld's, for a hosted macOS program.
+    // ld64.lld's, for a hosted macOS program or library.
     std::vector<std::string> buildMachOArguments(const ToolchainPaths& paths) const;
 };
 

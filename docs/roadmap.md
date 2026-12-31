@@ -67,7 +67,7 @@ Tracks beside the phases, each with its own section in §2:
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
 | LX | Linux x86-64 | Under way: steps 0 to 3 are done; LX-12 is next, after TG-04 |
-| MX | macOS on Apple silicon | Under way: steps 0 to 6 are done; MX-11 is next |
+| MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
 
@@ -437,7 +437,7 @@ From `bob-proposal-macos-port.md`, which has the tasks MX-01 to MX-11, their "Do
 - **Done 2026-12-30:** MX-09, ThreadSanitizer (78 programs, 100 times each, no reports) and a macOS part in `tools/check.py` (the proposal's §8).
 - **Fixed 2026-12-30, on every system:** a union copied by value could lose bytes (the proposal's §7). Found on macOS; the code for unions changes on Windows and Linux too.
 - **Done 2026-12-30:** MX-10, `-g` with DWARF and a display script for `lldb` (the proposal's §9). LX-18 and LX-19 can use its code: what's left there is the ELF side, and `gdb`.
-- **Next:** step 7, bob libraries as `.dylib` and `Library load:`: MX-11.
+- **Done 2026-12-30:** MX-11, bob libraries as `.dylib`, C libraries, and `Library load:` (the proposal's §10). For LX-21 and LX-22 the tests are there already; the Linux side needs its own start of an image and link options.
 
 ### Targets and build options (TG)
 From `bob-proposal-target-and-build-options.md`. Its decisions TD2 to TD6 are open.

@@ -85,6 +85,7 @@ What differs from Windows:
 - **Expressions.** `p` compiles C++: `p self->size.h + 1`. `frame variable` reads fields and elements without a compiler:
   `numbers[2]`, `leaf->size.w`.
 - **A `defer`'s line** has one breakpoint, which stops at every way out of the scope.
+- **A library** has a bundle of its own, `libapi.dylib.dSYM`. Keep that beside the library.
 - **Code without a line** has line 0, DWARF's way to say so.
 - **`bobTrapReasonCount`** isn't in the program: nothing there uses it, so the linker drops it.
 - **"was compiled with optimization"** is about the runtime, which always is.

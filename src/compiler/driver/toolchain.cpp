@@ -189,7 +189,14 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
         const bool isMacos = options_.target == TargetSystem::macos;
         paths.runtimeLibrary = joinPath(options_.runtimeDir, isMacos ? abi::macosRuntimeLibraryName : abi::linuxRuntimeLibraryName);
         paths.libcStub = joinPath(options_.runtimeDir, isMacos ? abi::macosSystemStubName : abi::linuxLibcStubName);
-        for (const std::string& path : {paths.runtimeLibrary, paths.libcStub}) {
+        std::vector<std::string> needed = {paths.runtimeLibrary, paths.libcStub};
+        if (isMacos) {
+            paths.sharedRuntimeLibrary = joinPath(options_.runtimeDir, abi::macosSharedRuntimeName);
+            paths.sharedRuntimeDll = paths.sharedRuntimeLibrary;
+            paths.imageRuntimeLibrary = joinPath(options_.runtimeDir, abi::macosImageRuntimeName);
+            needed.insert(needed.end(), {paths.sharedRuntimeLibrary, paths.imageRuntimeLibrary});
+        }
+        for (const std::string& path : needed) {
             if (!isFile(path)) {
                 return "no bob runtime for " + std::string(targetName(options_.target)) + ": '" + path + "' not found (use --runtime-dir=<dir>; -c compiles without linking)";
             }

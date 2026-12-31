@@ -164,10 +164,11 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
 ### 3.4 macOS arm64
-`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). Still missing: `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). `--dll`, `--dll=bob` and `Library load:` make and load `.dylib` files (semantics.md, "bob DLLs"). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
-- `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.
+- `macosEntry.cpp`: `bobRunProgram`, which `main` calls (`macosStart.cpp`, or the program's own when it shares the runtime). dyld calls `main` once C libraries are ready. Otherwise as on Linux.
+- `macosLibrary.cpp` and `macosImages.cpp`: the start of a library, which then stays loaded, and of each image that shares `libbobrt.dylib`.
 - `macosMemory.cpp`: the page source, in pages of 16 KB. There's no `mremap`, so a run grows in place when the addresses after it are free, and is copied otherwise. Decommitting maps new pages over the old, as `madvise` doesn't promise zeros.
 - `macosConsole.cpp`, `macosIo.cpp`: as on Linux, at most 1 GB at a time, since macOS refuses over 2 GB. The monotonic clock is `CLOCK_UPTIME_RAW`, the one timeouts go by.
 - `macosThreads.cpp`: the only file that uses `pthread`.

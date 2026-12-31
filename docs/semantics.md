@@ -1237,6 +1237,14 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - selectors, and protocol descriptors (now with a qualified name), are per-image copies, matched by address and then by name in the runtime's slow paths (`bobMsgSendLookup`, `bobWitness`, `bobClassNew`);
   - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
+- **On macOS** (MX-11) the rest is the same, with other names:
+  - `bobc --dll=bob api.bob` writes `libapi.dylib`, `api.bobi` and `api.h`, and `--dll` the first and the last. There's no import library: what uses a library is linked against the `.dylib` itself. The header's `API_API` is empty.
+  - The shared runtime is `libbobrt.dylib`, and `libbobrtImage.a` is what each image has of its own. `bobc` copies the first, and the imported libraries, next to the image. Libraries are named `@rpath/…`, and programs look beside themselves (`@loader_path`). A C program says where with its own `-rpath`.
+  - `Library load:` with a name without a folder looks beside the program first, then where `dlopen` does. A plugin in a folder with a `libbobrt.dylib` of its own still uses the program's.
+  - A program starts at a `main` of its own, and a library with a constructor. Both call `bobStartImage` (`platform/macos/macosImages.cpp`). The address of the symbol `bobLibraryImage`, which each bob library exports, stands for the library in the class registry.
+  - A library exports only its own unit and its C functions. The modules linked into it are hidden, or macOS would take one copy for all.
+  - With a library whose classes are laid out otherwise, macOS doesn't start the program ("Symbol not found"), and `Library load:` fails with `notFound`.
+  - **Libraries stay loaded,** also those with C exports: `dlclose` succeeds and does nothing. macOS calls the runtime when a thread ends, and that code would be gone. So a library loaded again still has its threads' values, where Windows starts afresh.
 - Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
 - A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module also has a copy in each image; the copies match by `BobClass::identity` (`"unit.Class#fingerprint"`, the module's interface fingerprint), so class `=`/`<>` (a pointer compare, then `bobClassSame`), `isKindOf:`, `c new`'s fit check and `Class named:` treat them as one class. A program's own classes have no identity and compare by address.
 

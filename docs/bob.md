@@ -2436,6 +2436,8 @@ bob builds two kinds of DLL:
       }
   }
   ```
+  On macOS both make `libapi.dylib` instead, with no import library, and the plugin above is `"libdoubler.dylib"`.
+
   Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### What happens when I ship a new version of a bob DLL?
@@ -2532,7 +2534,7 @@ error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes
 There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
 
 ### Where does bob run, and where is it going?
-- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows.
+- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows. On macOS (Apple silicon), programs, static libraries, C libraries and bob libraries.
 - **A small OS, as a sketch:** `tests/programs/boot` holds a UEFI boot loader and a kernel, both in bob (`boot.md`). The loader reads the kernel and two bob DLLs from disk, relocates the kernel, leaves the firmware and jumps to it. The kernel loads a plugin from a DLL, builds its interrupt table, handles timer interrupts in bob and reports over the serial port. The test suite boots it under QEMU. There's no C in it, and no assembly beyond what the compiler generates.
 - **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. Linux is built in part, and `porting.md` sketches macOS and Android.
 - **Microcontrollers:** not yet, but the freestanding profile is the model. `porting.md` §5 rates the targets: ARM Cortex-M (Arduino Uno R4, STM32) and RISC-V (ESP32-C3) fit well; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR could take only a subset with no heap objects.

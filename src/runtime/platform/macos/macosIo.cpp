@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -207,7 +208,31 @@ int64_t platformReadInput(uint8_t* bytes, uint64_t count)
     return got > 0 ? got : 0;
 }
 
-// Everything it needs is loaded and found now, or it fails now. dyld says why only as text.
+// `name` in the program's folder, when there is such a file: where Windows looks first for a name without a folder.
+bool besideProgram(const char* name, char* path)
+{
+    const char* program = _dyld_get_image_name(0);
+    uint64_t folder = 0;
+    for (uint64_t i = 0; program[i] != '\0'; ++i) {
+        folder = program[i] == '/' ? i + 1 : folder;
+    }
+    uint64_t count = 0;
+    for (; name[count] != '\0'; ++count) {
+        if (name[count] == '/' || folder + count + 1 >= PATH_MAX) {
+            return false;
+        }
+        path[folder + count] = name[count];
+    }
+    for (uint64_t i = 0; i < folder; ++i) {
+        path[i] = program[i];
+    }
+    path[folder + count] = '\0';
+    struct stat about;
+    return stat(path, &about) == 0;
+}
+
+// Everything it needs is loaded and found now, or it fails now. dyld says why only as text. Answers what a bob library
+// registered its classes with (macosImages.cpp).
 void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* error)
 {
     char name[PATH_MAX];
@@ -215,16 +240,20 @@ void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* erro
         fail(error, IoError::notFound);
         return nullptr;
     }
-    void* library = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    char beside[PATH_MAX];
+    const char* file = besideProgram(name, beside) ? beside : name;
+    void* library = dlopen(file, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
     if (library == nullptr) {
         // It, or a library it needs, is missing or another version. dyld also names places that it tried in vain, so
         // whether the file itself is there is asked apart.
         const char* why = dlerror();
         const bool isMissing = why != nullptr && (contains(why, "ymbol not found") || contains(why, "Library not loaded"));
         struct stat about;
-        fail(error, isMissing || stat(name, &about) != 0 ? IoError::notFound : IoError::other);
+        fail(error, isMissing || stat(file, &about) != 0 ? IoError::notFound : IoError::other);
+        return nullptr;
     }
-    return library;
+    void* image = dlsym(library, bob::abi::libraryImageSymbol);
+    return image != nullptr ? image : library;
 }
 
 // The clock that timeouts go by (macosThreads.cpp). Like Linux's, it stands still while the machine sleeps, which

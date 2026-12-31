@@ -326,8 +326,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         if (options.windowsSubsystem) {
             return "--subsystem=windows is for Windows programs, not " + target;
         }
-        if (options.dll) {
-            return "--dll isn't supported for " + target + " yet (roadmap " + (isMacos ? "MX-11" : "LX-21") + ")";
+        if (options.dll && !isMacos) {
+            return "--dll isn't supported for " + target + " yet (roadmap LX-21)";
         }
         if (options.debugInfo && !isMacos) {
             return "-g isn't supported for " + target + " yet (roadmap LX-18)";
@@ -378,6 +378,26 @@ std::string moduleStamp(const DriverOptions& options)
     return buildStamp(options) + " compiler=" + compilerId();
 }
 
+namespace {
+
+size_t folderLength(const std::string& path)
+{
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? 0 : slash + 1;
+}
+
+std::string inFolderOf(const std::string& path, const std::string& file)
+{
+    return path.substr(0, folderLength(path)) + file;
+}
+
+std::string stemOf(const std::string& path)
+{
+    return replaceExtension(path.substr(folderLength(path)), "");
+}
+
+}
+
 std::string defaultOutputPath(const DriverOptions& options)
 {
     if (!options.outputPath.empty()) {
@@ -386,10 +406,13 @@ std::string defaultOutputPath(const DriverOptions& options)
     if (options.compileOnly) {
         return replaceExtension(options.inputPath, objectExtension(options.target));
     }
+    if (options.dll) {
+        return inFolderOf(options.inputPath, sharedLibraryName(options.target, stemOf(options.inputPath)));
+    }
     if (options.target != TargetSystem::windows) {
         return replaceExtension(options.inputPath, "");
     }
-    return replaceExtension(options.inputPath, options.dll ? ".dll" : options.profile == Profile::uefi ? ".efi" : ".exe");
+    return replaceExtension(options.inputPath, options.profile == Profile::uefi ? ".efi" : ".exe");
 }
 
 std::string defaultModulePath(const DriverOptions& options)
@@ -400,20 +423,16 @@ std::string defaultModulePath(const DriverOptions& options)
     if (options.compileOnly) {
         return replaceExtension(options.inputPath, objectExtension(options.target));
     }
-    const size_t slash = options.inputPath.find_last_of("/\\");
-    const size_t name = slash == std::string::npos ? 0 : slash + 1;
-    return options.inputPath.substr(0, name) + staticLibraryName(options.target, replaceExtension(options.inputPath.substr(name), ""));
+    return inFolderOf(options.inputPath, staticLibraryName(options.target, stemOf(options.inputPath)));
 }
 
-std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module)
+std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module, const std::string& extension)
 {
-    const std::string library = staticLibraryName(options.target, module);
-    const size_t slash = outputPath.find_last_of("/\\");
-    const size_t name = slash == std::string::npos ? 0 : slash + 1;
-    if (outputPath.substr(name) == library) {
-        return outputPath.substr(0, name) + module + ".bobi";
+    const std::string file = outputPath.substr(folderLength(outputPath));
+    if (file == staticLibraryName(options.target, module) || file == sharedLibraryName(options.target, module)) {
+        return inFolderOf(outputPath, module + extension);
     }
-    return replaceExtension(outputPath, ".bobi");
+    return replaceExtension(outputPath, extension.c_str());
 }
 
 const char* driverUsage()
@@ -437,13 +456,14 @@ const char* driverUsage()
            "                          messages, <name>.lib to link against it, and <name>.h declaring them for C\n"
            "  --dll=bob               the same, for bob code to import or load (Library load:): it shares bobrt.dll\n"
            "                          with them and also writes <name>.bobi\n"
+           "                          (for macOS lib<name>.dylib, which is linked itself, and libbobrt.dylib)\n"
            "  --profile=<profile>     hosted (default): a program for --target's system;\n"
            "                          freestanding: no OS, the program supplies 'extends Platform' hooks;\n"
            "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"
            "  --target=<system>       windows, linux (x86-64, glibc 2.34 or later) or macos (arm64, 14.4 or later): where a\n"
            "                          hosted program runs\n"
            "                          (default: the system bobc runs on). Linux and macOS take .o and .a inputs, and write a\n"
-           "                          module as lib<name>.a; --dll, -g and C libraries aren't supported there yet\n"
+           "                          module as lib<name>.a; --dll and -g aren't supported for Linux yet\n"
            "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
            "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
            "  --module-path=<dir>     also look for imported modules here (repeatable): their interfaces (.bobi),\n"

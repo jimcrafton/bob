@@ -146,7 +146,7 @@ std::string defaultModulePath(const DriverOptions& options);
 
 // The interface that goes with a module's library or object: `geometry.bobi` for `geometry.lib`,
 // and for `libgeometry.a`.
-std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module);
+std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module, const std::string& extension = ".bobi");
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

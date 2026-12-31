@@ -115,6 +115,10 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
 // DLL entry, when it's loaded (at program start, or by `Library load:`).
 void Generator::emitSharedEntry()
 {
+    if (shared_.target == TargetSystem::macos) {
+        emitMacosImageStart();
+        return;
+    }
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* i32 = builder_.getInt32Ty();
     llvm::ArrayType* slot = llvm::ArrayType::get(ptr, 1);
@@ -167,14 +171,64 @@ void Generator::emitSharedEntry()
     builder_.restoreIP(saved);
 }
 
+// On macOS the linker brackets the sections, and `libbobrt.dylib` does the rest (platform/macos/macosImages.cpp): called
+// from a program's `main`, or a library's constructor, for which its exported symbol abi::libraryImageSymbol stands.
+void Generator::emitMacosImageStart()
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    llvm::Type* none = builder_.getVoidTy();
+    auto bracket = [&](const char* side, const char* section) {
+        // Without LLVM's underscore in front.
+        const std::string name = "\1section$" + std::string(side) + "$" + llvm::StringRef(section).split(',').first.str() + "$" + llvm::StringRef(section).split(',').second.str();
+        return module_->getOrInsertGlobal(name, ptr);
+    };
+    std::vector<llvm::Value*> image = {bracket("start", abi::machOClassLinkSection), bracket("end", abi::machOClassLinkSection),
+                                       bracket("start", abi::machOClassRegistrySection), bracket("end", abi::machOClassRegistrySection)};
+    llvm::FunctionCallee startImage = module_->getOrInsertFunction("bobStartImage", llvm::FunctionType::get(none, {ptr, ptr, ptr, ptr, ptr}, false));
+    llvm::IRBuilderBase::InsertPointGuard saved(builder_);
+    if (shared_.sharedEntry == GenerateOptions::SharedEntry::program) {
+        llvm::Function* entry = llvm::Function::Create(llvm::FunctionType::get(i32, {i32, ptr}, false), llvm::GlobalValue::ExternalLinkage, "main", module_.get());
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
+        image.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        builder_.CreateCall(startImage, image);
+        llvm::FunctionCallee runProgram = module_->getOrInsertFunction("bobRunProgram", llvm::FunctionType::get(none, {ptr, i32, ptr}, false));
+        builder_.CreateCall(runProgram, {module_->getFunction(abi::mainSymbol), entry->getArg(0), entry->getArg(1)});
+        builder_.CreateUnreachable();
+        return;
+    }
+    auto token = new llvm::GlobalVariable(*module_, builder_.getInt8Ty(), true, llvm::GlobalValue::ExternalLinkage, builder_.getInt8(0), abi::libraryImageSymbol);
+    llvm::Function* start = llvm::Function::Create(llvm::FunctionType::get(none, {}, false), llvm::GlobalValue::InternalLinkage, "bob.library.start", module_.get());
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", start));
+    image.push_back(token);
+    builder_.CreateCall(startImage, image);
+    builder_.CreateRetVoid();
+    llvm::appendToGlobalCtors(*module_, start, 65535);
+}
+
 // Symbols cross a DLL boundary by name (`bob.<unit>.…`, `class.<unit>.…`): a bob DLL
 // exports its own, and an image reaches another DLL's data through the import table.
-// Calls need nothing: the import library's thunks stand in for the functions.
+// Calls need nothing: the import library's thunks stand in for the functions. On macOS dyld fills in every address, so
+// importers need nothing at all, and a library hides what it doesn't export.
 void Generator::applyDllStorage(const Unit* unit)
 {
     auto ownedBy = [](llvm::StringRef name, const std::string& owner) {
         return name.starts_with("bob." + owner + ".") || name.starts_with("class." + owner + ".");
     };
+    if (shared_.target == TargetSystem::macos) {
+        if (shared_.exportUnit) {
+            const std::vector<std::string> cSymbols = sema::cExports(model_);
+            const std::set<llvm::StringRef> others(cSymbols.begin(), cSymbols.end());
+            for (llvm::GlobalValue& global : module_->global_values()) {
+                const bool isExported = global.hasExternalLinkage() &&
+                                        (ownedBy(global.getName(), unit->name) || others.count(global.getName()) != 0 || global.getName() == abi::libraryImageSymbol);
+                if (!global.isDeclaration() && !global.hasLocalLinkage() && !isExported) {
+                    global.setVisibility(llvm::GlobalValue::HiddenVisibility);
+                }
+            }
+        }
+        return;
+    }
     for (llvm::GlobalValue& global : module_->global_values()) {
         llvm::StringRef name = global.getName();
         if (global.isDeclaration()) {
@@ -679,7 +733,7 @@ void Generator::linkSuperclass(const sema::ClassInfo* info)
         ++depth;
     }
     llvm::GlobalVariable* superclass = classGlobals_.at(info->superclass);
-    llvm::Constant* slot = inOtherDll(info->superclass)
+    llvm::Constant* slot = inOtherDll(info->superclass) && shared_.target == TargetSystem::windows
                                ? module_->getOrInsertGlobal(("__imp_" + superclass->getName()).str(), ptr)
                                : new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, superclass, "superclass." + name);
     llvm::GlobalVariable* cls = classGlobals_.at(info);
@@ -689,7 +743,7 @@ void Generator::linkSuperclass(const sema::ClassInfo* info)
         type, {cls, slot, builder_.getInt32(static_cast<uint32_t>(info->superclass->vtable.size())),
                builder_.getInt32(static_cast<uint32_t>(info->superclass->classSlots.size())), builder_.getInt32(depth), builder_.getInt32(0)});
     auto link = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, value, "link." + name);
-    link->setSection(abi::classLinkSection);
+    link->setSection(shared_.target == TargetSystem::macos ? abi::machOClassLinkSection : abi::classLinkSection);
     link->setAlignment(llvm::Align(8));
     llvm::appendToUsed(*module_, {link});
 }
@@ -722,7 +776,8 @@ void Generator::dependOnLayout(const sema::ClassInfo* info, bool ofMessages)
         return;
     }
     const std::string symbol = layoutSymbol(info, ofMessages);
-    llvm::Constant* slot = module_->getOrInsertGlobal("__imp_" + symbol, builder_.getPtrTy());
+    llvm::Constant* slot = shared_.target == TargetSystem::macos ? module_->getOrInsertGlobal(symbol, builder_.getInt8Ty())
+                                                                 : module_->getOrInsertGlobal("__imp_" + symbol, builder_.getPtrTy());
     auto use = new llvm::GlobalVariable(*module_, builder_.getPtrTy(), true, llvm::GlobalValue::PrivateLinkage, slot, "uses." + symbol);
     llvm::appendToUsed(*module_, {use});
 }

@@ -24,7 +24,7 @@ namespace {
 
 using Answers = std::vector<std::string>;
 
-// `where`: the function, and its line in the source. `stack`: the functions' names.
+// `where`: the function, and its line in the source. `stack`: the functions' names, to where the runtime's begin.
 constexpr const char* commands = R"PY(
 def where(debugger, command, result, _):
     process = debugger.GetSelectedTarget().GetProcess()
@@ -35,7 +35,8 @@ def where(debugger, command, result, _):
     print("%s %d" % (frame.GetFunctionName(), frame.GetLineEntry().GetLine()))
 
 def stack(debugger, command, result, _):
-    print("|".join(frame.GetFunctionName() or "?" for frame in debugger.GetSelectedTarget().GetProcess().GetSelectedThread()))
+    names = [frame.GetFunctionName() or "?" for frame in debugger.GetSelectedTarget().GetProcess().GetSelectedThread()]
+    print("|".join(names[:names.index("bobMain") + 1] if "bobMain" in names else names))
 
 def __lldb_init_module(debugger, _):
     for name in ("where", "stack"):
@@ -191,7 +192,7 @@ TEST_F(Lldb, BreaksStepsAndReadsVariables)
     expect({{breakAt("grow"), any},
             {"run", any},
             {"where", "Node>>grow: " + marked("grow")},
-            {"stack", "Node>>grow:|values|main|bobMain|main|start"},
+            {"stack", "Node>>grow:|values|main|bobMain"},
             {"frame variable by", "(int32) by = 2"},
             {"frame variable total", "(int64) total = 6"},
             {"frame variable self->size.w", "(int32) self->size.w = 3"},
@@ -247,7 +248,7 @@ TEST_F(Lldb, StepsOverAndIntoStatements)
             {"frame variable area", "(int32) area = 12"},
             {"breakpoint set -n pick:", any},
             {"continue", any},
-            {"stack", "pick:|main|bobMain|main|start"}});
+            {"stack", "pick:|main|bobMain"}});
 }
 
 TEST_F(Lldb, StopsOnceAtALoopHeader)
@@ -477,6 +478,29 @@ TEST_F(Lldb, Modules)
     if (llvm::ErrorOr<std::string> dwarfdump = llvm::sys::findProgramByName("dwarfdump")) {
         EXPECT_EQ(llvm::sys::ExecuteAndWait(*dwarfdump, {*dwarfdump, "--verify", "--quiet", workPath("app.dSYM")}), 0);
     }
+}
+
+// A bob library has a bundle of its own. An object of the program's class is shown as that in the library too.
+TEST_F(Lldb, BobLibraries)
+{
+    write("shapes.bob", "lib shapes, 1.0.0\n{\n    interface {\n        @[open] class Shape { public { name: string := \"shape\"; } @[open] msg area -> int32 { return 0; } }\n"
+                        "        msg measure: (s: Shape) -> int32 {\n            return s area;   # at: measure\n        }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport shapes;\n{\n    class Square inherits Shape { public { side: int32; } @[override] msg area -> int32 { return side * side; } }\n"
+                     "    msg main -> int32 { s := Square side: 3; return (shapes measure: s) - 9; }\n}\n");
+    ASSERT_NO_FATAL_FAILURE(build("shapes", 0, [&](bob::driver::DriverOptions& options) {
+        options.dll = true;
+        options.bobDll = true;
+        options.outputPath = workPath("libshapes.dylib");
+    }));
+    const std::string measure = breakAt("measure");
+    const std::string line = marked("measure");
+    ASSERT_NO_FATAL_FAILURE(build("app"));
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("libshapes.dylib.dSYM/Contents/Resources/Python/libshapes.py")));
+    const Answers answers = ask({measure, "run", "where", "stack", "frame variable *s", "continue", "where"});
+    EXPECT_EQ(answers[2], "measure: " + line);
+    EXPECT_TRUE(llvm::StringRef(answers[3]).starts_with("measure:|main|bobMain")) << answers[3];
+    EXPECT_NE(answers[4].find("= Square {\n  name = \"shape\"\n  side = 3\n"), std::string::npos) << answers[4];
+    EXPECT_EQ(answers[6], "exited 0");
 }
 
 TEST_F(Lldb, OnlyWithTheOption)

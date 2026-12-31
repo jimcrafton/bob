@@ -188,7 +188,6 @@ TEST(DriverOptions, Target)
     refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");
     refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
     refused({"--target=macos", "--profile=uefi", "a.bob"}, "--target=macos is for hosted programs");
-    refused({"--target=macos", "--dll", "a.bob"}, "--dll isn't supported for --target=macos yet");
     refused({"--target=macos", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs, not --target=macos");
     refused({"--target=macos", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=macos");
     refused({"--target=macos", "--cpu=v3", "a.bob"}, "--cpu=v3 isn't a processor that --target=macos runs on");
@@ -201,6 +200,12 @@ TEST(DriverOptions, Dll)
     EXPECT_FALSE(parse({"--target=windows", "--dll", "mathlib.bob"}, dll));
     EXPECT_TRUE(dll.dll);
     EXPECT_EQ(bob::driver::defaultOutputPath(dll), "mathlib.dll");
+    DriverOptions macos;
+    EXPECT_FALSE(parse({"--target=macos", "--dll=bob", "libs/math.bob"}, macos));
+    const std::string library = bob::driver::defaultOutputPath(macos);
+    EXPECT_EQ(library, "libs/libmath.dylib");
+    EXPECT_EQ(bob::driver::interfacePathFor(macos, library, "math"), "libs/math.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(macos, library, "math", ".h"), "libs/math.h");
     DriverOptions compileOnly;
     EXPECT_EQ(parse({"--target=windows", "--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
 }

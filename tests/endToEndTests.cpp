@@ -21,10 +21,11 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 #include <algorithm>
 #include <atomic>
-
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -1332,7 +1333,6 @@ TEST_F(Modules, WarnsAboutAnImportAnotherCompilerBuilt)
 // A module built with --dll=bob stays a DLL when --make compiles it again, for the same reasons as any other.
 TEST_F(Modules, MakeKeepsBobDlls)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto writeApi = [&](const std::string& name, const std::string& answer) {
         write(name + ".bob", "module " + name + ", 1.0.0\n{\n    interface {\n        class Box { public { size: int32 := 1; } }\n"
                              "        msg answer -> int32 { return " + answer + "; }\n    }\n}\n");
@@ -1365,7 +1365,7 @@ TEST_F(Modules, MakeKeepsBobDlls)
     ASSERT_EQ(make("app.bob", output), 0) << output;
     EXPECT_NE(output.find("compiling 'first' (its source changed)"), std::string::npos) << output;
     EXPECT_NE(output.find("'middle' is up to date"), std::string::npos) << output;
-    EXPECT_NE(readWork("first.bobi").find("dll: \"first.dll\""), std::string::npos);
+    EXPECT_NE(readWork("first.bobi").find("dll: \"" + hostFile("first.dll") + "\""), std::string::npos);
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 15);
     ASSERT_EQ(make("app.bob", output), 0) << output;
     EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
@@ -1800,7 +1800,6 @@ TEST_F(Modules, ReflectionAcrossModules)
 // the program as any trap does.
 TEST_F(Modules, BobDllLinkedAtBuildTime)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -1828,7 +1827,7 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
     ASSERT_EQ(buildWith("api.bob", true, output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("api.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
-    EXPECT_NE(std::string((*written)->getBuffer()).find(", dll: \"api.dll\", layouts: \""), std::string::npos) << std::string((*written)->getBuffer());
+    EXPECT_NE(std::string((*written)->getBuffer()).find(", dll: \"" + hostFile("api.dll") + "\", layouts: \""), std::string::npos) << std::string((*written)->getBuffer());
 
     write("app.bob", "program app, 1.0.0\nimport api;\n{\n"
                      "    class Hello implements Greeter { msg greet: (name: string) -> string { return \"hello from the program to \" + name; } }\n"
@@ -3051,7 +3050,6 @@ TEST_F(Modules, DestroyCrossModules)
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.
 TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -3094,7 +3092,6 @@ TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
 // use the overrides it adds, and don't load when a class they depend on is laid out otherwise.
 TEST_F(Modules, NewVersionsOfBobDlls)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildWith = [&](const std::string& name, bool bobDll, int optLevel, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
@@ -3199,10 +3196,10 @@ import mid;
     }
 }
 )bob");
-    write("host.bob", R"bob(program host, 1.0.0
+    write("host.bob", std::string(R"bob(program host, 1.0.0
 {
     msg main: (args: array) reflector: (r: Reflector) -> int32 {
-        l := Library load: "mid.dll" ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };
+        l := Library load: ")bob") + hostFile("mid.dll") + R"bob(" ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };
         return 0;
     }
 }
@@ -3217,7 +3214,7 @@ import mid;
         ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
         ASSERT_EQ(buildWith("mid.bob", true, optLevel, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, optLevel, output), 0) << output;
-        for (const char* expected : {"'show' -> tier 1v, call to 'View>>show' through base.dll", "of 'Fancy' (super; a later version of a DLL may override it)"}) {
+        for (const std::string& expected : {"'show' -> tier 1v, call to 'View>>show' through " + hostFile("base.dll"), std::string("of 'Fancy' (super; a later version of a DLL may override it)")}) {
             EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
         }
         ASSERT_EQ(buildWith("host.bob", false, optLevel, output), 0) << output;
@@ -3240,10 +3237,18 @@ import mid;
 #ifdef _WIN32
             // Windows shows a message box otherwise.
             const UINT shown = SetErrorMode(SEM_FAILCRITICALERRORS);
+#endif
             run = runExe(workPath("app.exe"));
+#ifdef _WIN32
             SetErrorMode(shown);
 #endif
-            EXPECT_EQ(static_cast<uint32_t>(run.exitCode), 0xC0000139u) << run.stdOut;   // STATUS_ENTRYPOINT_NOT_FOUND
+            if (bob::hostSystem == bob::TargetSystem::windows) {
+                EXPECT_EQ(static_cast<uint32_t>(run.exitCode), 0xC0000139u) << run.stdOut;   // STATUS_ENTRYPOINT_NOT_FOUND
+            }
+            else {
+                EXPECT_LT(run.exitCode, 0) << run.stdOut;   // dyld aborts it: "Symbol not found"
+                EXPECT_EQ(run.stdOut.find("View"), std::string::npos) << run.stdOut;
+            }
             EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 1);
             write("base.bob", second);
             ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
@@ -3254,7 +3259,6 @@ import mid;
 // --compare-interface: what a new version of a bob DLL may not change (P28-03).
 TEST_F(Modules, BreakingChangesOfBobDlls)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     const std::string first = R"bob(module kit, 1.2.0
 {
     interface {
@@ -3369,7 +3373,6 @@ TEST_F(Modules, BreakingChangesOfBobDlls)
 // both sides import, and `c new` makes them. A missing DLL fails with IoError notFound.
 TEST_F(Modules, PluginLoadedAtRunTime)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     write("pluginApi.bob", "lib pluginApi, 1.0.0\n{\n    interface {\n"
                            "        @[protocol] class Plugin { msg name -> string; msg run: (n: int64) -> int64; }\n    }\n}\n");
     write("doubler.bob", "lib doubler, 1.0.0\nimport pluginApi;\n{\n    implementation {\n"
@@ -3383,7 +3386,7 @@ TEST_F(Modules, PluginLoadedAtRunTime)
                       "        return 0;\n    }\n"
                       "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
                       "        check that: (self failureOf: \"noSuchPlugin.dll\") = 1;\n"
-                      "        plugin := Library load: \"doubler.dll\" ifFailed { [e] return 3; };\n"
+                      "        plugin := Library load: \"" + hostFile("doubler.dll") + "\" ifFailed { [e] return 3; };\n"
                       "        classes := plugin classesImplementing: Plugin;\n"
                       "        check that: classes count = 1;\n"
                       "        total := 0i64;\n        names := \"\";\n"
@@ -3446,14 +3449,13 @@ TEST_F(Modules, VariadicCFunction)
 // (P26-03): the handle is closed then, and nothing of the DLL is called when the thread ends.
 TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
 {
-    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
     write("hand.bob", "module hand, 1.0.0\n"
                       "{\n"
                       "    interface {\n"
                       "        @[extern: \"C\"] msg handOver -> uint64 { return unsafe (Thread current nativeHandle); }\n"
                       "    }\n"
                       "}\n");
-    write("host.bob", "program host, 1.0.0\n"
+    const std::string windowsHost = "program host, 1.0.0\n"
                       "{\n"
                       "    @[extern: \"C\", symbol: \"LoadLibraryW\", strings: utf16] msg loadLibrary: (name: string) -> uint64;\n"
                       "    @[extern: \"C\", symbol: \"GetProcAddress\"] msg procAddress: (library: uint64) name: (name: string) -> uint64;\n"
@@ -3484,7 +3486,40 @@ TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
                       "        }\n"
                       "        return 0;\n"
                       "    }\n"
-                      "}\n");
+                      "}\n";
+    // macOS keeps the library there: the handle, and what's called when the thread ends, are still good.
+    const std::string macosHost = "@[links: \"System\"] program host, 1.0.0\n"
+                      "{\n"
+                      "    @[extern: \"C\", symbol: \"dlopen\"] msg open: (name: string) mode: (int32) -> uint64;\n"
+                      "    @[extern: \"C\", symbol: \"dlsym\"] msg symbolIn: (library: uint64) name: (name: string) -> uint64;\n"
+                      "    @[extern: \"C\", symbol: \"dlclose\"] msg close: (library: uint64) -> int32;\n"
+                      "    @[extern: \"C\", symbol: \"usleep\"] msg sleep: (microseconds: uint32) -> int32;\n"
+                      "    type Hand := cFunction { -> uint64 };\n"
+                      "\n"
+                      "    msg useAndUnload -> bool {\n"
+                      "        unsafe {\n"
+                      "            library := self open: \"" + workPath("hand.dll") + "\" mode: 2;\n"
+                      "            check that: library <> 0;\n"
+                      "            hand := Hand fromValue: (self symbolIn: library name: \"handOver\");\n"
+                      "            handle := hand run;\n"
+                      "            check that: handle <> 0 and (self close: library) = 0;\n"
+                      "            return hand run = handle;\n"
+                      "        }\n"
+                      "    }\n"
+                      "\n"
+                      "    msg main: (args: array) -> int32 {\n"
+                      "        for i in 1 to: 5 {\n"
+                      "            t := { return self useAndUnload; } startOnNewThread;\n"
+                      "            check that: t wait;\n"
+                      "            check that: unsafe (self sleep: 2000) = 0;\n"
+                      "        }\n"
+                      "        return 0;\n"
+                      "    }\n"
+                      "}\n";
+    if (bob::hostSystem == bob::TargetSystem::macos && !bob::driver::Toolchain::findMacosSdkLibrary("libSystem.tbd", "")) {
+        GTEST_SKIP() << "no macOS SDK on this machine";
+    }
+    write("host.bob", bob::hostSystem == bob::TargetSystem::windows ? windowsHost : macosHost);
     bob::driver::DriverOptions options;
     options.inputPath = workPath("hand.bob");
     options.runtimeDir = BOB_TEST_RUNTIME_DIR;
@@ -3503,7 +3538,6 @@ TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
 // values, given back when it ends. Unloading gives everything else back, so it can be done over and over.
 TEST_F(Modules, DllCalledFromManyThreads)
 {
-    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
     write("many.bob", "module many, 1.0.0\n"
                       "{\n"
                       "    @[threadLocal] calls := 0;\n"
@@ -3569,12 +3603,49 @@ TEST_F(Modules, DllCalledFromManyThreads)
         ASSERT_EQ(reinterpret_cast<Work>(GetProcAddress(library, "manyWork"))(1), 1) << round;
         FreeLibrary(library);
     }
+#else
+    // Once loaded it stays, with each thread's values.
+    using Work = int32_t (*)(int32_t);
+    int before = 0;
+    for (int round = 0; round < 1200; ++round) {
+        void* library = dlopen(workPath("many.dll").c_str(), RTLD_NOW | RTLD_LOCAL);
+        ASSERT_NE(library, nullptr) << dlerror();
+        auto work = reinterpret_cast<Work>(dlsym(library, "manyWork"));
+        ASSERT_NE(work, nullptr);
+        ASSERT_EQ(work(1), ++before);
+        std::atomic<int> wrong = 0;
+        std::vector<std::thread> threads;
+        for (int i = 0; i < (round < 9 ? 8 : 1); ++i) {
+            threads.emplace_back([&] {
+                for (int call = 1; call <= 5; ++call) {
+                    wrong += work(round < 9 ? 200 : 1) != call;
+                }
+            });
+        }
+        // The threads of every other round end after it's closed.
+        if (round % 2 == 0) {
+            for (std::thread& thread : threads) {
+                thread.join();
+            }
+        }
+        ASSERT_EQ(dlclose(library), 0);
+        for (std::thread& thread : threads) {
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+        ASSERT_EQ(wrong, 0) << round;
+    }
 #endif
 }
 
 TEST_F(Modules, DllWithCExports)
 {
-    BOB_ONLY_ON_WINDOWS("DLLs on macOS are MX-11");
+    // In a C signature only where C lays bit-fields out as bob does.
+    constexpr bool hasFlags = bob::hostSystem != bob::TargetSystem::macos;
+    const std::string flags = !hasFlags ? "" :
+                         "        record Flags { @[bits: 3] ready: uint32; @[bits: 7] count: int32; @[bits: 2] mode: uint32; }\n"
+                         "        @[extern: \"C\"] msg mathFlags: (f: Flags) -> int32 { return f.count * 10 + f.ready asInt32 + f.mode asInt32 * 1000; }\n";
     write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface {\n"
                          "        record Point { x: int32; y: int32; }\n"
                          "        enum Mode : uint8 { add; multiply; }\n"
@@ -3583,8 +3654,7 @@ TEST_F(Modules, DllWithCExports)
                          "        @[packed] record Tag { kind: uint8; size: uint32; }\n"
                          "        @[align: 16] record Wide { a: uint8; b: array of: uint16 by: [0 to: 2]; }\n"
                          "        type Op := cFunction { int32 -> int32 };\n"
-                         "        record Flags { @[bits: 3] ready: uint32; @[bits: 7] count: int32; @[bits: 2] mode: uint32; }\n"
-                         "        @[extern: \"C\"] msg mathFlags: (f: Flags) -> int32 { return f.count * 10 + f.ready asInt32 + f.mode asInt32 * 1000; }\n"
+                         + flags +
                          "        @[extern: \"C\"] msg mathCombine: (a: int32) b: (int32) mode: (Mode) -> int32 {\n"
                          "            return if mode = Mode multiply { a * b } else { a + b };\n"
                          "        }\n"
@@ -3607,7 +3677,7 @@ TEST_F(Modules, DllWithCExports)
         bob::driver::Driver driver(out, out);
         ASSERT_EQ(driver.run(options), 0) << output;
     }
-    EXPECT_TRUE(llvm::sys::fs::exists(workPath("mathlib.lib")));
+    EXPECT_EQ(llvm::sys::fs::exists(workPath("mathlib.lib")), bob::hostSystem == bob::TargetSystem::windows);
 
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("mathlib.h"));
     ASSERT_TRUE(static_cast<bool>(written));
@@ -3624,15 +3694,17 @@ TEST_F(Modules, DllWithCExports)
     if (std::string(BOB_TEST_CLANG).empty()) {
         GTEST_SKIP() << "no clang to compile the header with";
     }
-    write("useMathlib.c", "#include \"mathlib.h\"\n"
+    write("useMathlib.c", std::string("#include \"mathlib.h\"\n"
                           "_Static_assert(sizeof(Point) == 8, \"Point\");\n_Static_assert(sizeof(Tag) == 5, \"Tag\");\n"
-                          "_Static_assert(sizeof(Wide) == 16 && _Alignof(Wide) == 16, \"Wide\");\n_Static_assert(sizeof(Bits) == 8, \"Bits\");\n"
-                          "_Static_assert(sizeof(Flags) == 4, \"Flags\");\n_Static_assert(sizeof(Shape) == 12, \"Shape\");\n"
+                          "_Static_assert(sizeof(Wide) == 16 && _Alignof(Wide) == 16, \"Wide\");\n_Static_assert(sizeof(Bits) == 8, \"Bits\");\n")
+                          + std::string(hasFlags ? "_Static_assert(sizeof(Flags) == 4, \"Flags\");\n" : "") +
+                          "_Static_assert(sizeof(Shape) == 12, \"Shape\");\n"
                           "int twice(int x) { return 2 * x; }\n"
                           "int use(void) { Point p = {3, -4}; return mathCombine(2, 3, Mode_add) + mathLength(p) + mathApply(twice, 5); }\n");
     std::string clang = BOB_TEST_CLANG;
     std::string source = workPath("useMathlib.c");
-    llvm::StringRef clangArgs[] = {clang, "-fsyntax-only", "-std=c11", "--target=x86_64-pc-windows-msvc", source};
+    const std::string clangTarget = std::string("--target=") + bob::targetTriple(bob::hostSystem);
+    llvm::StringRef clangArgs[] = {clang, "-fsyntax-only", "-std=c11", clangTarget, source};
     std::string clangError;
     EXPECT_EQ(llvm::sys::ExecuteAndWait(clang, clangArgs, std::nullopt, {}, 60, 0, &clangError), 0) << clangError << header;
 
@@ -3681,20 +3753,142 @@ TEST_F(Modules, DllWithCExports)
     EXPECT_EQ(shape(s), 9);
     s = Shape{};
     EXPECT_EQ(shape(s), -1);
-    // C's own bit-field layout (MSVC rules), read by bob.
-    struct Flags {
-        uint32_t ready : 3;
-        int32_t count : 7;
-        uint32_t mode : 2;
+    if (hasFlags) {
+        // C's own bit-field layout (MSVC rules), read by bob.
+        struct Flags {
+            uint32_t ready : 3;
+            int32_t count : 7;
+            uint32_t mode : 2;
+        };
+        auto flags = reinterpret_cast<int32_t (*)(Flags)>(library.getAddressOfSymbol("mathFlags"));
+        ASSERT_NE(flags, nullptr);
+        Flags f{};
+        f.ready = 5;
+        f.count = -20;
+        f.mode = 3;
+        EXPECT_EQ(flags(f), 3000 - 200 + 5);
+    }
+    for (const char* inside : {"bobMain", "bobRetain", "bobLibraryStart"}) {
+        EXPECT_EQ(library.getAddressOfSymbol(inside), nullptr) << inside;
+    }
+}
+
+// What only macOS has to its libraries: names, search paths, and symbols that stay inside.
+class MacosLibraries : public Modules {
+protected:
+    void SetUp() override
+    {
+        Modules::SetUp();
+        if (bob::hostSystem != bob::TargetSystem::macos) {
+            GTEST_SKIP() << "only on macOS";
+        }
+    }
+
+    // `bobc --dll` or `--dll=bob`, or a program.
+    void buildAs(const std::string& name, bool dll, bool bobDll, const std::string& outputPath = "", int optLevel = 0)
+    {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.outputPath = outputPath;
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = dll;
+        options.bobDll = bobDll;
+        options.optLevel = optLevel;
+        options.modulePaths = {workPath("libs")};
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+    }
+
+    int runTool(const std::vector<std::string>& arguments)
+    {
+        llvm::ErrorOr<std::string> tool = llvm::sys::findProgramByName(arguments[0]);
+        std::vector<llvm::StringRef> args(arguments.begin(), arguments.end());
+        return tool ? llvm::sys::ExecuteAndWait(*tool, args, std::nullopt, {}, 60) : -1;
+    }
+
+    const std::string pluginApi_ = "lib pluginApi, 1.0.0\n{\n    interface {\n        @[protocol] class Plugin { msg run: (n: int64) -> int64; }\n    }\n}\n";
+};
+
+// C code links a library by `-l` and finds it by its own `-rpath`; a bob program finds it beside itself.
+TEST_F(MacosLibraries, CLibraryFromCAndFromBob)
+{
+    write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface { @[extern: \"C\"] msg mathTwice: (n: int32) -> int32 { s := \"\\(n)\" + \"b\"; return n * s bytes count asInt32; } }\n}\n");
+    ASSERT_NO_FATAL_FAILURE(buildAs("mathlib.bob", true, false));
+    write("app.bob", "@[links: \"mathlib\"] program app, 1.0.0\n{\n    @[extern: \"C\"] msg mathTwice: (n: int32) -> int32;\n"
+                     "    msg main -> int32 { return (unsafe (self mathTwice: 4)) - 8; }\n}\n");
+    ASSERT_NO_FATAL_FAILURE(buildAs("app.bob", false, false));
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+    if (!bob::driver::Toolchain::findMacosSdkLibrary("libSystem.tbd", "")) {
+        GTEST_SKIP() << "no command line tools to compile the C program with";
+    }
+    write("use.c", "#include \"mathlib.h\"\nint main(void) { return mathTwice(7) - 14; }\n");
+    const std::string folder = workPath("mathlib.h").substr(0, workPath("mathlib.h").rfind('/'));
+    ASSERT_EQ(runTool({"xcrun", "clang", workPath("use.c"), "-L" + folder, "-lmathlib", "-Wl,-rpath,@loader_path", "-o", workPath("use.exe")}), 0);
+    EXPECT_EQ(runExe(workPath("use.exe")).exitCode, 0);
+}
+
+// Loaded by name from the program's folder, wherever the program is started from, and by path from a folder that has
+// a runtime of its own: there's still one. The same library again is the same one.
+TEST_F(MacosLibraries, PluginsAreFoundBesideTheProgram)
+{
+    ASSERT_FALSE(llvm::sys::fs::create_directory(workPath("libs")));
+    ASSERT_FALSE(llvm::sys::fs::create_directory(workPath("plugins")));
+    write("pluginApi.bob", pluginApi_);
+    ASSERT_NO_FATAL_FAILURE(buildAs("pluginApi.bob", false, false));
+    auto plugin = [](const std::string& name, const std::string& answer) {
+        return "lib " + name + ", 1.0.0\nimport pluginApi;\n{\n    implementation {\n        @[reflect: invoke] class Worker implements Plugin {\n"
+               "            msg run: (n: int64) -> int64 { return " + answer + "; }\n        }\n    }\n}\n";
     };
-    auto flags = reinterpret_cast<int32_t (*)(Flags)>(library.getAddressOfSymbol("mathFlags"));
-    ASSERT_NE(flags, nullptr);
-    Flags f{};
-    f.ready = 5;
-    f.count = -20;
-    f.mode = 3;
-    EXPECT_EQ(flags(f), 3000 - 200 + 5);
-    EXPECT_EQ(library.getAddressOfSymbol("bobMain"), nullptr);
+    write("doubler.bob", plugin("doubler", "n * 2"));
+    write("tripler.bob", plugin("tripler", "n * 3"));
+    write("broken.dll", "not a library");
+    write("host.bob", "program host, 1.0.0\nimport pluginApi;\n{\n"
+                      "    msg failureOf: (path: string) -> int32 {\n"
+                      "        library := Library load: path ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };\n        return 0;\n    }\n"
+                      "    msg run: (path: string) -> int64 {\n"
+                      "        plugin := Library load: path ifFailed { [e] return -1; };\n"
+                      "        classes := plugin classesImplementing: Plugin;\n        if classes count <> 1 { return -2; }\n"
+                      "        for c in classes { worker: Plugin := c new; return worker run: 10; }\n        return -3;\n    }\n"
+                      "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
+                      "        check that: (self run: \"libdoubler.dylib\") = 20;\n"
+                      "        check that: (self run: \"libdoubler.dylib\") = 20;\n"
+                      "        check that: (self run: \"" + workPath("plugins") + "/libtripler.dylib\") = 30;\n"
+                      "        check that: (Class named: \"doubler.Worker\") <> nil and (Class named: \"tripler.Worker\") <> nil;\n"
+                      "        check that: (self failureOf: \"libnowhere.dylib\") = 1;\n"
+                      "        check that: (self failureOf: \"libbroken.dylib\") = 2;\n"
+                      "        return 0;\n    }\n}\n");
+    ASSERT_NO_FATAL_FAILURE(buildAs("doubler.bob", true, true));
+    ASSERT_NO_FATAL_FAILURE(buildAs("tripler.bob", true, true, workPath("plugins") + "/libtripler.dylib"));
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("plugins") + "/libbobrt.dylib"));
+    ASSERT_NO_FATAL_FAILURE(buildAs("host.bob", false, false));
+    EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 0);
+    ASSERT_FALSE(llvm::sys::fs::create_link(workPath("host.exe"), workPath("libs") + "/linked"));
+    EXPECT_EQ(runExe(workPath("libs") + "/linked").exitCode, 0);
+}
+
+// A module linked into a library stays inside it; the library's own unit and its C functions are exported.
+TEST_F(MacosLibraries, ExportsOnlyItsOwnUnit)
+{
+    write("inner.bob", "module inner, 1.0.0\n{\n    interface { class Part { public { n: int32; } } msg part -> Part { return Part n: 3; } }\n}\n");
+    ASSERT_NO_FATAL_FAILURE(buildAs("inner.bob", false, false));
+    write("outer.bob", "lib outer, 1.0.0\nimport inner;\n{\n    interface {\n        class Whole { public { n: int32; } }\n"
+                       "        msg whole -> Whole { return Whole n: inner part n; }\n        @[extern: \"C\"] msg outerCount -> int32 { return self whole n; }\n    }\n}\n");
+    for (const bool bobDll : {false, true}) {
+        ASSERT_NO_FATAL_FAILURE(buildAs("outer.bob", true, bobDll));
+        std::string error;
+        llvm::sys::DynamicLibrary library = llvm::sys::DynamicLibrary::getLibrary(workPath("outer.dll").c_str(), &error);
+        ASSERT_TRUE(library.isValid()) << error;
+        auto has = [&](const char* symbol) { return library.getAddressOfSymbol(symbol) != nullptr; };
+        EXPECT_TRUE(has("outerCount"));
+        EXPECT_EQ(has("class.outer.Whole"), bobDll);
+        EXPECT_EQ(has("bobLibraryImage"), bobDll);
+        for (const char* inside : {"class.inner.Part", "bob.inner.part", "bobMain"}) {
+            EXPECT_FALSE(has(inside)) << inside;
+        }
+        ASSERT_FALSE(llvm::sys::fs::remove(workPath("outer.dll")));
+    }
 }
 
 // Import libraries (P12-05): bobc makes them from .def files itself, for `@[links:]` on the
@@ -4337,7 +4531,6 @@ TEST_F(Modules, GenericInterfaceRules)
 // A DLL may export a generic block, but not a class made from one: each side would have its own.
 TEST_F(Modules, GenericClassesAndBobDlls)
 {
-    BOB_ONLY_ON_WINDOWS("bob DLLs on macOS are MX-11");
     auto buildDll = [&](const std::string& name, std::string& output) {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());

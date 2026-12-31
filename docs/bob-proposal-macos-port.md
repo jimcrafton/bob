@@ -1,6 +1,6 @@
 # bob — proposal: hosted macOS (Apple silicon)
 
-Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It follows `bob-proposal-linux-port.md`, and says only what differs.
+Status: approved plan, 2026-12-30, against `342a11e`. All steps are built. It follows `bob-proposal-linux-port.md`, and says only what differs.
 
 ## 1. Summary
 - **Goal:** `bobc` runs on a Mac and makes ordinary macOS programs.
@@ -45,7 +45,7 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It
 | 4 ✅ | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. **Met** |
 | 5 ✅ | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports. **Met** |
 | 6 ✅ | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
-| 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
+| 7 ✅ | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
 
 Each step ends with its tests on macOS, and `tools/check.py` on Windows when it touched shared code.
 
@@ -115,3 +115,11 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
   - numbers as typedefs, or they have C++'s names.
 - **The work-around for over-aligned variables** (§7) has to move their debug information too.
 - **At `-O2`** more is lost than at `-O0`, as on Windows: some variables aren't available, and a string can show as `?`.
+
+## 10. What step 7 found
+- **bob libraries, C libraries and `Library load:` work as on Windows,** with the differences in semantics.md ("bob DLLs", "On macOS"). The ten tests that were skipped for this now run (`bobTests`: 1067 pass, 23 are skipped), and those that build a module both ways do both. `MacosLibraries` tests what only macOS has: names, search paths, and what stays inside.
+- **`dlclose` must not unload.** A `pthread_key` calls the runtime as a thread ends, and a thread that ends after its library has gone ends the process. A library now keeps itself loaded. Taking that out makes two tests fail.
+- **A changed class layout is noticed at the start,** as on Windows: dyld binds every symbol before the program runs, those that stand for layouts too.
+- **`dlopen`'s handle isn't an address in the library,** and a library registers its classes while `dlopen` still runs. So a symbol that each library exports stands for it.
+- **`bobc` puts the runtime beside a program as a new file,** instead of writing over the one there, which a running program may have mapped. (Writing over one did no harm when tried.)
+- **Compile-time code** can't call into a bob library, on any system.

@@ -191,8 +191,8 @@ TEST(RuntimeExports, ListEveryRuntimeFunctionCodegenCalls)
     for (auto it = std::sregex_iterator(listText.begin(), listText.end(), entry); it != std::sregex_iterator(); ++it) {
         listed.insert((*it)[1].str());
     }
-    // The program entry's, compile-time code's, and the freestanding loader itself.
-    const std::set<std::string> notImported = {"bobRunProgram", "bobCompilerDiagnostic", "bobLibraryLoadImage"};
+    // The program entry's, a macOS library's start, compile-time code's, and the freestanding loader itself.
+    const std::set<std::string> notImported = {"bobRunProgram", "bobStartImage", "bobLibraryImage", "bobCompilerDiagnostic", "bobLibraryLoadImage"};
     std::regex name(R"re("(bob[A-Z_]\w*)")re");
     std::error_code ec;
     size_t files = 0;

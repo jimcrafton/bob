@@ -333,6 +333,7 @@ inline constexpr const char* machOClassRegistrySection = "__DATA,__bobcls";
 // hold an imported address, and another version of the DLL may override more. Each has a
 // BobClassLink here, bracketed the same way, which the image's entry gives to bobLinkClasses.
 inline constexpr const char* classLinkSection = ".bobsup$m";
+inline constexpr const char* machOClassLinkSection = "__DATA,__bobsup";
 inline constexpr uint32_t stringCountOffset = 16;
 inline constexpr uint32_t stringBytesOffset = 24;
 inline constexpr uint32_t arrayCountOffset = 16;

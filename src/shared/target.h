@@ -57,6 +57,18 @@ inline std::string staticLibraryName(TargetSystem target, const std::string& mod
     return (target == TargetSystem::windows ? "" : "lib") + module + libraryExtension(target);
 }
 
+// A module or lib as a DLL: `geometry.dll`, `libgeometry.dylib`.
+inline std::string sharedLibraryName(TargetSystem target, const std::string& module)
+{
+    return target == TargetSystem::windows ? module + ".dll" : "lib" + module + (target == TargetSystem::macos ? ".dylib" : ".so");
+}
+
+// What an importer of `module` links: on macOS a bob DLL (`dll`, its file's name) itself, elsewhere its import library.
+inline std::string linkedLibraryName(TargetSystem target, const std::string& module, const std::string& dll)
+{
+    return target == TargetSystem::macos && !dll.empty() ? dll : staticLibraryName(target, module);
+}
+
 // The system in a `built:` stamp (driver::buildStamp). Only another one than Windows is written.
 inline TargetSystem targetOfStamp(std::string_view stamp)
 {

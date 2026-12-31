@@ -410,6 +410,7 @@ private:
     llvm::Value* widen(llvm::Value* value, const Type* from, const Type* to);
     llvm::Value* emitAddress(const Node* expression);
     void emitSharedEntry();
+    void emitMacosImageStart();
     void applyDllStorage(const Unit* unit);
     // `@[bits: n]` fields: the value from its unit, and the unit with a new value put in.
     llvm::Value* extractBits(llvm::Value* unit, const sema::FieldInfo* field);

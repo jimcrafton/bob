@@ -147,7 +147,7 @@ bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos
   out/build/mac-release/bin/bobTests
   out/build/mac-release/bin/bobc hello.bob && ./hello
   ```
-  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). `--dll` is refused, with the task that brings it. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). Libraries (`--dll`, `--dll=bob`) are `.dylib` files; semantics.md, "bob DLLs", has what differs from Windows. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON
@@ -198,7 +198,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | `bobimport.exe`, `libclang.dll` | the importer of C headers and Windows metadata (`docs/bobimport.md`), and the libclang it reads headers with |
 | `bobrt.lib` | runtime for Windows programs (no CRT, only `kernel32`) |
 | `bobrtFreestanding.lib` | the same core for `--profile=freestanding` and `--profile=uefi`: no OS, memory and output through the program's `extends Platform` hooks |
-| `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image |
+| `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image. On macOS `libbobrt.dylib` and `libbobrtImage.a` |
 | `bobrtHosted.lib` | the same runtime core built for the compiler's own process; linked into `bobc` so compile-time code (ORC JIT) runs against it. Not shipped with programs |
 | `kernel32.lib` | import library generated from `src/runtime/platform/win64/kernel32.def` by `llvm-dlltool` |
 | `bobTests.exe` | GoogleTest unit and end-to-end tests |
