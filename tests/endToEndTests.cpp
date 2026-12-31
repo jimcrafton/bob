@@ -2226,6 +2226,62 @@ import sz;
     }
 }
 
+// P33-09: an interface says what a message stores in its receiver, so an importer is told of a block that holds `self`.
+TEST_F(Modules, BlocksThatHoldSelfAcrossModules)
+{
+    std::string output;
+    write("widgets.bob", R"bob(lib widgets, 1.0.0
+{
+    interface {
+        class Button {
+            private { onPress: block { }?; all: array of: Button; }
+            msg connect: (action: block { }) named: (name: string) { onPress := action; }
+            msg runNow: (action: block { }) { action run; }
+            msg give: (action: block { }) -> block { } { return action; }
+            msg add: (child: Button) { all add: child; }
+        }
+        @[open] class View {
+            @[open] msg connect: (action: block { }) { }
+        }
+        @[protocol] class Target { msg connect: (action: block { }); }
+    }
+}
+)bob");
+    ASSERT_EQ(build("widgets.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("widgets.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    const std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[keeps: \"action\", holds: \"action\"] msg connect:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[keeps: \"action\"] msg give:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[keeps: \"child\", holds: \"child\"] msg add:"), std::string::npos) << bobi;
+
+    write("panel.bob", R"bob(program panel, 1.0.0
+import widgets;
+{
+    class Panel {
+        public { ok: Button; view: View; target: Target?; count: int32; }
+        msg click { count := count + 1; }
+        msg show { ok connect: { self click; } named: "ok"; }
+        msg quiet {
+            ok runNow: { self click; };
+            view connect: { self click; };
+            target ifNotNil: { [t] t connect: { self click; }; };
+        }
+        msg grow { b: Button; b connect: { self click; } named: "b"; ok add: b; }
+    }
+    msg main: (args: array) -> int32 { p: Panel; p quiet; return p count - 1; }
+}
+)bob");
+    EXPECT_EQ(build("panel.bob", output), 0) << output;
+    size_t count = 0;
+    for (size_t at = output.find("[sema.blockHoldsSelf]"); at != std::string::npos; at = output.find("[sema.blockHoldsSelf]", at + 1)) {
+        ++count;
+    }
+    EXPECT_EQ(count, 2u) << output;   // `show` and `grow`: which code `view` and `target` run can't be known
+    EXPECT_NE(output.find("panel.bob:7:"), std::string::npos) << output;
+    EXPECT_NE(output.find("panel.bob:13:"), std::string::npos) << output;
+}
+
 // What an unseen override or implementer keeps may not be on the sender's stack.
 TEST_F(Modules, UnseenCodeKeepsItsArguments)
 {
@@ -4564,7 +4620,7 @@ TEST_F(Modules, AbstractMessagesAcrossModules)
     ASSERT_TRUE(static_cast<bool>(written));
     const std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("@[abstract] msg area -> real64;"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[abstract, keeps: \"s\"] msg hold:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[abstract, keeps: \"s\", holds: \"s\"] msg hold:"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("unbuildable: \"titled:\""), std::string::npos) << bobi;
 
     write("draw.bob", "program draw, 1.0.0\nimport shapes;\n{\n"

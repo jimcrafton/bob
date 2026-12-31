@@ -34,7 +34,7 @@ public:
     void report(Severity severity, SourceRange range, std::string code, std::string message);
     void error(SourceRange range, std::string code, std::string message);
     void error(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts);
-    void warning(SourceRange range, std::string code, std::string message);
+    void warning(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts = {});
 
     const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }
     size_t errorCount() const { return errorCount_; }

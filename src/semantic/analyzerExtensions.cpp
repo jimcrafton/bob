@@ -211,7 +211,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isMutating = mutating;
     if (intrinsic == nullptr) {
         message->overflow =
-            overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+            overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "holds", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     }
     std::string typePart = lookupCopy_ != nullptr ? qualifiedTypeName(type, model_, false) : type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin

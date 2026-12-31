@@ -34,20 +34,21 @@ A built-in name, like `Cpu` and `Clock`. Every message is answered while compili
 `Target` is what the program is **built for**. `Cpu` is the processor it's **running on**. Compile-time code runs on the machine doing the build, but `Target` still answers for the program being built.
 
 ### 3.1 Systems: `Target os`
-All of these names exist from the start, so code for a later port can be written and spell-checked now.
+Each name arrives with its port (TD2, decided 2026-12-31). One that isn't there yet is an error that names the systems this `bobc` has.
 
 | `TargetOs` | Status |
 |---|---|
 | `windows` | Now |
-| `linux` | Linux port |
-| `macos`, `ios` | Later |
+| `linux` | Now |
+| `macos` | With the macOS port, on the branch `mac-port` |
+| `ios` | Later |
 | `android` | Later. Separate from `linux`: another C library and app model |
 | `freebsd`, `openbsd`, `netbsd` | Later |
 | `none` | Now: freestanding and UEFI programs |
 
-**`case` without `else`** has to cover only the systems this `bobc` can build for. Entries for the others are allowed and checked. When a port arrives, each `case` that misses it becomes an error. This is a special rule for `TargetOs` and `TargetArchitecture` (TD2).
+**`case` without `else`** covers every member, as for any enum; `TargetOs` and `TargetArchitecture` have no rule of their own (TD2). When a port arrives, each `case` that misses it becomes an error.
 
-Two questions cover families:
+Two questions cover families. `isApple` comes with the macOS port:
 
 | Message | True for |
 |---|---|
@@ -60,7 +61,7 @@ There's no `isWindows` or `isLinux`: `Target os = TargetOs windows` is the one w
 | `TargetArchitecture` | Status |
 |---|---|
 | `x64` | Now |
-| `arm64` | Later: Apple, Windows on ARM, Linux, phones |
+| `arm64` | With the macOS port (Apple silicon). Later: Windows on ARM, Linux, phones |
 | `riscv64` | Later: mainly boards and kernels |
 
 **32-bit processors and WebAssembly are left out.** bob's own layouts, such as the 16-byte string, assume 64-bit pointers. Supporting them is a separate project, not another name in a list.
@@ -117,7 +118,7 @@ if Target os = TargetOs windows { separator := "\\"; } else { separator := "/"; 
 case Target os of {
     TargetOs windows: { return "APPDATA"; }
     TargetOs linux: { return "XDG_CONFIG_HOME"; }
-    TargetOs macos: { return "HOME"; }              # allowed before the port exists
+    TargetOs macos: { return "HOME"; }              # once the macOS port is there
     TargetOs none: { return ""; }
 }
 
@@ -233,7 +234,7 @@ There's no built-in "is this a debug build". `-O` and `-g` are separate switches
 | ID | Question | Recommendation |
 |---|---|---|
 | TD1 | Name of the built-in | **Decided:** `Target` |
-| TD2 | Which systems must a `case` without `else` cover? | Those this `bobc` can build for. The alternative is adding each name only with its port: no special rule, but code can't be written ahead |
+| TD2 | Which systems must a `case` without `else` cover? | **Decided 2026-12-31:** every member, as for any enum. Each name is added when its port arrives, so there's no special rule. (The first pick was to have all the names from the start, and to ask only for those this `bobc` can build for) |
 | TD3 | Folder order when several match | Most specific first (§5.1) |
 | TD4 | Is `@[noalloc]` checked in the unused side? | Yes, so a mistake shows on every target |
 | TD5 | `buildOption` as an attribute on a constant | Yes |

@@ -256,6 +256,10 @@ void Analyzer::checkBlocks()
         if ((each.severity != Severity::error || i >= blocks.firstUnitWide_) && inBlock == items.end()) {
             continue;
         }
+        if (each.severity == Severity::warning) {
+            diagnostics_.warning(each.range, each.code, each.message, each.fixIts);
+            continue;
+        }
         if (each.severity != Severity::error) {
             diagnostics_.report(each.severity, each.range, each.code, each.message);
             continue;
@@ -581,6 +585,7 @@ void Analyzer::finishBlockCheck()
     }
     if (diagnostics_.errorCount() == 0) {
         checkUnusedLocals();
+        findKeptBlocks(model_, diagnostics_, sourceText(), isBlockCheck_);
     }
 }
 

@@ -532,32 +532,7 @@ private:
 
     std::vector<const MessageInfo*> implementations(const SendInfo& send) const
     {
-        std::vector<const MessageInfo*> result;
-        const MessageInfo* target = send.target;
-        if (target == nullptr) {
-            return result;
-        }
-        if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall || send.kind == SendKind::staticCall ||
-            send.kind == SendKind::classStaticCall || send.kind == SendKind::extensionCall) {
-            if (!target->isRequired) {
-                result.push_back(target);
-            }
-            return result;
-        }
-        // A protocol that crosses modules has implementers this one can't see, so nothing is known.
-        const ClassInfo* protocol = send.kind == SendKind::dynamicSend ? target->owner : nullptr;
-        if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
-            return result;
-        }
-        if (mayRunUnseen(send)) {
-            return result;
-        }
-        for (const auto& message : model_.messages) {
-            if (mayRun(send, message.get())) {
-                result.push_back(message.get());
-            }
-        }
-        return result;
+        return implementationsOf(model_, send);
     }
 
     // The setter that stores an accessor's changed value is sent to the same object.

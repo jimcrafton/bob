@@ -281,6 +281,7 @@ void Analyzer::run(const Unit* unit)
     }
     if (diagnostics_.errorCount() == 0) {
         checkUnusedLocals();
+        findKeptBlocks(model_, diagnostics_, sourceText(), isBlockCheck_);
     }
 }
 
@@ -1079,7 +1080,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, settings().overflow,
-                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "runsOn", "private", "deferred",
+                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "holds", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "runsOn", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "receiver", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -2254,7 +2255,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "runsOn", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "holds", "extern", "symbol", "strings", "variadic", "async", "runsOn", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     refuseMutating(decl);
     refuseOverride(decl, "a unit's own messages have no superclass");

@@ -897,6 +897,7 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
     message->imported = true;
     message->isPrivate = hasAttribute(decl, "private");
     message->paramEscapes.assign(message->params.size(), false);
+    message->paramHeld.assign(message->params.size(), false);
     // Most have none, and importing makes thousands of them.
     if (decl->attributes.empty()) {
         return;
@@ -910,6 +911,14 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
         for (size_t i = 0; i < message->params.size(); ++i) {
             if (message->params[i]->name == name) {
                 message->paramEscapes[i] = true;
+            }
+        }
+    }
+    std::stringstream holds(stringAttribute(decl, "holds"));
+    while (holds >> name) {
+        for (size_t i = 0; i < message->params.size(); ++i) {
+            if (message->params[i]->name == name) {
+                message->paramHeld[i] = true;
             }
         }
     }

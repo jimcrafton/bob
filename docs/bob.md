@@ -1806,7 +1806,24 @@ class Node {
 - **`@[weak]`** doesn't keep the object alive, and reads as `nil` once it's gone, so its type must be optional.
 - **`@[unowned]`** doesn't keep it alive either, but keeps its non-optional type. Reading it after the object is gone traps. Use it when the other object always outlives this one.
 
-Both go on a field or a variable declaration: `@[weak] me := self;` lets a stored block refer to its owner without a cycle. In a generic block they work on a blank too: a `class Listener` with `@[weak] target: M?;` can be filled in with any class, and with anything else it's an error where you fill it in.
+Both go on a field or a variable declaration: `@[weak] me := self;` lets a stored block refer to its owner without a cycle.
+
+A block that uses `self` or its fields, and that `self` holds, is the cycle people make most, so it's a warning (`sema.blockHoldsSelf`):
+```bob
+onPress := { clicks := clicks + 1; };    # the button holds the block, and the block the button
+```
+`bobc --fix` rewrites it when the block answers nothing:
+```bob
+@[weak] me := self;
+onPress := {
+    owner := me;
+    if owner = nil { return; }
+    owner clicks := owner clicks + 1;
+};
+```
+It's also found when the block goes into a container of `self`, or to a message that stores it in an object `self` holds, in another module too. `semantics.md` "Blocks that hold `self`" has the rules.
+
+In a generic block they work on a blank too: a `class Listener` with `@[weak] target: M?;` can be filled in with any class, and with anything else it's an error where you fill it in.
 
 ### What is the leak report?
 When a hosted program ends with objects still allocated, the runtime says so on stderr:
@@ -2646,6 +2663,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.alwaysTraps` | an expression of constants that can only trap, such as `n / 0` or `1 shl 40` |
 | `sema.unusedLocal` | a warning: nothing reads this variable; it may be a typo, or write `_ := …` |
+| `sema.blockHoldsSelf` | a warning: `self` holds this block and the block holds `self`, so neither is ever freed; give the block a `@[weak]` variable (`bobc --fix`) |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out, or a type in an expression has no parentheses (`bobc --fix` adds them) |

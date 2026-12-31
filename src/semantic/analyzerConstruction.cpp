@@ -36,7 +36,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->isInstance = true;
     message->isInit = true;
     message->executor = info->executor;
-    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "keeps", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "keeps", "holds", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);

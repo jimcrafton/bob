@@ -473,6 +473,15 @@ private:
         if (!keeps.empty()) {
             attributes.push_back("keeps: \"" + keeps + "\"");
         }
+        std::string holds;
+        for (size_t i = 0; i < message.params.size(); ++i) {
+            if (std::any_of(bodies.begin(), bodies.end(), [i](const MessageInfo* body) { return i < body->paramHeld.size() && body->paramHeld[i]; })) {
+                holds += (holds.empty() ? "" : " ") + message.params[i]->name;
+            }
+        }
+        if (!holds.empty()) {
+            attributes.push_back("holds: \"" + holds + "\"");
+        }
         if (const std::string uses = receiverUses(message); !uses.empty()) {
             attributes.push_back("receiver: " + quote(uses));
         }

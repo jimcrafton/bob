@@ -149,6 +149,9 @@ private:
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
 void analyzeEscapes(SemanticModel& model, DiagnosticEngine& diagnostics);
+// `sema.blockHoldsSelf` (analyzerKeptBlocks.cpp): what each message stores in its receiver, and blocks that hold
+// `self` while it holds them. `text` is the unit's source, for the fixes.
+void findKeptBlocks(SemanticModel& model, DiagnosticEngine& diagnostics, std::string_view text, bool isBlockCheck);
 // `@[noalloc]` (analyzerEffects.cpp, proposals §1): every message's allocation effect, the
 // errors for those that promise none, and the borrowed functions. Runs after analyzeEscapes;
 // `reported` are handlers that already have an interrupt error.

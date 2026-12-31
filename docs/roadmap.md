@@ -14,7 +14,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is under way: P33-01 to P33-04, P33-07, P33-08, P33-10 and P33-11 are done (2026-12-30). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is done (2026-12-31). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
 
@@ -265,7 +265,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P33-04 ✅ | A seed for table hashes, different for each process; `BOB_HASH_SEED=n` repeats a run. No test depended on the order of iteration. **Done 2026-12-30** (semantics.md, "The seed of the hashes") | RV step 2; S4 |
 | P33-07 ✅ | `Library load:` with a bare name looks only in the application's and the system's directories, also for the DLLs that one needs. **Done 2026-12-30** (semantics.md, "Where a DLL is looked for") | RV step 2; S8 |
 | P33-08 ✅ | Range checks where `bobc --serve` turns JSON numbers into integers (`line`, `column`, `version`). **Done 2026-12-30** (serve.md, "Errors") | RV step 2; S10 |
-| P33-09 | **Cycles, part 2 (R31 §2a): a warning for a stored block that holds `self`.** A block that holds `self` strongly and is stored in a field of `self`, or passed to a parameter that keeps it on an object `self` owns, with a fix-it to `@[weak] me := self` | RV step 5.4; L8 |
+| P33-09 ✅ | **Cycles, part 2 (R31 §2a): a warning for a stored block that holds `self`.** A block that holds `self` strongly and is stored in a field of `self`, or passed to a parameter that keeps it on an object `self` owns, with a fix-it to `@[weak] me := self`. **Done 2026-12-31**: `sema.blockHoldsSelf` (semantics.md, "Blocks that hold `self`") | RV step 5.4; L8 |
 | P33-10 ✅ | `bobc --warnings-as-errors`: every warning is an error, in the modules `--make` builds too. **Done 2026-12-30** | the user, 2026-12-30 |
 | P33-11 ✅ | The count of weak and unowned references stops at 2^23, and the object's memory stays. It had 24 bits and wrapped, so a program with 2^24 weak references to one object crashed. **Done 2026-12-30** (semantics.md, "Weak and unowned references") | found with P33-03 |
 
@@ -428,7 +428,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. A bare name has to be found beside the program too, as on Windows (P33-07): `dlopen` alone looks only in the system's directories and `LD_LIBRARY_PATH`. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
 
 ### Targets and build options (TG)
-From `bob-proposal-target-and-build-options.md`. Its decisions TD2 to TD6 are open.
+From `bob-proposal-target-and-build-options.md`. TD2 is decided (2026-12-31, `design.md` §13); TD3 to TD6 are open.
 
 | ID | Task | When |
 |---|---|---|
@@ -535,7 +535,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | 40 | NB-8-1, dynamic values or splicing; the default reflection level | `bob-newui-port-plan.md`; design §8.1 |
 | 41 | The rule for stored blocks: its wording, and which existing APIs change | R31 §2a; semantics.md |
 | 44 | L2, L7, L5 with L3, L9 | RV §2 |
-| TG | TD2 to TD6 | `bob-proposal-target-and-build-options.md` |
+| TG | TD3 to TD6; TD2 is decided (2026-12-31) | `bob-proposal-target-and-build-options.md` |
 | CS | What `--jobs=` means with threads in one unit; the everyday pipeline | R31 §3 C |
 
 The Linux port's decisions, LD1 to LD6, are in the table above; only LD6 is open.

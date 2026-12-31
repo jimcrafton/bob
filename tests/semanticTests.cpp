@@ -6527,6 +6527,205 @@ TEST(Semantic, UnusedLocals)
     EXPECT_FALSE(broken->hasCode("sema.unusedLocal")) << broken->text();
 }
 
+namespace {
+
+// A button that stores blocks, and a panel with `message` that has one.
+std::string panelWith(const std::string& message)
+{
+    return "@[alias] type Action := block { };\n"
+           "class Handler { public { act: Action; } }\n"
+           "class Button {\n"
+           "    public { onPress: Action?; @[weak] boss: Panel?; inner: Button?; }\n"
+           "    private { all: array of: Action; }\n"
+           "    msg connect: (b: Action) { onPress := b; }\n"
+           "    msg also: (b: Action) { self connect: b; }\n"
+           "    msg append: (b: Action) { all add: b; }\n"
+           "    msg wrap: (b: Action) { onPress := { b run; }; }\n"
+           "    msg runNow: (b: Action) { b run; }\n"
+           "    msg nested: (b: Action) { inner ifNotNil: { [i] i connect: b; }; }\n"
+           "    msg take: (h: Handler) { onPress := h act; kept := h; }\n"
+           "    private { kept: Handler?; }\n"
+           "}\n"
+           "@[protocol] class Sink { msg accept: (b: Action); }\n"
+           "class Store implements Sink { private { last: Action?; } msg accept: (b: Action) { last := b; } }\n"
+           "class Runs implements Sink { msg accept: (b: Action) { b run; } }\n"
+           "class Panel {\n"
+           "    public { ok: Button; maybe: Button?; done: Action?; @[weak] far: Button?; @[unowned] near: Button; sink: Sink?; count: int32; }\n"
+           "    private { list: array of: Action; byName: dictionary of: Action; buttons: array of: Button; }\n"
+           "    msg click { count := count + 1; }\n"
+           "    msg show {\n" + message + "\n    }\n}\n";
+}
+
+std::unique_ptr<Analyzed> analyzePanel(const std::string& message, const bob::sema::AnalyzeOptions& options = {})
+{
+    return analyzeMain("b: Button; panel := Panel near: b; panel show; return 0;", "", panelWith(message), options);
+}
+
+}
+
+// P33-09: a block that holds `self` while `self` holds it, so neither is ever freed.
+TEST(Semantic, BlocksThatHoldSelf)
+{
+    struct Case {
+        const char* code;
+        // The fields it's held through, in order; "-" for none.
+        const char* fields;
+    };
+    const Case cases[] = {
+        // (a) A field.
+        {"done := { self click; };", "done"},
+        {"done := { count := 1; };", "done"},
+        {"self done := { self click; };", "done"},
+        {"b: Action := { self click; }; done := b;", "done"},
+        {"me := self; done := { me click; };", "done"},
+        {"done := if count = 0 { { self click; } } else { nil };", "done"},
+        {"xs := [1, 2]; done := { xs do: { [n] count := n; }; };", "done"},
+        {"inner: Action := { self click; }; done := { inner run; };", "done"},
+        {"done := { Console print: \"x\"; };", ""},
+        {"b: Action := { self click; }; b run;", ""},
+        {"n := count; done := { Console print: \"\\(n)\"; };", ""},
+        // (b) A container in a field.
+        {"list add: { self click; };", "list"},
+        {"list := [{ self click; }];", "list"},
+        {"byName at: \"a\" put: { self click; };", "byName"},
+        {"mine: array of: Action; mine add: { self click; }; list := mine;", "list"},
+        {"mine := list; mine add: { self click; }; (mine at: 0) run;", ""},   // a copy
+        // (c) An object self holds, and a message that stores the block there.
+        {"ok onPress := { self click; };", "ok"},
+        {"ok connect: { self click; };", "ok"},
+        {"ok also: { self click; };", "ok"},
+        {"ok append: { self click; };", "ok"},
+        {"ok wrap: { self click; };", "ok"},
+        {"ok nested: { self click; };", "ok"},
+        {"ok take: (Handler act: { self click; });", "ok"},
+        {"maybe ifNotNil: { [b] b connect: { self click; }; };", "maybe"},
+        {"b := ok; b connect: { self click; };", "ok"},
+        {"b: Button; b connect: { self click; }; maybe := b;", "maybe"},
+        {"b: Button; buttons add: b; b connect: { self click; };", "buttons"},
+        {"for b in buttons { b connect: { self click; }; }", "buttons"},
+        {"buttons do: { [b] b connect: { self click; }; };", "buttons"},
+        {"maybe := Button onPress: { self click; };", "maybe"},
+        {"ok inner ifNotNil: { [b] b connect: { self click; }; };", "ok"},
+        {"ok runNow: { self click; };", ""},
+        {"b: Button; b connect: { self click; };", ""},
+        // Which class it is isn't known, but one of them stores it.
+        {"sink ifNotNil: { [s] s accept: { self click; }; };", "sink"},
+        // Not owned.
+        {"far ifNotNil: { [b] b connect: { self click; }; };", ""},
+        {"near connect: { self click; };", ""},
+        // The block doesn't hold self.
+        {"@[weak] me := self; done := { me ifNotNil: { [owner] owner click; }; };", ""},
+        {"@[unowned] me := self; done := { me click; };", ""},
+        {"@[weak] me := self; done := { owner := me; if owner = nil { return; } owner click; };", ""},
+        // A strong reference made of the weak one, held by a block in turn.
+        {"@[weak] me := self; done := { me ifNotNil: { [owner] owner done := { owner click; }; }; };", "done"},
+        // Two at once.
+        {"done := { self click; }; ok connect: { self click; };", "done ok"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzePanel(c.code);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.code << "\n" << a->text();
+        std::string fields;
+        for (const auto& each : a->diagnostics.diagnostics()) {
+            if (each.code != "sema.blockHoldsSelf") {
+                continue;
+            }
+            EXPECT_EQ(each.severity, bob::Severity::warning);
+            EXPECT_EQ(a->source[each.range.begin], '{') << c.code;
+            const size_t at = each.message.find("its field '");
+            const std::string rest = at == std::string::npos ? "-'" : each.message.substr(at + 11);
+            fields += (fields.empty() ? "" : " ") + rest.substr(0, rest.find('\''));
+        }
+        EXPECT_EQ(fields, c.fields) << c.code << "\n" << a->text();
+    }
+
+    // A task lets go of its block when it has run.
+    auto task = analyzeMain("w: Worker; w go; return 0;", "",
+                            "@[shareable] class Worker { private { jobs: array of: [Task of: int32]; } msg one -> int32 { return 1; } msg go { jobs add: ({ return self one; } start); } }\n");
+    EXPECT_TRUE(task->diagnostics.diagnostics().empty()) << task->text();
+
+    auto message = analyzePanel("done := { self click; };");
+    ASSERT_EQ(message->diagnostics.diagnostics().size(), 1u) << message->text();
+    EXPECT_EQ(message->diagnostics.diagnostics()[0].message,
+              "this block holds 'self', and 'self' holds the block through its field 'done', so neither is ever freed; "
+              "declare '@[weak] me := self;' before the block and use 'me' in it");
+    auto renamed = analyzePanel("it := self; done := { it click; };");
+    EXPECT_NE(renamed->text().find("this block holds 'self' (as 'it'), and"), std::string::npos) << renamed->text();
+}
+
+// Its fix leaves code that compiles and has no cycle.
+TEST(Semantic, BlocksThatHoldSelfAreFixed)
+{
+    struct Case {
+        const char* code;
+        const char* fixed;   // empty: there is no fix
+    };
+    const Case cases[] = {
+        {"done := { self click; };", "@[weak] me := self;\ndone := { owner := me; if owner = nil { return; } owner click; };"},
+        {"xs := [1, 2]; done := { xs do: { [n] self click; count := n; }; };",
+         "xs := [1, 2]; @[weak] me := self; done := { owner := me; if owner = nil { return; } xs do: { [n] owner click; owner count := n; }; };"},
+        {"        done := {\n            count := count + 1;\n            Console print: \"\\(count)\";\n        };",
+         "        @[weak] me := self;\n        done := {\n            owner := me;\n            if owner = nil { return; }\n"
+         "            owner count := owner count + 1;\n            Console print: \"\\(owner count)\";\n        };"},
+        {"if count = 0 { ok connect: { self click; list add: { Console print: \"x\"; }; }; }",
+         "if count = 0 { @[weak] me := self; ok connect: { owner := me; if owner = nil { return; } owner click; owner list add: { Console print: \"x\"; }; }; }"},
+        // Names that are taken.
+        {"me := 1; owner := me; count := owner; done := { self click; };",
+         "me := 1; owner := me; count := owner; @[weak] me2 := self; done := { owner2 := me2; if owner2 = nil { return; } owner2 click; };"},
+        // Each fix stands on its own.
+        {"done := { self click; }; ok connect: { self click; };",
+         "@[weak] me := self;\ndone := { owner := me; if owner = nil { return; } owner click; }; "
+         "@[weak] me2 := self; ok connect: { owner2 := me2; if owner2 = nil { return; } owner2 click; };"},
+        // What the flow proves of a variable doesn't reach into a block that is a value.
+        {"done := { ok connect: { self click; }; };", ""},
+        {"me := self; done := { me click; };", ""},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzePanel(c.code);
+        bob::SourceFile file("test.bob", a->source);
+        bob::sema::AnalyzeOptions options;
+        options.source = &file;
+        a = analyzePanel(c.code, options);
+        std::vector<bob::lint::Edit> edits;
+        for (const auto& each : a->diagnostics.diagnostics()) {
+            for (const bob::FixIt& fix : each.fixIts) {
+                edits.push_back({fix.range, fix.replacement});
+            }
+        }
+        const std::string wanted = *c.fixed == '\0' ? c.code : c.fixed;
+        const std::string text = bob::lint::applyEdits(a->source, edits);
+        EXPECT_NE(text.find("msg show {\n" + wanted + "\n"), std::string::npos) << text;
+
+        auto again = analyzePanel(wanted);
+        EXPECT_EQ(again->diagnostics.errorCount(), 0u) << again->text();
+    }
+
+    // A block that answers something has no fix: only its writer knows what to answer once the object is gone.
+    const std::string answers = "class Meter { public { read: block { -> int32 }?; n: int32; } msg wire { read := { return n; }; } }\n";
+    const std::string main = "m: Meter; m wire; return 0;";
+    bob::SourceFile file("test.bob", analyzeMain(main, "", answers)->source);
+    bob::sema::AnalyzeOptions options;
+    options.source = &file;
+    auto a = analyzeMain(main, "", answers, options);
+    ASSERT_TRUE(a->hasCode("sema.blockHoldsSelf")) << a->text();
+    EXPECT_TRUE(a->diagnostics.diagnostics()[0].fixIts.empty());
+}
+
+// A generic block's code is looked at once, whatever fills it in.
+TEST(Semantic, BlocksThatHoldSelfInGenerics)
+{
+    const std::string items = "generic [T: type] { class Cell {\n    public { v: T; act: block { }?; }\n    msg wire { act := { self wire; }; }\n"
+                              "    msg on: (b: block { }) { act := b; }\n} }\n"
+                              "class Panel { public { cell: Cell of: int32; } msg show { cell on: { self show; }; } }\n";
+    auto a = analyzeMain("a := (Cell of: int32) v: 1; b := (Cell of: string) v: \"x\"; a wire; b wire; panel := Panel cell: a; panel show; return 0;", "", items);
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    size_t count = 0;
+    for (const auto& each : a->diagnostics.diagnostics()) {
+        count += each.code == "sema.blockHoldsSelf" ? 1 : 0;
+    }
+    EXPECT_EQ(count, 2u) << a->text();
+}
+
 // P33-01: `_ := value;` works the value out and lets it go.
 TEST(Semantic, DiscardingAValue)
 {

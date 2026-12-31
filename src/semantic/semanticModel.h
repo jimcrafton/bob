@@ -285,6 +285,8 @@ struct MessageInfo {
     // parameter beyond the call (store it in a field or container, return it ...).
     bool selfEscapes = false;
     std::vector<bool> paramEscapes;
+    // Which parameters it stores in its receiver, or in something the receiver holds (analyzerKeptBlocks.cpp).
+    std::vector<bool> paramHeld;
     // Error handling (design §5.6 item 4): what the message fails with (inferred from
     // its `fail` statements; null when it can't fail) and where it first does.
     // A failing message takes a hidden last parameter, the caller's failure slot.
@@ -985,6 +987,8 @@ const ast::Node* sendReceiver(const ast::Node* send);
 bool mayRun(const SendInfo& send, const MessageInfo* message);
 // It may run an override in a module this one can't see (`@[open]`).
 bool mayRunUnseen(const SendInfo& send);
+// Every message the send may run; none when that can't be known here.
+std::vector<const MessageInfo*> implementationsOf(const class SemanticModel& model, const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
 

@@ -39,9 +39,12 @@ void DiagnosticEngine::error(SourceRange range, std::string code, std::string me
     }
 }
 
-void DiagnosticEngine::warning(SourceRange range, std::string code, std::string message)
+void DiagnosticEngine::warning(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts)
 {
     report(Severity::warning, range, std::move(code), std::move(message));
+    if (!isMuted_) {
+        diagnostics_.back().fixIts = std::move(fixIts);
+    }
 }
 
 void DiagnosticEngine::clear()

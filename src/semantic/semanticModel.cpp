@@ -338,6 +338,36 @@ bool mayRun(const SendInfo& send, const MessageInfo* message)
            (message->isInstance || message->self != nullptr) && message->owner->isKindOf(send.classInfo);
 }
 
+std::vector<const MessageInfo*> implementationsOf(const SemanticModel& model, const SendInfo& send)
+{
+    std::vector<const MessageInfo*> result;
+    const MessageInfo* target = send.target;
+    if (target == nullptr) {
+        return result;
+    }
+    if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall || send.kind == SendKind::staticCall ||
+        send.kind == SendKind::classStaticCall || send.kind == SendKind::extensionCall) {
+        if (!target->isRequired) {
+            result.push_back(target);
+        }
+        return result;
+    }
+    // A protocol that crosses modules has implementers this one can't see, so nothing is known.
+    const ClassInfo* protocol = send.kind == SendKind::dynamicSend ? target->owner : nullptr;
+    if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
+        return result;
+    }
+    if (mayRunUnseen(send)) {
+        return result;
+    }
+    for (const auto& message : model.messages) {
+        if (mayRun(send, message.get())) {
+            result.push_back(message.get());
+        }
+    }
+    return result;
+}
+
 std::vector<std::string> ClassInfo::witnessSelectors() const
 {
     std::vector<std::string> slots;

@@ -327,7 +327,7 @@ b := kind name: "Bo";            # constructor messages too
 A module's interface doesn't show the subclasses in its implementation section, but objects and class values it hands out can be of them. So the interface says, on the class they inherit from:
 - `@[subclassed: "speak legs;hello"]`: it has such subclasses, and they override these instance messages (and accessors), then after the `;` these class-side ones. Importers send them through the tables. Before this, an importer called the superclass's message directly, and laid out the vtable without the accessors only a private subclass overrides.
 - `@[unsendable: "named: Dog breed;odd: Cat;* Dog breed"]`: what a `Class of:` it refuses. Each entry has the selector (`*` for the constructor messages), the subclass, and the fields missing (none: it replaces the message with other types).
-- A message's `@[keeps:]` includes what their overrides keep.
+- A message's `@[keeps:]` and `@[holds:]` include what their overrides keep and store.
 
 **Open classes** (P28-01, P28-02; D15)
 `@[open] class View { @[open] msg draw: (c: Canvas) { … } }`: other modules may inherit the class, and override its open messages.
@@ -506,6 +506,35 @@ There's no `new` (design §4.3a).
 - In the runtime, weak and unowned references count in the upper bits of the header's `flags`. When the strong count reaches 0 the object is destroyed (its fields released), and its memory is kept until the last weak or unowned reference lets go. That count has 24 bits. At 2^23 it stops (P33-11, the header's `bobObjectWeakStuck` flag): the object is still destroyed as usual and weak references to it then read as `nil`, but its memory is never freed. The leak report leaves that memory out, as the program did nothing wrong. The object header also has a stack flag (`bobObjectIsOnStack` in the runtime), set for stack objects and stack environments. `obj isOnStack` reads it.
 - Interfaces (`.bobi`) carry `@[weak]` and `@[unowned]` on exported fields.
 - **Leak report:** at exit, the runtime prints `bob: leak: N object(s), M bytes still allocated at exit` to stderr if anything is still alive. The test harness requires every program to report nothing, except `leakCycle.bob`, which checks that the report works.
+
+#### Blocks that hold `self`
+`sema.blockHoldsSelf` (P33-09, `analyzerKeptBlocks.cpp`) is a warning for a block that uses `self` or one of its fields while `self` holds the block. Neither is ever freed then:
+```bob
+onPress := { clicks := clicks + 1; };           # warning: the button holds the block, which holds the button
+```
+- **When `self` holds a block:**
+  - it's in a strong field of `self`, directly or through a variable: `onPress := { … };`;
+  - it's in a container there: `handlers add: { … };`;
+  - it's in an object that `self` holds, because it was given to a constructor message or a public field, or passed to a message that stores it: `okButton onPress: { … };`. That object may be in a field of `self`, in a field of such an object, or in a container (`for b in buttons { b onPress: { … }; }`), and it may be put there after it got the block.
+  - it's in another block that `self` holds.
+- **What a message stores** in its receiver is worked out like what it keeps, over the whole program to a fixed point (`MessageInfo::paramHeld`), and goes into interfaces as `@[holds: "action"]`. A send that could run several messages counts what any of them stores.
+- **No warning:**
+  - when the block has only a `@[weak]` or `@[unowned]` variable for `self`, or the field is one;
+  - for blocks given to tasks and pools, which let go of them when they've run;
+  - when the code that will run can't be seen: an open message, or a protocol from another module or in this unit's interface;
+  - for what a message answers: `self button onPress: { … };` isn't seen when `button` is a message with a body.
+- **It doesn't look at the order.** A block that's taken out again later (`onPress := nil;`) is reported too: until then it's a cycle, and always one if that code isn't reached.
+- **The fix** (`bobc --fix`) gives the block a weak reference, and lets it do nothing once the object has gone:
+```bob
+@[weak] me := self;
+onPress := {
+    owner := me;
+    if owner = nil { return; }
+    owner clicks := owner clicks + 1;
+};
+```
+  There's none when the block answers something, uses `super`, a field of a record field (`size.width`) or `self` inside another stored block, or holds `self` through another variable. Names that are taken get a number: `me2`.
+- A generic block is looked at once, where it's written. The check runs only when the unit has no errors.
 
 **Stored blocks and their targets** **[Proposed]** (roadmap P41-06; nothing is built yet, and no API follows it so far)
 - A core or library API that keeps a block beyond the call (a timer, an observer, a delegate, `connect: target do:`) takes the block's target separately, holds it weakly, and passes it into the block. So ordinary code doesn't write `@[weak]`, and the target and the block don't keep each other alive.
@@ -913,7 +942,7 @@ The model is Object Pascal's units (design §11.5).
   - the interface declarations in bob syntax, without bodies;
   - every type spelled out, and every name qualified by its module;
   - constant values as literals;
-  - escape summaries, as `@[keeps: "self p"]`;
+  - escape summaries, as `@[keeps: "self p"]`, and what a message stores in its receiver, as `@[holds: "p"]`;
   - field initializers marked `@[initialized]`;
   - protocol defaults marked `@[default]`;
   - generic blocks as source (§ Generics, "In modules");
