@@ -30,6 +30,7 @@ EXPORTS
     HeapFree
     HeapReAlloc
     HeapSize
+    LoadLibraryExW
     LoadLibraryW
     MultiByteToWideChar
     QueryPerformanceCounter

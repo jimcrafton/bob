@@ -63,7 +63,7 @@ void nameThread(HANDLE thread, const uint8_t* name, uint64_t count)
 
 FARPROC oleFunction(const char* name)
 {
-    HMODULE ole = LoadLibraryW(L"ole32.dll");
+    HMODULE ole = LoadLibraryExW(L"ole32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     return ole == nullptr ? nullptr : GetProcAddress(ole, name);
 }
 

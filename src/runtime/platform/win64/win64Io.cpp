@@ -42,6 +42,16 @@ HANDLE handleOf(int64_t handle)
 
 constexpr DWORD largestTransfer = 0x40000000u;
 
+bool isBareName(const wchar_t* path)
+{
+    for (; *path != 0; ++path) {
+        if (*path == L'\\' || *path == L'/' || *path == L':') {
+            return false;
+        }
+    }
+    return true;
+}
+
 }
 
 namespace bob::runtime {
@@ -206,7 +216,9 @@ void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* erro
     // The program handles the failure; Windows would show a message box first.
     DWORD mode = 0;
     SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode);
-    HMODULE module = LoadLibraryW(wide);
+    // Windows looks for a bare name in the current directory and in PATH too, where others may put files. The flags
+    // hold for the DLLs it needs as well.
+    HMODULE module = LoadLibraryExW(wide, nullptr, isBareName(wide) ? LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 : 0);
     const DWORD code = GetLastError();
     SetThreadErrorMode(mode, nullptr);
     if (module == nullptr) {

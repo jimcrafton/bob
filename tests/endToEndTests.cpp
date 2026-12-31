@@ -22,6 +22,7 @@
 #include <atomic>
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <optional>
@@ -3317,6 +3318,85 @@ TEST_F(Modules, PluginLoadedAtRunTime)
     ASSERT_EQ(build("host.bob", output), 0) << output;
     RunResult run = runExe(workPath("host.exe"));
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
+// A bare name is a DLL beside the program or one of Windows' (P33-07): not one in the current directory or in PATH,
+// where others may put files. That goes for the DLLs it needs too. A path is taken as Windows takes it.
+TEST_F(Modules, BareLibraryNamesArentLookedForEverywhere)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("base.bob", "lib base, 1.0.0\n{\n    interface { msg one -> int32 { return 1; } }\n}\n");
+    write("mid.bob", "lib mid, 1.0.0\nimport base;\n{\n    interface { msg two -> int32 { return base one + 1; } }\n}\n");
+    write("alone.bob", "lib alone, 1.0.0\n{\n    interface { msg one -> int32 { return 1; } }\n}\n");
+    write("host.bob", "program host, 1.0.0\n{\n    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
+                      "        library := Library load: (args at: 0) ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };\n"
+                      "        return 0;\n    }\n}\n");
+    std::string output;
+    for (const char* dll : {"base.bob", "mid.bob", "alone.bob"}) {
+        ASSERT_EQ(buildWith(dll, true, output), 0) << output;
+    }
+    ASSERT_EQ(buildWith("host.bob", false, output), 0) << output;
+
+    // The process has one current directory and one PATH; the programs it starts inherit them.
+    struct Surroundings {
+        std::filesystem::path directory = std::filesystem::current_path();
+        std::string path;
+
+        Surroundings()
+        {
+            path.resize(GetEnvironmentVariableA("PATH", nullptr, 0));
+            path.resize(GetEnvironmentVariableA("PATH", path.data(), static_cast<DWORD>(path.size())));
+        }
+
+        ~Surroundings()
+        {
+            std::filesystem::current_path(directory);
+            SetEnvironmentVariableA("PATH", path.c_str());
+        }
+    } before;
+    const std::filesystem::path beside = std::filesystem::path(std::string(workDir_));
+    const std::filesystem::path current = beside / "current";
+    const std::filesystem::path listed = beside / "listed";
+    std::filesystem::create_directories(current / "sub");
+    std::filesystem::create_directories(listed);
+    std::filesystem::current_path(current);
+    SetEnvironmentVariableA("PATH", (listed.string() + ";" + before.path).c_str());
+    const std::string host = workPath("host.exe");
+    auto load = [&](const std::string& name) {
+        llvm::StringRef args[] = {host, name};
+        std::string error;
+        return llvm::sys::ExecuteAndWait(host, args, std::nullopt, {}, 30, 0, &error);
+    };
+    enum { loaded = 0, notFound = 1 };
+    EXPECT_EQ(load("alone.dll"), loaded);
+    EXPECT_EQ(load("alone"), loaded);
+    EXPECT_EQ(load("version.dll"), loaded);
+    EXPECT_EQ(load("mid.dll"), loaded);
+    EXPECT_EQ(load("nothing.dll"), notFound);
+
+    std::filesystem::rename(beside / "base.dll", current / "base.dll");
+    EXPECT_EQ(load("mid.dll"), notFound) << "it needs base.dll";
+    std::filesystem::rename(current / "base.dll", listed / "base.dll");
+    EXPECT_EQ(load("mid.dll"), notFound) << "it needs base.dll";
+
+    std::filesystem::copy_file(beside / "alone.dll", current / "sub" / "alone.dll");
+    std::filesystem::copy_file(beside / "alone.dll", listed / "alone.dll");
+    std::filesystem::rename(beside / "alone.dll", current / "alone.dll");
+    EXPECT_EQ(load("alone.dll"), notFound);
+    EXPECT_EQ(load("alone"), notFound);
+    for (const std::string& path : {std::string(".\\alone.dll"), std::string("./alone.dll"), std::string("sub\\alone.dll"), (listed / "alone.dll").string()}) {
+        EXPECT_EQ(load(path), loaded) << path;
+    }
 }
 
 // `@[extern: "C", variadic: n]` (P12-09): msvcrt's sprintf, with C's default promotions

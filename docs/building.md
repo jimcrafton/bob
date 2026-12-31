@@ -180,7 +180,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | `bobToolingTests.exe` | the tests of `bob::tooling` alone, which are in `bobTests` too. It runs them on copies of the three libraries compiled with the checked STL (`_MSVC_STL_HARDENING=1`), so an index past the end stops the test. The libraries themselves are never built that way: a failed check can't be caught |
 | `bobBench.exe`, `bench/*.exe` | bob vs C++ benchmarks and their C++ counterparts (`docs/benchmarks.md`) |
 
-`bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`.
+`bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`. Programs that import from `kernel32` themselves link with the generated one too, so don't take a function out of `kernel32.def` when the runtime stops using it (`LoadLibraryW` is there only for them).
 
 ## Using bobc on bob source
 A `program` unit compiles to an executable. `bobc --help` lists every option:

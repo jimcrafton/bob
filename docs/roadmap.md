@@ -14,7 +14,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 - `bob-plan-core-layers.md` (**core Pnn-nn**, that plan's own task ids)
 - `bob-newui-port-plan.md` §3.2 (**newui Pnn**, that plan's own phases)
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is under way: P33-01 to P33-04, P33-10 and P33-11 are done (2026-12-30). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is under way: P33-01 to P33-04, P33-07, P33-10 and P33-11 are done (2026-12-30). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
 
 ## 1. Phases
 
@@ -263,7 +263,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P33-02 ✅ | A constant expression that must trap is an error when compiling (overflow, division by zero, an index or a shift out of range), except in code a constant rules out. **Done 2026-12-30** (semantics.md, "Constant expressions that must trap") | RV step 2; L4 |
 | P33-03 ✅ | A reference count that reaches 2^31 stays there, and the object is never freed. **Done 2026-12-30** (semantics.md, "Reference counting") | RV step 2; S7 |
 | P33-04 ✅ | A seed for table hashes, different for each process; `BOB_HASH_SEED=n` repeats a run. No test depended on the order of iteration. **Done 2026-12-30** (semantics.md, "The seed of the hashes") | RV step 2; S4 |
-| P33-07 | `Library load:` with a bare name looks only in the application's and the system's directories | RV step 2; S8 |
+| P33-07 ✅ | `Library load:` with a bare name looks only in the application's and the system's directories, also for the DLLs that one needs. **Done 2026-12-30** (semantics.md, "Where a DLL is looked for") | RV step 2; S8 |
 | P33-08 | Range checks where `bobc --serve` turns JSON numbers into integers (`line`, `column`, `version`) | RV step 2; S10 |
 | P33-09 | **Cycles, part 2 (R31 §2a): a warning for a stored block that holds `self`.** A block that holds `self` strongly and is stored in a field of `self`, or passed to a parameter that keeps it on an object `self` owns, with a fix-it to `@[weak] me := self` | RV step 5.4; L8 |
 | P33-10 ✅ | `bobc --warnings-as-errors`: every warning is an error, in the modules `--make` builds too. **Done 2026-12-30** | the user, 2026-12-30 |
@@ -425,7 +425,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 6 | LX-19 | `lldb` and `gdb` display scripts for strings, containers and optionals |
 | 6 | LX-20 | Try DWARF for freestanding programs, for `gdb` with QEMU. **Done when:** a scripted debugger session stops on a bob line and shows a string, an array and an object |
 | 7 (M–L) | LX-21 | bob libraries as `.so`: version-script exports, hidden by default, `-Bsymbolic`, `libbobrt.so` found through `$ORIGIN` |
-| 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
+| 7 | LX-22 | `Library load:` through `dlopen`, loading everything at once. A bare name has to be found beside the program too, as on Windows (P33-07): `dlopen` alone looks only in the system's directories and `LD_LIBRARY_PATH`. **Done when:** the bob DLL tests pass as `.so` tests, `--compare-interface` included |
 
 ### Targets and build options (TG)
 From `bob-proposal-target-and-build-options.md`. Its decisions TD2 to TD6 are open.

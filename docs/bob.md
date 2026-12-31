@@ -2334,6 +2334,11 @@ Not in the usual way. A table is fast because its keys spread over its slots. If
 - **`BOB_HASH_SEED=7`** in the environment gives the seed, so that a run can be repeated exactly. It takes a whole number from 0 to 18446744073709551615. With anything else the program says so on standard error and picks its own. Don't set it where others choose the keys.
 - **Compile-time code and freestanding programs have a fixed seed.** The compiler's, so that building twice gives the same program. A freestanding program has nowhere to get a random number from, so don't let strangers choose its keys.
 
+### Can someone make my program load their DLL?
+Not by leaving one where the program happens to run. Windows, asked for `plugin.dll`, also looks in the current directory and in every directory of `PATH`. Start a program from a downloads folder, and a file there with the right name would run as part of it. So `Library load: "plugin.dll"` looks only beside the program and in Windows' system directory, for the DLL and for the ones it needs, and fails with `IoError notFound` otherwise.
+
+With a path you decide: `Library load: "C:\\tools\\plugin.dll"`. Prefer a full path. A relative one still depends on the current directory and `PATH`, and so do the DLLs needed by one you load by path. A loaded DLL can do anything the program can, so load only what you trust.
+
 ### What does `unsafe` unlock?
 `unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
 - make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
@@ -2443,7 +2448,7 @@ bob builds two kinds of DLL:
       }
   }
   ```
-  Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
+  A bare name like `"doubler.dll"` means a DLL beside the program (or one of Windows' own). For any other place, give the path (Part 14 says why). Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### What happens when I ship a new version of a bob DLL?
 Programs built with an earlier version load the new one without being built again. Either they work with it, or they don't start.
