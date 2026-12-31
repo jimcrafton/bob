@@ -280,7 +280,7 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 | `bobrt.dll` with `bobrtShared.lib` and `bobrtImage.lib` | programs and bob DLLs that share one runtime, so objects can pass between them |
 | `bobrtFreestanding.lib` | kernels and UEFI programs: no operating system, and memory and output go through the program's own `extends Platform` messages |
 | `bobrtHosted.lib` | compile-time code, inside `bobc` |
-| `libbobrt.a` | Linux programs. Built on Linux by a project of its own, `src/runtime/linux`; [no threads yet](porting.md#linux-port-status) |
+| `libbobrt.a` | Linux programs. Built on Linux by a project of its own, `src/runtime/linux` ([how far the port is](porting.md#linux-port-status)) |
 
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 

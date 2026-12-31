@@ -2,11 +2,14 @@
 // Like arrays they have value semantics: shared until changed, then copied.
 
 #include "abi.h"
+#include "atomics.h"
 #include "bobRuntime.h"
 #include "objectModel.h"
 #include "runtimeInternal.h"
 
 #include <cstring>
+
+namespace atomic = bob::runtime::atomic;
 
 namespace {
 
@@ -156,7 +159,7 @@ BobTable* makeUnique(void** slot, const BobElementType* key, const BobElementTyp
         *slot = table;
         return table;
     }
-    if (table->header.refCount == 1) {
+    if (atomic::load(&table->header.refCount) == 1) {
         return table;
     }
     BobTable* copy = newTable(key, value, table->capacity);

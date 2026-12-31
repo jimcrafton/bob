@@ -55,7 +55,7 @@ void giveSlot(BobThreadLocal* variable)
 {
     LockScope scope(slotLock);
     if (variable->slot == 0) {
-        variable->slot = ++lastSlot;
+        atomic::store(&variable->slot, ++lastSlot);
     }
 }
 
@@ -78,10 +78,10 @@ void growTo(ThreadState* state, uint32_t slot)
 
 void* makeValue(ThreadState* state, BobThreadLocal* variable)
 {
-    if (variable->slot == 0) {
+    if (atomic::load(&variable->slot) == 0) {
         giveSlot(variable);
     }
-    const uint32_t slot = variable->slot;
+    const uint32_t slot = atomic::load(&variable->slot);
     growTo(state, slot);
     if (state->locals[slot] == beingMade || (state->releasingLocals && ++state->localsRemade > mostRemade)) {
         trap(bob::abi::TrapReason::threadLocalCycle);
@@ -94,7 +94,7 @@ void* makeValue(ThreadState* state, BobThreadLocal* variable)
         atomic::fetchAdd(&holders, 1);
     }
     local->older = state->newestLocal;
-    state->newestLocal = local;
+    atomic::store(&state->newestLocal, local);
     state->locals[slot] = local + 1;   // making it may have grown the table
     return local + 1;
 }
@@ -105,7 +105,7 @@ namespace bob::runtime {
 
 uint32_t threadLocalHolders()
 {
-    return holders;
+    return atomic::load(&holders);
 }
 
 void releaseThreadLocals(ThreadState* state)
@@ -116,7 +116,7 @@ void releaseThreadLocals(ThreadState* state)
     state->releasingLocals = true;
     state->localsRemade = 0;
     while (ThreadLocalValue* local = state->newestLocal) {
-        state->newestLocal = local->older;
+        atomic::store(&state->newestLocal, local->older);
         state->locals[local->variable->slot] = nullptr;
         if (local->variable->type->release != nullptr) {
             local->variable->type->release(local + 1);
@@ -139,7 +139,7 @@ extern "C" {
 void* bobThreadLocalValue(BobThreadLocal* variable)
 {
     ThreadState* state = currentThreadState();
-    const uint32_t slot = variable->slot;
+    const uint32_t slot = atomic::load(&variable->slot);
     if (slot != 0 && slot < state->localCount) {
         void* value = state->locals[slot];
         if (value != nullptr && value != beingMade) {
@@ -159,7 +159,7 @@ void bobThreadLocalsForget()
     ThreadState* state = currentThreadState();
     state->locals = nullptr;
     state->localCount = 0;
-    state->newestLocal = nullptr;
+    atomic::store(&state->newestLocal, nullptr);
     state->releasingLocals = false;
 }
 

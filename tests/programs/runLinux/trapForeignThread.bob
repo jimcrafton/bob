@@ -1,0 +1,30 @@
+# expect-exit: 101
+# expect-stderr: index out of range
+# A trap on a thread that C started ends the program, whatever the others are doing.
+program trapForeignThread, 1.0.0
+{
+    type Body := cFunction { uint64 -> uint64 };
+    @[extern: "C", symbol: "pthread_create"] msg create: (thread: pointer to: uint64) attributes: (attributes: uint64) body: (body: Body) argument: (argument: uint64) -> int32;
+
+    unsafe msg startThread: (body: Body) argument: (argument: uint64) -> uint64 {
+        thread: uint64 := 0;
+        check that: (self create: thread address attributes: 0 body: body argument: argument) = 0;
+        return thread;
+    }
+
+    msg churn {
+        for i in 1 to: 1000000000 {
+            words: array of: string;
+            for j in 1 to: 20 { words add: j printString + "-" + i printString; }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            self startThread: { [n] trapForeignThread churn; return 0; } argument: 0;
+            self startThread: { [n] a := [1, 2]; return (a at: n asInt64) asUInt64; } argument: 5;
+        }
+        self churn;
+        return 0;
+    }
+}

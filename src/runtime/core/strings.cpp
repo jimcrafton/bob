@@ -271,7 +271,7 @@ void bobStringAppend(BobStr* slot, const BobStr* parts, uint64_t partCount)
     uint64_t needed = count + added;
     BobStr result;
     uint8_t* out = nullptr;
-    bool unique = buffer != nullptr && buffer->header.refCount == 1 && (buffer->header.flags & bobObjectImmortal) == 0 && !aliased;
+    bool unique = buffer != nullptr && atomic::load(&buffer->header.refCount) == 1 && (atomic::load(&buffer->header.flags) & bobObjectImmortal) == 0 && !aliased;
     if (unique) {
         uint64_t room = platformBlockSize(buffer) - bob::abi::stringBytesOffset;
         if (needed > room) {

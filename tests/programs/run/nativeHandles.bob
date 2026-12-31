@@ -55,7 +55,7 @@ program nativeHandles, 0.1.0
         return kept;
     }
 
-    msg useEach {
+    msg useEach: (oneWorker: TaskPool) {
         unsafe {
             check that: self ownHandleIsOwn;
 
@@ -74,7 +74,7 @@ program nativeHandles, 0.1.0
             check that: grouped;
 
             # A pool's worker has a handle too, from inside.
-            pooled := { return self ownHandleIsOwn; } start;
+            pooled := oneWorker start: { return self ownHandleIsOwn; };
             check that: pooled wait;
 
             # This thread's own handle, for another one: not a pseudo handle, which would mean that one.
@@ -99,11 +99,16 @@ program nativeHandles, 0.1.0
     }
 
     msg main: (args: array) -> int32 {
-        # What the pool and the libraries keep is there after the first round.
-        self useEach;
+        onDefaultPool := { return self ownHandleIsOwn; } start;
+        check that: onDefaultPool wait;
+
+        # A worker keeps its handle once it has asked for it. The default pool has a worker for each
+        # processor, so the rounds use a pool of one: what it and the libraries keep is there after the first.
+        oneWorker := TaskPool threads: 1;
+        self useEach: oneWorker;
         before := self openHandles;
         for i in 1 to: 50 {
-            self useEach;
+            self useEach: oneWorker;
         }
         after := self openHandles;
         check that: after < before + 25;

@@ -1,0 +1,44 @@
+# Where the work stands
+
+Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
+
+## State
+- `main` at `476aaca`, committed and pushed. Nothing is half done.
+- Phase 33 is under way. Done: P33-01 (`sema.unusedLocal`, `_ := …`), P33-10 (`--warnings-as-errors`), P33-02 (`sema.alwaysTraps`).
+- Last checks (2026-12-30): bobTests 1449/1449 debug and release, bobToolingTests 157/157 on Windows and Linux, `tools/check.py --quick` passes. The glibc 2.34 check was skipped, as that machine has no Docker in WSL.
+
+## What comes next, in the user's order
+One task at a time; stop and report after each.
+
+1. **P33-03**: a reference count that gets near 2^31 stays there, and the object is never freed.
+2. **P33-04**: a seed for table hashes.
+3. **P33-07**: `Library load:` with a bare name.
+4. **P33-08**: range checks in `bobc --serve`.
+5. **P33-09**: the warning for a stored block that holds `self`.
+6. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+
+**Waiting until the user says that linux-port is merged into `main`:** TG-01, TG-02, TG-04 and TG-06. Before building them, go through TD2 to TD6 of `bob-proposal-target-and-build-options.md` one at a time, with a recommendation each. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function. After those, LX-08 onward, once the user confirms it.
+
+## Already decided for phase 33
+In `design.md` §13, "Phase 33 decisions". What was found while preparing them:
+
+- **P33-04.** No test depends on the order of iteration: all of them passed with two different temporary seeds. The hash functions are in `src/runtime/core/tables.cpp` (`hashKey`, `elementHash`, `hashBytes`), and code that `bobc` generates for `hash` calls `bobStringHash` too, so they need the same seed. `bob.md` already says not to save a `hash`. Still to write: tables have no fixed order, and `BOB_HASH_SEED=n`.
+- **P33-09.** What a message keeps is worked out in `src/semantic/analyzerEscape.cpp` (`MessageInfo::paramEscapes`, `selfEscapes`) and written to interfaces as `@[keeps: "…"]`. Case (c) needs a new summary, "kept in the receiver", there and in the interface. `tests/programs/run/weakRefs.bob` shows `@[weak] me := self`.
+
+## Rules that came up in conversation
+`CLAUDE.md` has the main ones. **It isn't in git**, so a fresh clone lacks it. Neither are `.claude/`, `.codetools/` and `.mcp.json`, which belong to each machine. Besides what it says:
+
+- The user makes every commit and push. End a task with a report and the exact commit commands, whose messages end with a `Co-Authored-By:` line.
+- When asked for a plan, show it and wait for an explicit yes. Approval of one phase isn't approval of the next.
+- Language questions: talk them through in prose, with code and one recommendation. Consistency beats exceptions for convenience, and nothing should depend on an invisible rule.
+- The allocator zeroes every block on purpose. Don't propose skipping it.
+- The tests and `tools/check.py` must always verify the IR (`DriverOptions::verifyIr` is on by default for that).
+- The user works on more than one machine. If they remember a decision that isn't in the docs, fetch first, then say what is and isn't recorded.
+
+## Working tips
+- **Run the debug tests too**, not only `check.py --quick`, which runs release. A stack overflow in P33-02 showed only in debug.
+- **Run the tests in parts** to save time: `GTEST_TOTAL_SHARDS=8` and `GTEST_SHARD_INDEX=0` to `7`, one `bobTests.exe` for each. Check that every part prints its total: one that crashes prints no failure, only no total.
+- After a change to the runtime's source, `LinuxRuntime.IsUpToDate` fails until the Linux runtime is rebuilt: `python tools/check.py --linux --quick`. P33-03 and P33-04 will need that.
+- Don't edit sources or CMake files while `check.py` runs.
+- `bobc --syntax-only` only parses. To see the analyzer's warnings without linking, use `bobc --dump-llvm`.
+- For checks that work out values, comparing with the previous `bobc` on random expressions found two gaps and a false alarm that the written tests had missed.

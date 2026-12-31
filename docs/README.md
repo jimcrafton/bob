@@ -64,9 +64,9 @@ No LLVM yet? The `x64-tooling-release` preset builds and tests the parser, the a
 
 | | |
 |---|---|
-| **Works** | the language and its runtime, files, console input, clocks, static libraries of modules |
-| **Next** | threads: until then a started task runs in place |
-| **Later** | records by value to C, `bobc` on Linux, debugging, shared libraries |
+| **Works** | the language and its runtime, threads, files, console input, clocks, static libraries of modules |
+| **Next** | records by value and small integers to C |
+| **Later** | `bobc` on Linux, debugging, shared libraries |
 
 [porting.md](porting.md#linux-port-status) has the details, and [building.md](building.md#linux) the commands.
 
@@ -120,6 +120,7 @@ New source files go in the `CMakeLists.txt` of their folder.
 | [porting.md](porting.md) | what another operating system or processor needs; the state of the Linux port |
 | [roadmap.md](roadmap.md) | phases, decisions and the backlog |
 | [project-tracker.xlsx](project-tracker.xlsx) | every task and its state |
+| [handoff.md](handoff.md) | where the work stands, for carrying on from another machine |
 
 ### Writing tools for bob
 | Document | What's in it |
