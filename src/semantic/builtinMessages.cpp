@@ -1,6 +1,7 @@
 #include "builtinMessages.h"
 
 #include "semanticModel.h"
+#include "targetFeatures.h"
 
 #include <algorithm>
 #include <cctype>
@@ -75,6 +76,26 @@ constexpr bool kInstance = false;
 constexpr bool kNamed = true;
 constexpr bool kGroup = false;
 constexpr bool kUnsafe = true;
+
+std::vector<BuiltinMessage> targetMessages()
+{
+    std::vector<BuiltinMessage> messages{{"os", "", "TargetOs"},
+                                         {"isUnix", "", "bool"},
+                                         {"isApple", "", "bool"},
+                                         {"architecture", "", "TargetArchitecture"},
+                                         {"profile", "", "TargetProfile"},
+                                         {"pointerSize", "", "int64"},
+                                         {"isLittleEndian", "", "bool"},
+                                         {"cacheLineSize", "", "int64"},
+                                         {"vectorSize", "", "int64"},
+                                         {"cLongSize", "", "int64"},
+                                         {"wideCharSize", "", "int64"},
+                                         {"isCCharSigned", "", "bool"}};
+    for (const TargetFeature& feature : targetFeatures) {
+        messages.push_back({feature.message, "", "bool"});
+    }
+    return messages;
+}
 
 std::vector<BuiltinMessages> makeTable()
 {
@@ -165,6 +186,7 @@ std::vector<BuiltinMessages> makeTable()
           {"cpuid:", "uint32", "CpuidResult"},
           {"cpuid:subleaf:", "uint32; uint32", "CpuidResult"},
           {"codeSegment", "", "uint64"}}},
+        {"Target", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::target); }, targetMessages()},
         {"port", kInstance, kGroup, [](const Type* t) { return isPort(t); },
          {{"contents", "", "T", kUnsafe},
           {"contents:=", "T", "", kUnsafe},
@@ -508,7 +530,7 @@ std::vector<std::string> builtinReceiverNames(bool freestanding)
 {
     const Hosting other = freestanding ? Hosting::hosted : Hosting::freestanding;
     // The built-in enums: their members are their class side.
-    std::set<std::string> names{"IoError"};
+    std::set<std::string> names{"IoError", "TargetArchitecture", "TargetOs", "TargetProfile"};
     if (!freestanding) {
         names.insert({"FileMode", "ThreadOptions", "ThreadPriority", "ComApartment"});
     }

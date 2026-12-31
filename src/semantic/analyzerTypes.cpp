@@ -1005,9 +1005,14 @@ const Type* Analyzer::checkMetaUnary(const UnarySend* send, const Type* meta)
         if (selector == "count") {
             return constant(types_.int32(), info->members.size());
         }
+        // Nobody can look up the declaration of a built-in one.
+        std::string members;
+        for (size_t i = 0; info->isBuiltin() && i < info->members.size(); ++i) {
+            members += (i == 0 ? "; it has " : i + 1 == info->members.size() ? " and " : ", ") + info->members[i].name;
+        }
         error(send->selectorRange, "sema.unknownMember",
-              "'" + info->name + "' has no member '" + selector + "' (members are always qualified: '" + info->name + " " +
-                  info->members.front().name + "')");
+              "'" + info->name + "' has no member '" + selector + "'" +
+                  (members.empty() ? " (members are always qualified: '" + info->name + " " + info->members.front().name + "')" : members));
         return types_.error();
     }
     if (isSubrange(instance)) {

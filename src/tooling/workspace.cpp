@@ -1154,6 +1154,7 @@ std::shared_ptr<query::Session> Workspace::Impl::analyzeText(const Document& doc
     options.modulePaths.insert(options.modulePaths.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
     sema::parseReflectLevel(document.options.reflectMax, options.reflectMax);
     options.freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
+    options.uefi = document.options.profile == "uefi";
     options.entrySymbol = document.options.entry;
     if (document.options.profile == "uefi" && options.entrySymbol.empty()) {
         options.entrySymbol = "efi_main";

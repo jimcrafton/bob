@@ -1019,6 +1019,13 @@ private:
     const Type* vectorOperands(const Type* left, const Type* right, const char* what, const Node* site);
     const Type* checkCpuSend(const Node* send, const std::string& selector, const std::vector<const Node*>& arguments, SourceRange selectorRange);
     const Type* cpuidResultType();
+    // `Target` (analyzerTarget.cpp); null when the send isn't to it.
+    const Type* checkTargetSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
+    // What it answers: a whole number, a bool or an enum member. Null for a message it hasn't.
+    std::optional<TypeConstant> targetAnswer(const std::string& selector);
+    void reportUnknownTargetMessage(const std::string& selector, SourceRange range);
+    // TargetOs, TargetArchitecture or TargetProfile, made on first use; null for another name.
+    EnumInfo* targetEnum(const std::string& name);
     // Interrupt handlers (design §6.8, analyzerHardware.cpp).
     const Type* interruptFrameType();
     void applyInterrupt(MessageInfo* message, const MessageDecl* decl);
@@ -1248,7 +1255,7 @@ private:
     // `nativeHandle` and `duplicateNativeHandle` of a task, of `Thread current` and of a NativeThread;
     // null for any other send.
     const Type* checkNativeHandle(const UnarySend* send, const Type* receiver);
-    // ensureIoType and ensureThreadType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
+    // ensureIoType and ensureThreadType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind) and the enums of `Target`, made on first mention.
     void ensureBuiltinType(const std::string& name, const Node* where);
     const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);
     EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);

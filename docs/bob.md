@@ -2295,7 +2295,7 @@ for f in Header meta fields {
     Console printLine: "\(f name) at \(f offset), \(f size) bytes";
 }
 ```
-**Not yet:** generating code from `meta` (unrolling a loop over fields into code, or making new messages or classes), `compiler target` and `compiler readFile:`.
+**Not yet:** generating code from `meta` (unrolling a loop over fields into code, or making new messages or classes) and `compiler readFile:`.
 
 ### Does bob have run-time reflection? What are the security levels?
 Yes, gated by four levels, each adding to the one before:
@@ -2528,6 +2528,28 @@ vendor := Cpu cpuid: 0;                     # user-mode instructions need no uns
 t0 := Cpu timestamp;
 ```
 `Cpu` covers `cli`/`sti`/`hlt`/`pause`, `rdtsc`, the control registers, MSRs, `invlpg`, `lgdt`/`lidt` and `cpuid`. Each compiles to exactly one instruction that the optimiser won't drop, merge or move memory accesses across. There's no free-form inline assembly; for anything else, assemble a `.obj` with `ml64` and pass it to `bobc` (`bobc kernel.bob switch.obj`), then declare its functions with `@[extern: "C"]`.
+
+### How do I write code for several systems?
+Ask `Target`, which describes what the program is being built for:
+```bob
+separator := if Target os = TargetOs windows { "\\" } else { "/" };
+
+case Target os of {
+    TargetOs windows: { return "APPDATA"; }
+    TargetOs linux: { return "XDG_CONFIG_HOME"; }
+    TargetOs macos: { return "HOME"; }
+    TargetOs none: { return ""; }              # freestanding and UEFI programs
+}
+```
+- **Which system and processor:** `os`, `architecture`, `profile`, and `isUnix` and `isApple` for the families.
+- **Sizes:** `pointerSize`, `cacheLineSize`, `vectorSize`, and C's `cLongSize` and `wideCharSize`.
+- **Processor features:** `hasAvx2`, `hasNeon` and others answer whether this build may use them, as `--cpu=` says. To ask about the machine the program is running on, use `Cpu cpuid:`.
+
+Every answer is a constant, so it costs nothing, and works in types and compile-time code too. Compile-time code gets the answers for the program, not for the machine that builds it.
+
+A `case` with no `else` has to cover every system. When a later `bobc` supports another one, the compiler shows you each `case` that needs a decision.
+
+**Not yet:** both sides of such an `if` are compiled for every system, so neither can call what only one of them has, such as a Windows function. A separate version of a module for each system is planned too. The full list of messages is in `semantics.md`, "`Target`".
 
 ### How do I write an interrupt handler?
 Mark a message `@[interrupt]`, and bind it to the object it serves:
@@ -2829,7 +2851,7 @@ As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linu
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
-- **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
+- **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
 - **Tools:** DWARF except on macOS, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.

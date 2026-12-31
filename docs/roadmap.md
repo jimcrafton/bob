@@ -454,12 +454,12 @@ From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2
 
 | ID | Task | When |
 |---|---|---|
-| TG-01 | `Target` with its enums, for Windows x64 and the three profiles | Any time |
+| TG-01 ✅ | `Target` with its enums, for Windows, Linux, macOS and the three profiles. **Done 2026-12-31** (semantics.md "`Target`"; `analyzerTarget.cpp`, `shared/targetFeatures.h`). The macOS answers for processor features haven't been tried with an LLVM that makes arm64 code | Any time |
 | TG-02 | Conditions decided when compiling, dropping the unused side, and one function for "not on this target" | Any time |
 | TG-03 | The real processor features recorded in `built:` for `--cpu=native`, which writes only `cpu=native` today | Any time |
 | TG-04 | Platform folders, `.bobi` files included | Before LX step 4 |
 | TG-05 | `buildOption`, `--option=`, `--list-options` | With TG-01 to TG-04 |
-| TG-06 | Linux values for `Target`, and `sema.notOnTarget`. It was planned with LX-03, which is built without it | After TG-01 and TG-02 |
+| TG-06 | `sema.notOnTarget` for Windows-only features on the other systems. `Target`'s Linux and macOS values came with TG-01. It was planned with LX-03, which is built without it | After TG-01 and TG-02 |
 | TG-07 | `--check-targets=`, comparing the versions of each platform module by the rule of TD6, and run by `tools/check.py` | After TG-06 |
 
 ### Debugging (DBG)

@@ -37,7 +37,7 @@ bool Analyzer::checkBlankNames(const GenericDecl* block)
 {
     // Types that aren't in the TypeTable by name until a program mentions them.
     static const std::set<std::string> later{"cFunction", "ComApartment", "ContractFailure", "ContractPart", "FieldMeta", "File", "FileMode", "InterruptFrame", "IoError", "Library",
-                                             "MessageMeta", "NativeThread", "Task", "ThreadOptions", "ThreadPriority", "TraceKind", "TraceStep"};
+                                             "MessageMeta", "NativeThread", "Target", "TargetArchitecture", "TargetOs", "TargetProfile", "Task", "ThreadOptions", "ThreadPriority", "TraceKind", "TraceStep"};
     bool ok = true;
     std::unordered_set<std::string> blanks;
     for (const Node* node : block->params) {

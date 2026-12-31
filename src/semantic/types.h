@@ -65,6 +65,8 @@ enum class TypeKind : uint8_t {
     ioPort,
     // `Cpu`: the receiver of the processor's own instructions (design §6.7).
     cpu,
+    // `Target`: what the program is built for (docs/semantics.md "Target").
+    target,
     // `Console` and `Clock`: receivers of built-in class-side messages (design §10.3).
     console,
     clock,
@@ -232,6 +234,8 @@ public:
     const Type* sliceOf(const Type* element);
     const Type* portOf(const Type* data);
     const Type* cpu() const { return cpu_; }
+    // Not a `builtin`: a unit may declare a type with this name.
+    const Type* target() const { return target_; }
     const Type* interrupts() const { return interrupts_; }
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
@@ -280,6 +284,7 @@ private:
     const Type* classObject_ = nullptr;
     const Type* reflector_ = nullptr;
     const Type* cpu_ = nullptr;
+    const Type* target_ = nullptr;
     const Type* interrupts_ = nullptr;
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;

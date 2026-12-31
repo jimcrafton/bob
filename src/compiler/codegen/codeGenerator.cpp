@@ -1507,6 +1507,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::classObject:
     case TypeKind::reflector:
     case TypeKind::cpu:
+    case TypeKind::target:
     case TypeKind::interrupts:
     case TypeKind::console:
     case TypeKind::clock:

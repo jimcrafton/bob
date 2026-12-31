@@ -58,6 +58,7 @@ TypeTable::TypeTable()
     builtins_["Reflector"] = reflector_;
     cpu_ = own({TypeKind::cpu, "Cpu"});
     builtins_["Cpu"] = cpu_;
+    target_ = own({TypeKind::target, "Target"});
     interrupts_ = own({TypeKind::interrupts, "Interrupts"});
     builtins_["Interrupts"] = interrupts_;
     console_ = own({TypeKind::console, "Console"});

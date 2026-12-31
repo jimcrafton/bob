@@ -1434,7 +1434,7 @@ Rules:
 JIT the compile-time code with LLVM ORC in the compiler process, linked against a *hosted* build of the runtime. That's the same codegen as runtime code, so the semantics are guaranteed identical. An AST interpreter would be a second implementation of the language to keep in sync.
 - Sandbox: compile-time code gets no filesystem/network access except through `compiler` (for example `compiler readFile:` relative to the module, recorded as a build dependency).
 - Values crossing from compile time to runtime must be serialisable: primitives, records, strings, arrays, dictionaries of those. Class instances that are *not* pure data are an error.
-- Cross-compilation: compile-time code runs for the host. Target-dependent queries (`pointerSize`) go through `compiler target`.
+- Cross-compilation: compile-time code runs for the host. Target-dependent queries (`pointerSize`) go through the built-in name `Target` (semantics.md "Target"), which replaced the planned `compiler target`.
 
 ---
 

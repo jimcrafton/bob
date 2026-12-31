@@ -801,7 +801,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
   - **On Windows** the process ends with `0xC00000FD`, without a message.
 
 **Fixed-array types and elements** (P11-18)
-- **Constants in a type** (analyzerTypeConstants.cpp): a subrange's bounds, and values that fill in a generic class, are literals, enum members, `@[constant]`s, and `+`, `-`, `*`, `/` and `%` of those: `array of: Packet by: [0 to: SIZE - 1]`. They're folded in the analyzer as int64, before any code runs. Anything else is `sema.invalidTypeConstant`: a constant whose value takes a message, a result past int64, dividing by zero, and a constant that's itself calculated in a unit whose arithmetic wraps or saturates. A module's interface has the bounds worked out.
+- **Constants in a type** (analyzerTypeConstants.cpp): a subrange's bounds, and values that fill in a generic class, are literals, enum members, `Target` messages, `@[constant]`s, and `+`, `-`, `*`, `/` and `%` of those: `array of: Packet by: [0 to: SIZE - 1]`. They're folded in the analyzer as int64, before any code runs. Anything else is `sema.invalidTypeConstant`: a constant whose value takes a message, a result past int64, dividing by zero, and a constant that's itself calculated in a unit whose arithmetic wraps or saturates. A module's interface has the bounds worked out.
 - A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
 - A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of an object (`(items at: 2).x := 20`, and plainly `pos.x := 1`, `other.pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
 - **First value.** A fixed array's elements and a tuple's parts start as their own defaults: `""`, an empty container, `0`, a record's zeros, `nil` for an optional. Nothing makes an object, a block, a `Class`, a task or a payload enum without a default (`hasZeroValue`), so a type that holds one directly, at any depth of fixed arrays and tuples, has no default (`Analyzer::needsFirstValue`). Neither has a plain `Task`, `TaskPool` or `Semaphore`:
@@ -927,7 +927,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 
 - The layout rules live in the semantic library (`layout.h`).
 - `Layout.MatchesTheCodeGenerator` checks them against LLVM's for every kind of type.
-- Not yet: unrolling compile-time loops over `meta fields` into code (splicing), `compiler target`, `compiler readFile:`, and synthesising messages or classes.
+- Not yet: unrolling compile-time loops over `meta fields` into code (splicing), `compiler readFile:`, and synthesising messages or classes.
 
 ## Modules and libraries (phase 7)
 The model is Object Pascal's units (design §11.5).
@@ -1392,6 +1392,42 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 
 **More code from assembly**
 - `bobc` takes `.obj` and `.lib` inputs after the `.bob` (or `.ll`) one. A program links them; a module adds `.obj` files to its static library, so its importers link nothing extra (a `.lib` given for a module is an error: link it into the program). `-c` takes none. Their C functions are imported with `@[extern: "C"]` (§ C functions).
+
+## `Target` (TG-01)
+What the program is **built for**: `--target=`, `--profile=` and `--cpu=`. (`Cpu` is the processor it's running on.) Checked in `analyzerTarget.cpp`.
+- **Every answer is a constant** (`SendKind::constant`), so it costs nothing at run time. Compile-time code runs inside `bobc`, but gets the program's answers, not those of the machine doing the build.
+- **An ordinary name.** `Target`, `TargetOs`, `TargetArchitecture` and `TargetProfile` are made on first use, and a unit's own declaration wins, as with `File`. `Target` has no values: only messages can use it (`sema.notAValue`).
+- **In types too:** `array of: uint8 by: [0 to: Target pointerSize - 1]` ("Constants in a type").
+- **Both sides of an `if` on it are still compiled.** Leaving out the unused side is TG-02.
+
+| Message | Answers |
+|---|---|
+| `os` | `TargetOs windows`, `linux`, `macos`, or `none` for freestanding and UEFI programs |
+| `isUnix`, `isApple` | `bool`: Linux and macOS; macOS |
+| `architecture` | `TargetArchitecture x64` or `arm64` |
+| `profile` | `TargetProfile hosted`, `freestanding` or `uefi` |
+| `pointerSize` | `int64`: 8 |
+| `isLittleEndian` | `true` |
+| `cacheLineSize` | `int64`: 64, or 128 on macOS. How far apart to keep data that threads write, not a promise about the machine |
+| `vectorSize` | `int64`: the widest vector register, in bytes. 16; 32 with AVX; 64 with AVX-512 |
+| `cLongSize`, `wideCharSize` | `int64`: the size of C's `long` and `wchar_t`. 4 and 2 on Windows, freestanding and UEFI; 8 and 4 on Linux and macOS |
+| `isCCharSigned` | `true`: whether C's `char` is signed |
+| `has…` | `bool`: whether this build may use a processor feature without asking |
+
+- **A `case` on `Target os` covers every member or has an `else`,** as for any enum. The enums hold only what this `bobc` can build for, so each port adds names, and a `case` that misses one is then an error (design.md §13, TD2). An unknown member is `sema.unknownMember`, which lists the ones there are.
+- **Features** (`shared/targetFeatures.h`) are LLVM's answer for `--cpu=` (`driver::targetProcessor`). One that the processor's family doesn't have answers `false`. A `false` doesn't mean the user's machine lacks it: `Cpu cpuid:` asks that.
+
+| `--cpu=` | True, besides those of the level before |
+|---|---|
+| `baseline` on x64 | none (SSE2 is always there) |
+| `v2` | `hasSse3`, `hasSsse3`, `hasSse41`, `hasSse42`, `hasPopcnt`, `hasCmpxchg16b`, `hasCrc32c` |
+| `v3` | `hasAvx`, `hasAvx2`, `hasFma`, `hasF16c`, `hasBmi`, `hasBmi2`, `hasLzcnt`, `hasMovbe` |
+| `v4` | `hasAvx512` (F, BW, CD, DQ and VL together) |
+| `native` on x64 | what this machine has, which may include `hasAes`, `hasPclmul`, `hasSha`, `hasVaes`, `hasGfni` and `hasAvx512Vnni` |
+| `baseline` on macOS | `hasNeon`, `hasLse`, `hasCrc32`, `hasCrc32c`, `hasAes`, `hasSha`, `hasDotProduct`, `hasFp16`. `hasSve` and `hasSve2` are false |
+
+- **Modules:** a module's answers are those of its own build. `--make` builds every module for the same target and `--cpu=`, and builds one again when they change. With `native` it can't tell two machines apart yet (TG-03).
+- **In tools** there's no `--target=` or `--cpu=`: `Target` answers for Windows and x64's baseline, with the document's profile.
 
 ## Interrupt handlers (phase 9e, design §6.8)
 ```bob

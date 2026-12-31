@@ -2427,6 +2427,9 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (name->name == "Task") {
             return types_.taskOf(types_.voidType());
         }
+        if (name->name == "Target") {
+            return types_.target();
+        }
         if (name->name == "InterruptFrame") {
             return interruptFrameType();
         }
@@ -2858,7 +2861,7 @@ bool Analyzer::requireValueType(const Node* node, const Type* type)
         return false;
     }
     if (type->kind == TypeKind::console || type->kind == TypeKind::clock || type->kind == TypeKind::thread || type->kind == TypeKind::cpu ||
-        type->kind == TypeKind::interrupts) {
+        type->kind == TypeKind::target || type->kind == TypeKind::interrupts) {
         error(node, "sema.notAValue", "'" + type->name + "' only takes messages; it has no values to store or pass" +
                                           (type->kind == TypeKind::thread ? "; 'Thread current' answers a 'ThreadId'" : ""));
         return false;
@@ -4668,6 +4671,9 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* 
     if (const Type* builtin = types_.builtin(identifier->name)) {
         return types_.metaOf(builtin);
     }
+    if (identifier->name == "Target") {
+        return types_.metaOf(types_.target());
+    }
     if (resolveSpacePath(identifier->name)) {
         error(identifier, "sema.undeclared", "'" + identifier->name + "' is a namespace, not a value: name something in it, as in '" + identifier->name + ".Name'");
         return types_.error();
@@ -4859,6 +4865,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return result;
     }
     if (const Type* result = checkPortUnary(send, receiver, expected)) {
+        return result;
+    }
+    if (const Type* result = checkTargetSend(send, receiver, selector, {}, send->selectorRange)) {
         return result;
     }
     if (const Type* result = checkIoUnary(send, receiver)) {
@@ -5249,6 +5258,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         return result;
     }
     if (const Type* result = checkPortKeyword(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkTargetSend(send, receiver, selector, send->arguments, selectorRange)) {
         return result;
     }
     if (const Type* result = checkIoKeyword(send, receiver)) {

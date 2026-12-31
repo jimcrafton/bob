@@ -971,9 +971,7 @@ bool Analyzer::isInterfaceType(const Type* type) const
                type->classInfo == model_.threadOptionsClass || type->classInfo == model_.nativeThreadClass;
     case TypeKind::enumType:
     case TypeKind::payloadEnum:
-        return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
-               type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum ||
-               type->enumInfo == model_.threadPriorityEnum || type->enumInfo == model_.comApartmentEnum;
+        return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo->isBuiltin();
     case TypeKind::stringView:
     case TypeKind::metaInfo:
         return false;

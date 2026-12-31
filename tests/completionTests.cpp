@@ -466,6 +466,7 @@ std::vector<Sample> samples()
         {"r := Semaphore count: 1;", "r"},
         {"", "Interrupts", {}, true},
         {"", "Cpu"},
+        {"", "Target"},
         {"r: port of: uint8 := unsafe (0x3F8 asPort);", "r", {{"asPort", "q: port of: uint16 := r asPort;"}}},
         {"r := u8 address;", "r", {{"asPointer", "q: pointer to: int8 := r asPointer;"}}},
         {"r := unsafe (bytes slice: 1);", "r"},

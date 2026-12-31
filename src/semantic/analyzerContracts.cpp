@@ -91,6 +91,12 @@ void Analyzer::ensureBuiltinType(const std::string& name, const Node* where)
         }
         return;
     }
+    if (name == "TargetOs" || name == "TargetArchitecture" || name == "TargetProfile") {
+        if (!lookupName(name)) {
+            targetEnum(name);
+        }
+        return;
+    }
     ensureThreadType(name, where);
     ensureIoType(name, where);
 }

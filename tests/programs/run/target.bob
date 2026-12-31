@@ -1,0 +1,65 @@
+# expect-exit: 0
+# `Target` (docs/semantics.md "Target"): the same answers when the program runs as while it's compiled, for the system it
+# runs on. Which system that is comes from the tests: `LinuxTarget.TargetAnswersWhileCompiling` checks `Target os` itself.
+program target, 0.1.0
+{
+    @[constant] OS := Target os;
+    @[constant] LANES := Target vectorSize / 8;
+
+    @[alias] type Word := array of: uint8 by: [0 to: Target pointerSize - 1];
+
+    msg configFolder: (system: TargetOs) -> string {
+        case system of {
+            TargetOs windows: { return "APPDATA"; }
+            TargetOs linux: { return "XDG_CONFIG_HOME"; }
+            TargetOs macos: { return "HOME"; }
+            TargetOs none: { return ""; }
+        }
+    }
+
+    msg answers -> array of: int64 {
+        out: array of: int64;
+        out add: Target os ordinal;
+        out add: Target architecture ordinal;
+        out add: Target profile ordinal;
+        out add: Target pointerSize;
+        out add: Target cacheLineSize;
+        out add: Target vectorSize;
+        out add: Target cLongSize;
+        out add: Target wideCharSize;
+        for each in [Target isUnix, Target isApple, Target isLittleEndian, Target isCCharSigned, Target hasSse3, Target hasSsse3, Target hasSse41,
+                     Target hasSse42, Target hasPopcnt, Target hasCmpxchg16b, Target hasAvx, Target hasAvx2, Target hasFma, Target hasF16c, Target hasBmi,
+                     Target hasBmi2, Target hasLzcnt, Target hasMovbe, Target hasAvx512, Target hasPclmul, Target hasVaes, Target hasGfni,
+                     Target hasAvx512Vnni, Target hasAes, Target hasSha, Target hasCrc32, Target hasCrc32c, Target hasNeon, Target hasLse,
+                     Target hasDotProduct, Target hasFp16, Target hasSve, Target hasSve2] {
+            out add: (if each { 1 } else { 0 });
+        }
+        return out;
+    }
+
+    @[constant] COMPILED := self answers;
+
+    msg main: (args: array) -> int32 {
+        now := self answers;
+        check that: now count = 41;
+        check that: COMPILED count = 41;
+        for i in 0 to: 40 {
+            check that: (now at: i) = (COMPILED at: i);
+        }
+
+        check that: OS = Target os;
+        check that: LANES * 8 = Target vectorSize;
+        check that: Word meta size = Target pointerSize;
+        check that: Target profile = TargetProfile hosted;
+        check that: Target isUnix = (Target os <> TargetOs windows);
+        check that: Target cLongSize = (if Target isUnix { 8 } else { 4 });
+        check that: Target wideCharSize = (if Target isUnix { 4 } else { 2 });
+        check that: Target hasNeon = (Target architecture = TargetArchitecture arm64);
+        check that: Target isApple = (Target os = TargetOs macos);
+
+        folder := self configFolder: Target os;
+        check that: folder = (@[compiletime] (self configFolder: Target os));
+        Console printLine: "\(Target os name) on \(Target architecture name): \(folder)";
+        return 0;
+    }
+}

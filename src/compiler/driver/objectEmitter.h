@@ -1,6 +1,7 @@
 #pragma once
 
 #include "target.h"
+#include "targetFeatures.h"
 
 #include <optional>
 #include <string>
@@ -18,6 +19,10 @@ class PhaseTimes;
 // `--cpu=` (docs/semantics.md "Vectors"): baseline, v2, v3, v4 or native. Whether a name
 // is one is `isTargetCpu`.
 bool isTargetCpu(const std::string& cpu);
+
+// What LLVM may use on `cpu`, for `Target` (docs/semantics.md "Target"). The default when this LLVM can't make code for
+// `target`, which is reported when code is made.
+TargetProcessor targetProcessor(TargetSystem target, const std::string& cpu);
 
 // Sets the target triple and data layout, verifies the module if asked, runs the
 // optimization pipeline for `optLevel` (0-3) and writes an object for `cpu` in

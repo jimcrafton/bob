@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <regex>
 #include <set>
@@ -3067,17 +3068,22 @@ TEST(Semantic, Noalloc)
 
 namespace {
 
-std::unique_ptr<Analyzed> analyzeFreestanding(const std::string& items, const std::string& programMessages, bool freestanding = true)
+std::unique_ptr<Analyzed> analyzeFreestanding(const std::string& items, const std::string& programMessages, const bob::sema::AnalyzeOptions& options)
 {
     auto result = std::make_unique<Analyzed>();
     result->source = "program k, 1.0.0\n{\n" + items + "\n" + programMessages + "\n}\n";
     result->parsed = bob::parser::parseSource(result->source, result->diagnostics);
     EXPECT_EQ(result->diagnostics.errorCount(), 0u) << result->text();
+    bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, options);
+    return result;
+}
+
+std::unique_ptr<Analyzed> analyzeFreestanding(const std::string& items, const std::string& programMessages, bool freestanding = true)
+{
     bob::sema::AnalyzeOptions options;
     options.freestanding = freestanding;
     options.entrySymbol = freestanding ? "kernelStart" : "";
-    bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, options);
-    return result;
+    return analyzeFreestanding(items, programMessages, options);
 }
 
 const char* const kernelEntry = "@[extern: \"C\"] msg kernelStart: (info: uint64) -> uint64 { return info; }";
@@ -3220,6 +3226,110 @@ TEST(Semantic, PlatformHooks)
     auto hosted = analyzeMain("return 0;", "", "extends Platform { msg halt: (reason: int32) { } }");
     EXPECT_TRUE(hosted->hasCode("sema.platformHosted")) << hosted->text();
     auto own = analyzeMain("return 0;", "", "class Platform { }\nextends Platform { @[static] msg halt: (reason: int32) { } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
+}
+
+// Each answer is a constant of the program's target, whichever machine analyzes it (docs/semantics.md "Target").
+TEST(Semantic, TargetAnswersForTheProgram)
+{
+    using namespace bob;
+    using Answers = std::map<std::string, std::string>;
+    const auto answersOf = [](const sema::AnalyzeOptions& options) {
+        std::string body;
+        size_t count = 0;
+        for (const sema::BuiltinMessages& group : sema::builtinMessageTable()) {
+            if (std::string(group.name) == "Target") {
+                for (const sema::BuiltinMessage& message : group.messages) {
+                    body += "v" + std::to_string(count++) + " := Target " + message.selector + ";\n";
+                }
+            }
+        }
+        const std::string entry = options.freestanding ? "@[extern: \"C\"] msg kernelStart -> int32" : "msg main: (args: array) -> int32";
+        auto a = analyzeFreestanding("", entry + " {\n" + body + "return 0;\n}", options);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+        Answers answers;
+        for (const auto& [node, send] : a->model.sends) {
+            if (send.operandType == nullptr || send.operandType->instance != a->model.types.target()) {
+                continue;
+            }
+            EXPECT_EQ(send.kind, sema::SendKind::constant);
+            const sema::Type* type = send.resultType;
+            answers[send.op] = type->enumInfo != nullptr                    ? type->enumInfo->name + " " + type->enumInfo->memberWithValue(send.constant)->name
+                               : type->kind == sema::TypeKind::boolType ? (send.constant != 0 ? "true" : "false")
+                                                                            : type->name + " " + std::to_string(send.constant);
+        }
+        EXPECT_EQ(answers.size(), count);
+        return answers;
+    };
+
+    Answers expected{{"os", "TargetOs windows"}, {"isUnix", "false"}, {"isApple", "false"}, {"architecture", "TargetArchitecture x64"},
+                     {"profile", "TargetProfile hosted"}, {"pointerSize", "int64 8"}, {"isLittleEndian", "true"}, {"cacheLineSize", "int64 64"},
+                     {"vectorSize", "int64 16"}, {"cLongSize", "int64 4"}, {"wideCharSize", "int64 2"}, {"isCCharSigned", "true"}};
+    for (const TargetFeature& feature : targetFeatures) {
+        expected[feature.message] = "false";
+    }
+    const auto with = [&](const Answers& changed) {
+        Answers all = expected;
+        for (const auto& [selector, answer] : changed) {
+            all[selector] = answer;
+        }
+        return all;
+    };
+    sema::AnalyzeOptions options;
+    EXPECT_EQ(answersOf(options), expected);
+    options.target = TargetSystem::windows;
+    EXPECT_EQ(answersOf(options), expected);
+    options.target = TargetSystem::linuxGnu;
+    EXPECT_EQ(answersOf(options), with({{"os", "TargetOs linux"}, {"isUnix", "true"}, {"cLongSize", "int64 8"}, {"wideCharSize", "int64 4"}}));
+    options.target = TargetSystem::macos;
+    options.processor = {{"hasNeon", "hasLse"}, 16};
+    EXPECT_EQ(answersOf(options),
+              with({{"os", "TargetOs macos"}, {"isUnix", "true"}, {"isApple", "true"}, {"architecture", "TargetArchitecture arm64"}, {"cacheLineSize", "int64 128"},
+                    {"cLongSize", "int64 8"}, {"wideCharSize", "int64 4"}, {"hasNeon", "true"}, {"hasLse", "true"}}));
+
+    options = {};
+    options.processor = {{"hasAvx2"}, 32};
+    options.freestanding = true;
+    options.entrySymbol = "kernelStart";
+    const Answers kernel{{"os", "TargetOs none"}, {"profile", "TargetProfile freestanding"}, {"vectorSize", "int64 32"}, {"hasAvx2", "true"}};
+    EXPECT_EQ(answersOf(options), with(kernel));
+    options.uefi = true;
+    Answers uefi = kernel;
+    uefi["profile"] = "TargetProfile uefi";
+    EXPECT_EQ(answersOf(options), with(uefi));
+}
+
+TEST(Semantic, TargetRules)
+{
+    // In types, in a `case` that covers every system, and passed on.
+    auto clean = analyzeMain("lanes: array of: real64 by: [0 to: LANES - 1];\n"
+                             "bytes: array of: uint8 by: [0 to: Target pointerSize - 1];\n"
+                             "case Target os of {\n    TargetOs windows: { return 1; }\n    TargetOs linux, TargetOs macos: { return 2; }\n    TargetOs none: { return 3; }\n}",
+                             "msg where: (os: TargetOs) on: (a: TargetArchitecture) as: (p: TargetProfile) -> string { return \"\\(os name) \\(a name) \\(p name)\"; }",
+                             "@[constant] LANES := Target vectorSize / 8;");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*clean, "lanes")->type), "array of: real64 by: [0 to: 1]");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*clean, "bytes")->type), "array of: uint8 by: [0 to: 7]");
+
+    auto a = analyzeMain("x := Target endian;\nTarget os: 1;\nt: Target;\n"
+                         "s: array of: uint8 by: [0 to: Target size];\n"
+                         "case Target os of { TargetOs windows: { } TargetOs linux: { } }\n"
+                         "if Target os = TargetOs android { }\ny := Target hasMmx;\nreturn 0;");
+    const auto has = [&](const char* text) { return a->text().find(text) != std::string::npos; };
+    EXPECT_TRUE(has("'Target' doesn't understand 'endian'; it understands os, isUnix, ")) << a->text();
+    EXPECT_TRUE(has("'Target' doesn't understand 'os:'")) << a->text();
+    EXPECT_TRUE(has("'Target' only takes messages; it has no values to store or pass")) << a->text();
+    EXPECT_TRUE(has("'Target' doesn't understand 'size'")) << a->text();
+    EXPECT_TRUE(has("(missing: macos, none)")) << a->text();
+    EXPECT_TRUE(has("'TargetOs' has no member 'android'; it has windows, linux, macos and none")) << a->text();
+    EXPECT_TRUE(has("'Target' doesn't understand 'hasMmx'; the processor features are hasSse3, ")) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 7u) << a->text();
+
+    // A unit's own declarations win.
+    auto ownOs = analyzeMain("n := Target os ordinal;\no := TargetOs mine;\nreturn 0;", "", "enum TargetOs { mine; yours; }");
+    EXPECT_EQ(ownOs->diagnostics.errorCount(), 0u) << ownOs->text();
+    auto own = analyzeMain("t: Target := Target distance: 3;\nn := t distance;\no := TargetOs mine;\nreturn 0;", "",
+                           "class Target { public { distance: int32; } }\nenum TargetOs { mine; yours; }");
     EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
 }
 

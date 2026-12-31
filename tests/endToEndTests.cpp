@@ -1398,6 +1398,83 @@ TEST_F(MacosTarget, LinksFindLibraries)
     EXPECT_EQ(runExe(workPath("zip.exe")).exitCode, 0);
 }
 
+// `Target` answers for the program being built: compile-time code runs here, for a program that may run elsewhere.
+TEST_F(LinuxTarget, TargetAnswersWhileCompiling)
+{
+    using bob::TargetSystem;
+    using bob::driver::Profile;
+    using Names = std::vector<std::string>;
+    const Names v2{"hasSse3", "hasSsse3", "hasSse41", "hasSse42", "hasPopcnt", "hasCmpxchg16b", "hasCrc32c"};
+    const Names v3{"hasAvx", "hasAvx2", "hasFma", "hasF16c", "hasBmi", "hasBmi2", "hasLzcnt", "hasMovbe"};
+    const Names m1{"hasNeon", "hasLse", "hasCrc32", "hasCrc32c", "hasAes", "hasSha", "hasDotProduct", "hasFp16"};
+    const auto join = [](Names a, const Names& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+    const Names sizes[] = {{"4", "2"}, {"8", "4"}};
+    struct Case {
+        TargetSystem system;
+        Profile profile;
+        const char* cpu;
+        const char* os;
+        int vectorSize;
+        Names features;
+    };
+    const Case cases[] = {
+        {TargetSystem::windows, Profile::hosted, "baseline", "windows", 16, {}},
+        {TargetSystem::windows, Profile::hosted, "v2", "windows", 16, v2},
+        {TargetSystem::windows, Profile::hosted, "v3", "windows", 32, join(v2, v3)},
+        {TargetSystem::linuxGnu, Profile::hosted, "v4", "linux", 64, join(join(v2, v3), {"hasAvx512"})},
+        {TargetSystem::linuxGnu, Profile::hosted, "baseline", "linux", 16, {}},
+        {TargetSystem::windows, Profile::freestanding, "baseline", "none", 16, {}},
+        {TargetSystem::windows, Profile::uefi, "v3", "none", 32, join(v2, v3)},
+        {TargetSystem::macos, Profile::hosted, "baseline", "macos", 16, m1},
+    };
+    for (const Case& each : cases) {
+        std::string error;
+        const bool isMacos = each.system == TargetSystem::macos;
+        if (isMacos && bob::driver::targetDataLayout(TargetSystem::macos, error).empty()) {
+            continue;   // Windows' LLVM has x86-64 only
+        }
+        const bool isWindows = each.system == TargetSystem::windows;
+        const bool isUnix = each.profile == Profile::hosted && !isWindows;
+        const std::string profile = each.profile == Profile::hosted ? "hosted" : each.profile == Profile::uefi ? "uefi" : "freestanding";
+        std::map<std::string, std::string> expected{
+            {"os", std::string("TargetOs ") + each.os}, {"isUnix", isUnix ? "true" : "false"}, {"isApple", isMacos ? "true" : "false"},
+            {"architecture", isMacos ? "TargetArchitecture arm64" : "TargetArchitecture x64"}, {"profile", "TargetProfile " + profile}, {"pointerSize", "8"},
+            {"isLittleEndian", "true"}, {"cacheLineSize", isMacos ? "128" : "64"}, {"vectorSize", std::to_string(each.vectorSize)},
+            {"cLongSize", sizes[!isWindows][0]}, {"wideCharSize", sizes[!isWindows][1]}, {"isCCharSigned", "true"}};
+        for (const bob::TargetFeature& feature : bob::targetFeatures) {
+            const bool has = std::find(each.features.begin(), each.features.end(), feature.message) != each.features.end();
+            expected[feature.message] = has ? "true" : "false";
+        }
+        std::string checks;
+        for (const auto& [selector, answer] : expected) {
+            checks += "        if (Target " + selector + ") <> (" + answer + ") { compiler error: \"" + selector + " isn't " + answer + "\"; }\n";
+        }
+        write("facts.bob", "module facts, 1.0.0\n{\n    interface {\n        @[constant] OS := Target os;\n        msg os -> TargetOs { return Target os; }\n    }\n"
+                           "    @[compiletime] {\n" + checks + "    }\n}\n");
+        std::string output;
+        EXPECT_EQ(buildFor(each.system, "facts.bob", output,
+                           [&](bob::driver::DriverOptions& options) {
+                               options.profile = each.profile;
+                               options.cpu = each.cpu;
+                           }),
+                  0)
+            << each.os << ' ' << profile << ' ' << each.cpu << '\n' << output;
+        EXPECT_NE(readWork("facts.bobi").find(std::string("TargetOs ") + each.os), std::string::npos) << readWork("facts.bobi");
+    }
+
+    // Another unit reads them back from the interface.
+    std::string output;
+    ASSERT_EQ(buildLinux("facts.bob", output), 1);   // the last case's checks don't hold here
+    write("facts.bob", "module facts, 1.0.0\n{\n    interface {\n        @[constant] OS := Target os;\n        msg os -> TargetOs { return Target os; }\n    }\n}\n");
+    ASSERT_EQ(buildLinux("facts.bob", output), 0) << output;
+    write("app.bob", "program app, 1.0.0\nimport facts;\n{\n    @[compiletime] {\n        if facts.OS <> TargetOs linux { compiler error: \"another system\"; }\n    }\n"
+                     "    msg main: (args: array) -> int32 { return if facts os = facts.OS { 0 } else { 1 }; }\n}\n");
+    EXPECT_EQ(buildLinux("app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }), 0) << output;
+}
+
 // Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.
 TEST_F(MacosTarget, X64OnlyFeaturesAreRefused)
 {

@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "semanticModel.h"
 #include "target.h"
+#include "targetFeatures.h"
 
 #include <map>
 #include <memory>
@@ -66,6 +67,8 @@ struct AnalyzeOptions {
     // hooks allowed, and `entrySymbol` must be one of the program's C exports.
     bool freestanding = false;
     std::string entrySymbol;
+    // `--profile=uefi`, with `freestanding`: only `Target profile` tells them apart.
+    bool uefi = false;
     // `--contracts=off` (design §5.6 item 3): removes plain `pre`/`post` checks; guards stay.
     bool contractsOff = false;
     // `--error-traces` (design §5.6 item 4): record where each failure starts and passes on.
@@ -80,8 +83,10 @@ struct AnalyzeOptions {
     // The system the unit is compiled for (`bobc --target=`): an import compiled for another one is
     // `sema.otherTarget`, C signatures for Linux and macOS that bob can't pass yet are refused, and so is what the
     // target's processor hasn't. Empty, as in
-    // tools: neither is checked.
+    // tools: neither is checked, and `Target` answers for Windows.
     std::optional<TargetSystem> target;
+    // What `--cpu=` allows, for `Target`.
+    TargetProcessor processor;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
     // Shared with other analyses; optional.

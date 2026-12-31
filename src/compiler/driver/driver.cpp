@@ -585,6 +585,8 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.bobDll = options.bobDll;
     analyzeOptions.compilerId = compilerId();
     analyzeOptions.target = options.target;
+    analyzeOptions.uefi = options.profile == Profile::uefi;
+    analyzeOptions.processor = targetProcessor(options.target, options.cpu);
     analyzeOptions.cache = interfaces_.get();
     phases_.begin("analysis");
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);

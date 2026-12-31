@@ -489,6 +489,8 @@ struct EnumInfo {
     // Made by the analyzer for an `error` section that several types reach; never written.
     bool isErrorUnion = false;
 
+    // `IoError`, `TargetOs` and the others no unit declares: any unit can name one, and it's the same in each.
+    bool isBuiltin() const { return decl == nullptr && !isErrorUnion; }
     const EnumMemberInfo* member(std::string_view memberName) const;
     const EnumMemberInfo* memberWithValue(uint64_t value) const;
 };
@@ -1114,6 +1116,10 @@ public:
     ClassInfo* threadOptionsClass = nullptr;
     EnumInfo* threadPriorityEnum = nullptr;
     EnumInfo* comApartmentEnum = nullptr;
+    // What `Target` answers (docs/semantics.md "Target"), each created on first use.
+    EnumInfo* targetOsEnum = nullptr;
+    EnumInfo* targetArchitectureEnum = nullptr;
+    EnumInfo* targetProfileEnum = nullptr;
     // `NativeThread`, what `duplicateNativeHandle` answers: one private `handle: uint64`,
     // closed with the object. Nothing changes it, so tasks can share one.
     ClassInfo* nativeThreadClass = nullptr;

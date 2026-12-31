@@ -14,6 +14,7 @@ add_library(bobSemantic STATIC
     analyzerHardware.cpp
     analyzerVectors.cpp
     analyzerIo.cpp
+    analyzerTarget.cpp
     analyzerTasks.cpp
     analyzerThreadLocals.cpp
     analyzerExecutors.cpp

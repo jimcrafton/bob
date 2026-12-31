@@ -187,8 +187,7 @@ private:
         case TypeKind::payloadEnum:
             return qualified(type->enumInfo->origin, type->enumInfo->name);
         case TypeKind::enumType:
-            if (type->enumInfo == model_.ioErrorEnum || type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum ||
-                type->enumInfo == model_.traceKindEnum || type->enumInfo == model_.threadPriorityEnum || type->enumInfo == model_.comApartmentEnum) {
+            if (type->enumInfo->isBuiltin()) {
                 return type->enumInfo->name;
             }
             return qualified(type->enumInfo->origin, type->enumInfo->name);

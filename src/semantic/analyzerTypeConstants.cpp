@@ -1,6 +1,6 @@
 // Constants inside types: the bounds of a subrange (`[0 to: SIZE - 1]`) and what fills in a generic
 // class's value parameters (`RingBuffer of: [Packet, 64]`). Types are worked out before any code
-// runs, so these are folded here, from literals, enum members, constants and `+ - * / %`.
+// runs, so these are folded here, from literals, enum members, `Target` messages, constants and `+ - * / %`.
 
 #include "analyzerInternal.h"
 
@@ -161,6 +161,13 @@ std::optional<Analyzer::TypeConstant> Analyzer::foldConstant(const Node* node, c
                 return std::nullopt;
             }
             return TypeConstant{info->type, member->ordinal};
+        }
+        if (receiverName == "Target" && !declared) {
+            const std::optional<TypeConstant> answer = targetAnswer(send->selector);
+            if (!answer) {
+                reportUnknownTargetMessage(send->selector, send->selectorRange);
+            }
+            return answer;
         }
         if (send->selector == "negated") {
             std::optional<TypeConstant> value = foldConstant(send->receiver, at, why);

@@ -9,6 +9,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IRReader/IRReader.h>
+#include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Object/ArchiveWriter.h>
 #include <llvm/Passes/OptimizationLevel.h>
@@ -132,6 +133,27 @@ std::string targetDataLayout(TargetSystem target, std::string& error)
 bool isTargetCpu(const std::string& cpu)
 {
     return cpu == "baseline" || cpu == "v2" || cpu == "v3" || cpu == "v4" || cpu == "native";
+}
+
+TargetProcessor targetProcessor(TargetSystem target, const std::string& cpu)
+{
+    TargetProcessor processor;
+    std::string error;
+    const std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, 0, error, cpu);
+    if (!machine) {
+        return processor;
+    }
+    const llvm::MCSubtargetInfo& subtarget = machine->getMCSubtargetInfo();
+    for (const TargetFeature& feature : targetFeatures) {
+        const char* const names = isX64(target) ? feature.x64 : feature.arm64;
+        if (names != nullptr && subtarget.checkFeatures(names)) {
+            processor.features.insert(feature.message);
+        }
+    }
+    if (isX64(target)) {
+        processor.vectorSize = subtarget.checkFeatures("+avx512f") ? 64 : subtarget.checkFeatures("+avx") ? 32 : 16;
+    }
+    return processor;
 }
 
 std::optional<std::string> prepareModule(llvm::Module& module, TargetSystem target)
