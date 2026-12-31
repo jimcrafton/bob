@@ -326,15 +326,28 @@ llvm::DIType* Generator::debugByte()
     return debug_->builder().createBasicType("char", 8, llvm::dwarf::DW_ATE_signed_char);
 }
 
+// A typedef in DWARF: lldb calls a basic type by its C++ name, `long` for an int64.
+llvm::DIType* Generator::debugNumber(const std::string& name, uint64_t bits, unsigned encoding)
+{
+    llvm::DIBuilder& dib = debug_->builder();
+    // By this name lldb tells a signed byte from a `char`.
+    const bool isSignedByte = bits == 8 && encoding == llvm::dwarf::DW_ATE_signed;
+    return dib.createTypedef(dib.createBasicType(isSignedByte ? "signed char" : name, bits, encoding), name, debug_->file(), 0, debug_->file());
+}
+
 // An int8 is a `char` too. CodeView's other signed byte has the same name in dbgeng, and once a session has shown one, all text
 // is numbers.
 llvm::DIType* Generator::debugInteger(uint32_t bits, bool isSigned)
 {
+    const std::string name = (isSigned ? "int" : "uint") + std::to_string(bits);
+    const unsigned encoding = isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned;
+    if (debug_->dwarf()) {
+        return debugNumber(name, bits, encoding);
+    }
     if (bits == 8 && isSigned) {
         return debugByte();
     }
-    return debug_->builder().createBasicType((isSigned ? "int" : "uint") + std::to_string(bits), bits,
-                                             isSigned ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+    return debug_->builder().createBasicType(name, bits, encoding);
 }
 
 llvm::DIType* Generator::debugCount()
@@ -382,7 +395,7 @@ llvm::DIType* Generator::debugObject(const Type* type)
             fields.push_back({field.name, debugType(field.type), offset, debugSize(field.type), own ? field.decl : nullptr});
         }
         // Each class's own fields once more by themselves: Natvis shows an object as what its classes declare, one after another.
-        for (const sema::ClassInfo* owner = info; owner != nullptr; owner = owner->superclass) {
+        for (const sema::ClassInfo* owner = debug_->dwarf() ? nullptr : info; owner != nullptr; owner = owner->superclass) {
             std::string key = debugClassKey(owner);
             if (owner != info) {
                 described.ancestors.push_back(key);
@@ -407,11 +420,28 @@ llvm::DIType* Generator::debugObject(const Type* type)
         }
     }
     setDebugFields(object, fields, debugHeader());
+    if (debug_->dwarf()) {
+        return reference;
+    }
     llvm::DICompositeType* expanded = debugStruct(described.key + "__object", id + "__object", size);
     setDebugFields(expanded, {}, debugHeader());
     debug_->builder().retainType(expanded);
     natvis_.object(described);
     return reference;
+}
+
+// The type of a class's own data in DWARF: `class<Shape>`, with Shape for its argument. lldb finds an object's type through
+// it, by the address in `isa`, and dsymutil keeps only types that something it keeps refers to.
+llvm::DIType* Generator::debugClassOf(const Type* type)
+{
+    llvm::DIBuilder& dib = debug_->builder();
+    auto* object = llvm::cast<llvm::DIDerivedType>(debugType(type))->getBaseType();
+    const std::string name = "class<" + debugTypeName(type) + ">";
+    llvm::DITemplateTypeParameter* argument = dib.createTemplateTypeParameter(debug_->file(), "T", object, false);
+    llvm::DICompositeType* made = dib.createClassType(debug_->file(), name, debug_->file(), 0, offsetof(BobClass, instanceSize) * 8, 0, 0, llvm::DINode::FlagZero,
+                                                      nullptr, {}, 0, nullptr, dib.getOrCreateArray({argument}).get(), name);
+    setDebugFields(made, {}, debugClassInfo());
+    return made;
 }
 
 // The classes compiled here, whether or not a variable has their type: an object of one can be in a variable of another.
@@ -422,10 +452,16 @@ void Generator::describeClasses()
         if (info->isProtocol || info->origin.module != nullptr || info->decl == nullptr) {
             continue;
         }
-        debugType(info->type);
+        llvm::DIType* described = debugClassInfo();
+        if (debug_->dwarf()) {
+            described = debugClassOf(info->type);
+        }
+        else {
+            debugType(info->type);
+        }
         llvm::GlobalVariable* global = classGlobals_.at(info.get());
         global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(info->decl->range),
-                                                               debug_->line(info->decl->range), debugClassInfo(), global->hasInternalLinkage()));
+                                                               debug_->line(info->decl->range), described, global->hasInternalLinkage()));
     }
 }
 
@@ -505,7 +541,7 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
     case TypeKind::integer:
         return debugInteger(type->bits, type->isSigned);
     case TypeKind::real:
-        return basic(name, type->bits, llvm::dwarf::DW_ATE_float);
+        return debug_->dwarf() ? debugNumber(name, type->bits, llvm::dwarf::DW_ATE_float) : basic(name, type->bits, llvm::dwarf::DW_ATE_float);
     case TypeKind::character:
         return basic(name, type->bits, llvm::dwarf::DW_ATE_UTF);
     case TypeKind::ioPort:
@@ -530,11 +566,17 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
         llvm::Metadata* inlineCount = dib.getOrCreateSubrange(0, static_cast<int64_t>(bobStringInlineCapacity));
         // One of the two forms (BobStr): `inlineBytes` when `inlineInfo` is 128 or more, else `buffer` and `info`.
         llvm::DICompositeType* value = debugStruct("string", "string", sizeof(BobStr));
-        setDebugFields(value, {{"buffer", debugPointer(debugStringBuffer()), offsetof(BobStr, word), 8},
-                               {"info", debugInteger(64, false), offsetof(BobStr, info), 8},
-                               {"inlineBytes", dib.createArrayType(bobStringInlineCapacity * 8, 0, debugByte(), dib.getOrCreateArray({inlineCount})), 0,
-                                bobStringInlineCapacity},
-                               {"inlineInfo", byte, bobStringInlineCapacity, 1}});
+        std::vector<DebugField> fields = {{"buffer", debugPointer(debugStringBuffer()), offsetof(BobStr, word), 8},
+                                          {"info", debugInteger(64, false), offsetof(BobStr, info), 8}};
+        if (debug_->dwarf()) {
+            // lldb's expressions place the fields after a struct wrongly when that struct's own overlap.
+            setDebugFields(value, fields);
+            return value;
+        }
+        fields.push_back({"inlineBytes", dib.createArrayType(bobStringInlineCapacity * 8, 0, debugByte(), dib.getOrCreateArray({inlineCount})), 0,
+                          bobStringInlineCapacity});
+        fields.push_back({"inlineInfo", byte, bobStringInlineCapacity, 1});
+        setDebugFields(value, fields);
         natvis_.string();
         return value;
     }

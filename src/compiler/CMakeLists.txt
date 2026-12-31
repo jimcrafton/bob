@@ -52,12 +52,19 @@ add_library(bobCompiler STATIC
     driver/importLibrary.cpp
     driver/linker.cpp
     driver/natvisFile.cpp
+    driver/symbolBundle.cpp
     driver/objectEmitter.cpp
     driver/phaseTimes.cpp
     driver/programRecord.cpp
     driver/toolchain.cpp
     "${bobCompilerIdSource}"
 )
+
+# symbolBundle.cpp writes this script; as a string literal here.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver/lldbScript.py")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/driver/lldbScript.py" bobLldbScript)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/lldbScript.inc" CONTENT "R\"PY(@bobLldbScript@)PY\"\n" @ONLY)
+target_include_directories(bobCompiler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_include_directories(bobCompiler PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"

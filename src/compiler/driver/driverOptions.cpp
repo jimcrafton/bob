@@ -329,8 +329,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         if (options.dll) {
             return "--dll isn't supported for " + target + " yet (roadmap " + (isMacos ? "MX-11" : "LX-21") + ")";
         }
-        if (options.debugInfo) {
-            return "-g isn't supported for " + target + " yet (roadmap " + (isMacos ? "MX-10" : "LX-18") + ")";
+        if (options.debugInfo && !isMacos) {
+            return "-g isn't supported for " + target + " yet (roadmap LX-18)";
         }
     }
     if (options.compileOnly && !options.linkInputs.empty()) {
@@ -461,6 +461,7 @@ const char* driverUsage()
            "                          with it is an error, unless the major version is new\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  -g                      debug info: a .pdb beside the image, for debuggers\n"
+           "                          (.dSYM for macOS)\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
            "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"

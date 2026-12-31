@@ -164,7 +164,7 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
 
 ### 3.4 macOS arm64
-`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. Still missing: `-g` (MX-10), and `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). Still missing: `--dll` and `Library load:` (MX-11). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
 - `macosEntry.cpp`: `main`, which dyld calls once C libraries are ready. Otherwise as on Linux.

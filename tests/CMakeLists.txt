@@ -89,12 +89,14 @@ endif()
 
 bobAddToolingClient(bobToolingClient17 bob::tooling)
 
-# These read PDBs and drive Windows' debugger; what `bobc -g` makes on macOS is MX-10.
+# What `bobc -g` makes: these read PDBs and drive Windows' debugger, and on macOS lldb.
 if(WIN32)
-    set(bobWindowsTestSources debugInfoTests.cpp debuggerTests.cpp)
+    set(bobDebuggerTestSources debugInfoTests.cpp debuggerTests.cpp)
+elseif(APPLE)
+    set(bobDebuggerTestSources lldbTests.cpp)
 endif()
 add_executable(bobTests
-    ${bobWindowsTestSources}
+    ${bobDebuggerTestSources}
     astTests.cpp
     cSignatureTests.cpp
     docTests.cpp

@@ -20,7 +20,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         module_->setTargetTriple(llvm::Triple(triple_));
     }
     if (shared_.debugSource != nullptr) {
-        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized);
+        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized, shared_.target == TargetSystem::macos);
         debugsModule_ = unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library;
     }
     llvm::Type* ptr = builder_.getPtrTy();
@@ -103,7 +103,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (debug_ != nullptr) {
         describeClasses();
         debug_->finish();
-        natvis_.emit(*module_);
+        if (!debug_->dwarf()) {
+            natvis_.emit(*module_);
+        }
     }
     return std::move(module_);
 }

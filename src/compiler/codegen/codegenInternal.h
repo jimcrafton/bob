@@ -120,6 +120,9 @@ private:
     // Entering (after openScope) and leaving a scope: its variables are visible only in its code.
     void openDebugScope();
     void closeDebugScope(llvm::DIScope* closed);
+    // For code that's emitted once for each way it's reached, as a `defer`'s: a scope of its own in DWARF, as lldb sets a
+    // breakpoint on a line once for each scope. True when it opened one, for closeScope to close.
+    bool openCopyScope(const Node* node);
     // Tells the debugger where `local` lives, visible in the current scope.
     void describeLocal(const sema::LocalInfo* local);
     // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
@@ -140,6 +143,8 @@ private:
     llvm::DIType* debugObject(const Type* type);
     llvm::DIType* debugContainer(const Type* type);
     llvm::DIType* debugBitSet(const Type* type);
+    llvm::DIType* debugClassOf(const Type* type);
+    llvm::DIType* debugNumber(const std::string& name, uint64_t bits, unsigned encoding);
     void describeClasses();
     struct DebugField {
         std::string name;

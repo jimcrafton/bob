@@ -189,7 +189,6 @@ TEST(DriverOptions, Target)
     refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
     refused({"--target=macos", "--profile=uefi", "a.bob"}, "--target=macos is for hosted programs");
     refused({"--target=macos", "--dll", "a.bob"}, "--dll isn't supported for --target=macos yet");
-    refused({"--target=macos", "-g", "a.bob"}, "-g isn't supported for --target=macos yet");
     refused({"--target=macos", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs, not --target=macos");
     refused({"--target=macos", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=macos");
     refused({"--target=macos", "--cpu=v3", "a.bob"}, "--cpu=v3 isn't a processor that --target=macos runs on");

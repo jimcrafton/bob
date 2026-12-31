@@ -12,6 +12,9 @@
 
 #include "codeGenerator.h"
 
+#include <llvm/BinaryFormat/Dwarf.h>
+#include <llvm/IR/DebugInfo.h>
+#include <llvm/IR/DebugProgramInstruction.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Intrinsics.h>
@@ -72,6 +75,15 @@ void alignLocalsInCode(llvm::Module& module)
             builder.SetInsertPoint(&*function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca());   // before any use
             llvm::Value* end = builder.CreateConstInBoundsGEP1_64(builder.getInt8Ty(), room, align - stackAlignment);
             llvm::Value* aligned = builder.CreateIntrinsic(llvm::Intrinsic::ptrmask, {end->getType(), builder.getInt64Ty()}, {end, builder.getInt64(~(align - 1))});
+            // A debugger does the same sum, from the room's place in the frame.
+            using namespace llvm::dwarf;
+            llvm::SmallVector<llvm::DbgVariableRecord*> records;
+            llvm::findDbgUsers(local, records);
+            for (llvm::DbgVariableRecord* record : records) {
+                record->replaceVariableLocationOp(local, room);
+                llvm::SmallVector<uint64_t> sum{DW_OP_plus_uconst, align - stackAlignment, DW_OP_constu, ~(align - 1), DW_OP_and};
+                record->setExpression(llvm::DIExpression::prependOpcodes(record->getExpression(), sum));
+            }
             aligned->takeName(local);
             local->replaceAllUsesWith(aligned);
             local->eraseFromParent();

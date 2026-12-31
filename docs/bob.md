@@ -2542,7 +2542,7 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ## Part 16: Debugging and tools
 
 ### Can I use a debugger?
-Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. `debugging.md` has the commands and the limits.
+Yes, on Windows and macOS. On Windows, `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. On macOS it writes `prog.dSYM`, and `lldb` does the same. `debugging.md` has the commands and the limits.
 
 What bob gives you without one:
 - **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: build with `-g` and put a breakpoint on `bobRuntimeTrap` (its caller is the line that trapped), or put a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
@@ -2796,6 +2796,6 @@ As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linu
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
+- **Tools:** DWARF except on macOS, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** the rest of the Linux port (C calls with records, debugging, shared libraries, `bobc` itself); macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

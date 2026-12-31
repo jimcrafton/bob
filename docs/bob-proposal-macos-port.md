@@ -44,7 +44,7 @@ Status: approved plan, 2026-12-30, against `342a11e`. Steps 0 to 2 are built. It
 | 4 ✅ | MX-07 | C calls by Apple's arm64 rules: records of up to four equal reals in registers, others up to 16 bytes in integer registers, larger ones by reference; small integers widened by the caller; variadic arguments on the stack. Also `@[links:]` |
 | 4 ✅ | MX-08 | The generated test of LX-14, on macOS. **Done when:** 10,000 signatures agree with clang. **Met** |
 | 5 ✅ | MX-09 | ThreadSanitizer, and a macOS part in `tools/check.py`. **Done when:** 100 runs in a row have no reports. **Met** |
-| 6 | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
+| 6 ✅ | MX-10 | DWARF and `lldb` display scripts (with LX-18, LX-19) |
 | 7 | MX-11 | bob libraries as `.dylib`, and `Library load:` (with LX-21, LX-22) |
 
 Each step ends with its tests on macOS, and `tools/check.py` on Windows when it touched shared code.
@@ -80,7 +80,7 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
 | 3 | The runtime for Linux isn't built on a Mac | |
 | 1 | The Python module isn't built here | |
 
-  `debugInfoTests.cpp` and `debuggerTests.cpp` aren't compiled there (MX-10).
+  `debugInfoTests.cpp` and `debuggerTests.cpp` aren't compiled there; `lldbTests.cpp` is, since step 6.
 - **The heap kept too much.** A free chunk keeps its first page, and with 16 KB pages that was a quarter of a 64 KB chunk. A slot is now 16 pages: still 64 KB with 4 KB pages, 256 KB on macOS.
 - **`--explain-generics`** found no sizes, as Mach-O puts an underscore before every symbol.
 
@@ -104,3 +104,14 @@ Each step ends with its tests on macOS, and `tools/check.py` on Windows when it 
 - **`tools/check.py` runs on macOS,** as `python3 tools/check.py`: the build, all tests, ThreadSanitizer, AddressSanitizer with LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of fuzzing. The debug build isn't part of it, as on Windows.
 - **libFuzzer's `-fork` ends with 0 on macOS** after it finds something, and also when its path has a space in it, which keeps it from starting. `check.py` starts it by a path without one, and looks for its last line.
 - **The fuzzing found a mistake in the shared front end:** an editor crashed on `type Key := Missing;`, with an unknown type, in a module that another open document imports. Fixed in `interfaceWriter.cpp`, with a test in `ToolingFuzz`.
+
+## 9. What step 6 found
+- **`bobc -g` on macOS** describes the same functions, variables and types as on Windows, in DWARF 5. `dsymutil` gathers it into `prog.dSYM`, with a script (`src/compiler/driver/lldbScript.py`) in the place of Natvis. `tests/lldbTests.cpp` asks `lldb` what the Windows tests ask `dbgeng`. Windows' and Linux' objects are byte for byte what they were, in 213 programs.
+- **`lldb` doesn't load the script by itself.** A setting allows it (debugging.md), and `bobc` can't set it.
+- **Where `lldb` needed another description than Windows:**
+  - bob's name as the linkage name, or it shows and looks up the symbol;
+  - a scope for each copy of a `defer`, with a hidden variable in it so that LLVM keeps it: `lldb` stops at one address for each line and scope, so it missed every way out but one;
+  - no overlapping fields in `string`: `p self->size.h` read 16 bytes too far when a string came before, while `frame variable` was right;
+  - numbers as typedefs, or they have C++'s names.
+- **The work-around for over-aligned variables** (§7) has to move their debug information too.
+- **At `-O2`** more is lost than at `-O0`, as on Windows: some variables aren't available, and a string can show as `?`.

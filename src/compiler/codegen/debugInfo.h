@@ -15,10 +15,10 @@
 
 namespace bob::codegen::detail {
 
-// `bobc -g`: the module's debug metadata, which LLVM writes as CodeView (docs/debugging.md).
+// `bobc -g`: the module's debug metadata, which LLVM writes as CodeView, or for macOS as DWARF (docs/debugging.md).
 class DebugInfo {
 public:
-    DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized);
+    DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized, bool dwarf);
 
     // Describes `function` as compiled from the source at `at`, under the name a debugger shows.
     // `artificial`: bobc made it, but it has source lines worth showing. `signature`: null for none.
@@ -29,6 +29,9 @@ public:
     // instruction. So a prologue has a line of its own, which hidePrologues replaces in the object.
     static constexpr unsigned hiddenLine = 0xFEEFEE;
     static constexpr unsigned prologueLine = hiddenLine - 1;
+    // DWARF has line 0 for both, and marks where a function's prologue ends.
+    unsigned hidden() const { return dwarf_ ? 0 : hiddenLine; }
+    unsigned prologue() const { return dwarf_ ? 0 : optimized_ ? hiddenLine : prologueLine; }
 
     // The location of the start of `at` in `function`, or in `scope` inside it; none when the function isn't described.
     llvm::DebugLoc at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope = nullptr) const;
@@ -47,6 +50,7 @@ public:
     llvm::DIFile* file(SourceRange at);
     uint32_t line(SourceRange at) const { return sema::placeOf(model_, &source_, at).at.line; }
     bool optimized() const { return optimized_; }
+    bool dwarf() const { return dwarf_; }
 
     // Once every function is emitted: a function that isn't described (glue) keeps no locations,
     // so a debugger steps over it, and every instruction of a described one has a location.
@@ -62,6 +66,7 @@ private:
     llvm::DIFile* file_ = nullptr;
     llvm::DenseMap<const SourceFile*, llvm::DIFile*> otherFiles_;
     bool optimized_ = false;
+    bool dwarf_ = false;
     llvm::DenseMap<const llvm::BasicBlock*, size_t> blockOrder_;
 };
 

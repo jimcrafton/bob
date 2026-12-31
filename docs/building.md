@@ -147,7 +147,7 @@ bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos
   out/build/mac-release/bin/bobTests
   out/build/mac-release/bin/bobc hello.bob && ./hello
   ```
-  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `--dll` and `-g` are refused, with the task that brings them. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). `--dll` is refused, with the task that brings it. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON
@@ -253,7 +253,7 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
-`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. It works with every `-O` level, `--dll` and `--profile`.
+`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. A macOS program gets `out/app.dSYM` instead. It works with every `-O` level, `--dll` and `--profile`.
 
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 
@@ -296,7 +296,7 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 `Freestanding.BootLoaderStartsTheKernel` builds `tests/programs/boot/kernel.bob` (`--profile=freestanding --entry=kernelStart`) and `bootLoader.bob` (`--profile=uefi`). It boots them together under QEMU: the bob loader loads the bob kernel, which takes real timer interrupts. `docs/boot.md` walks through both and shows how to run them by hand.
 
-The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). Both tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
+The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). `Lldb.*` runs them under `lldb` on macOS. All three tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
 
 bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. Configuring stops if the package isn't the one `BOB_WIN32_METADATA_SHA256` names; change both together. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
 
