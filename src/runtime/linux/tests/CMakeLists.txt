@@ -6,7 +6,8 @@ target_include_directories(bobRuntimeProgram PRIVATE
     "${bobRuntime}/include" "${bobShared}" "${bobRuntime}/core" "${bobRuntime}/platform"
 )
 target_compile_options(bobRuntimeProgram PRIVATE
-    -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics -ffunction-sections -fdata-sections
+    -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics -fno-builtin-strlen
+    -ffunction-sections -fdata-sections
     -Wall -Wextra -Wno-missing-field-initializers -Werror
 )
 target_link_options(bobRuntimeProgram PRIVATE
