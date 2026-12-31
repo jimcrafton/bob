@@ -9,16 +9,17 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 - Last checks (2026-12-30, on the merged code): bobTests has 1496 tests, debug and release. With QEMU and the bundled Python missing, 5 of them are skipped and the rest pass. bobToolingTests 157/157 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 75 programs, once each, no reports.
 
 ## What comes next, in the user's order
-One task at a time; stop and report after each.
+Decided 2026-12-30. One task at a time; stop and report after each.
 
 1. **P33-03**: a reference count that gets near 2^31 stays there, and the object is never freed.
 2. **P33-04**: a seed for table hashes.
 3. **P33-07**: `Library load:` with a bare name.
 4. **P33-08**: range checks in `bobc --serve`.
 5. **P33-09**: the warning for a stored block that holds `self`.
-6. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
-
-**No longer waiting, as linux-port is merged:** TG-01, TG-02, TG-04 and TG-06. Ask the user where they go in the order above. Before building them, go through TD2 to TD6 of `bob-proposal-target-and-build-options.md` one at a time, with a recommendation each. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function. After those, LX-12 onward (LX-12 needs TG-04), once the user confirms it.
+6. **TD2 to TD6** of `bob-proposal-target-and-build-options.md`, with the user: one at a time, with a recommendation each. Nothing of TG is built before they're answered.
+7. **TG-01, TG-02, TG-04, TG-06**, in that order. TG-06 replaces the Linux trap for `apartment:` (`semantics.md`, "the apartment traps") and the other Windows-only features that LD4 lists with `sema.notOnTarget`, through the one shared function.
+8. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
+9. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
 ## Already decided for phase 33
 In `design.md` §13, "Phase 33 decisions". What was found while preparing them:
