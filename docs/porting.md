@@ -46,7 +46,7 @@ flowchart LR
 | `@[links:]`, `--dll`, `Library load:`, `-g` | refused by `bobc`, with the task that brings them |
 | Windows-only features, such as COM apartments | not refused yet (`sema.notOnTarget`, TG-06) |
 
-**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 204 of the 205 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 205 of the 206 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 
 To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part).
 

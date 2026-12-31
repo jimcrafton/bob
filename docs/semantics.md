@@ -1470,7 +1470,7 @@ msg load: (path: string) -> int64 {
   - Nothing locks an open file: a second open for writing succeeds, and both write.
   - Failures give the same `IoError` as on Windows. `accessDenied` is also a folder, a read-only file system, a program that's running, or reading a file opened for writing (and the other way round). A full disk is `other`.
   - The folder separator is `/`, which Windows takes too. Names are case-sensitive on most file systems.
-  - `File readText:` and `readBytes:` read as many bytes as the file's size says. Files in `/proc` and `/sys`, pipes and devices say 0 or a wrong size, so read those with `File open:` and `readInto:` until it answers 0.
+  - Files in `/proc`, pipes and devices say their size is 0, and so does `f size`. `File readText:` and `readBytes:` read such a file until it ends, so one that never ends (`/dev/zero`) runs out of memory. Files in `/sys` say 4096 and hold less, which is all they answer.
 - **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
 - **Freestanding** (`--profile=freestanding|uefi`):
   - `Console` writes through the `write:` hook, and `readLine` is always nil.
