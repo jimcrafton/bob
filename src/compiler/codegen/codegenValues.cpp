@@ -518,6 +518,8 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
     }
     if (sema::isValueOptional(type)) {
         llvm::Value* present = builder_.CreateExtractValue(value, {0});
+        // Seeded, or a known value would share it, once for every optional in a key.
+        llvm::Value* nil = hashWord(builder_.getInt64(0xC4CEB9FE1A85EC53ull));
         llvm::BasicBlock* start = builder_.GetInsertBlock();
         llvm::BasicBlock* some = llvm::BasicBlock::Create(context_, "hash.some", function_);
         llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "hash.done", function_);
@@ -528,7 +530,7 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
         llvm::PHINode* result = builder_.CreatePHI(i64, 2);
-        result->addIncoming(builder_.getInt64(0xC4CEB9FE1A85EC53ull), start);
+        result->addIncoming(nil, start);
         result->addIncoming(inner, someEnd);
         return result;
     }
@@ -542,6 +544,18 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
         return builder_.CreatePtrToInt(value, i64);
     }
     return sema::isInteger(type) && type->isSigned ? builder_.CreateSExtOrTrunc(value, i64) : builder_.CreateZExtOrTrunc(value, i64);
+}
+
+llvm::Value* Generator::hashWord(llvm::Value* word)
+{
+    llvm::Type* i64 = builder_.getInt64Ty();
+    return builder_.CreateCall(runtimeFunction("bobHashWord", i64, {i64}), {word});
+}
+
+llvm::Value* Generator::combineHash(llvm::Value* hash, llvm::Value* value)
+{
+    llvm::Type* i64 = builder_.getInt64Ty();
+    return builder_.CreateCall(runtimeFunction("bobHashCombine", i64, {i64, i64}), {hash, value});
 }
 
 llvm::Function* Generator::payloadEnumHash(const Type* type)
@@ -575,8 +589,7 @@ llvm::Function* Generator::payloadEnumHash(const Type* type)
         dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagType, member.ordinal)), each);
         builder_.SetInsertPoint(each);
         llvm::Value* payload = builder_.CreateLoad(llvmType(member.payload), builder_.CreateStructGEP(layout, address, 1));
-        llvm::Value* mixed = builder_.CreateMul(builder_.CreateXor(tagHash, valueHash(payload, member.payload)), builder_.getInt64(0x9E3779B97F4A7C15ull));
-        builder_.CreateRet(builder_.CreateXor(mixed, builder_.CreateLShr(mixed, builder_.getInt64(29))));
+        builder_.CreateRet(combineHash(tagHash, valueHash(payload, member.payload)));
     }
     function_ = savedFunction;
     builder_.restoreIP(savedPoint);

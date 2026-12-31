@@ -133,6 +133,25 @@ Result runFiles()
     return result;
 }
 
+// The program's `hash`, with BOB_HASH_SEED set to `seed`, or not set (null).
+Result runHash(const char* seed)
+{
+    if (seed != nullptr) {
+        setenv("BOB_HASH_SEED", seed, 1);
+    }
+    else {
+        unsetenv("BOB_HASH_SEED");
+    }
+    Result result = run({"hash"});
+    unsetenv("BOB_HASH_SEED");
+    return result;
+}
+
+void checkDifferent(const char* name, const Result& a, const Result& b)
+{
+    check(name, {a.output == b.output ? "the same: " + a.output : "", a.errors + b.errors, a.code | b.code}, 0, "", "");
+}
+
 }
 
 int main(int argc, char** argv)
@@ -158,6 +177,13 @@ int main(int argc, char** argv)
     check("memory", run({"memory"}), 0, end, "");
     check("messages and the class registry", run({"classes"}), 0, end, "");
     check("reference counts stop at their limit", run({"counts"}), 0, end, "");
+    checkDifferent("hashes differ between runs", runHash(nullptr), runHash(nullptr));
+    checkDifferent("and between seeds", runHash("7"), runHash("8"));
+    check("the same seed repeats them", runHash("7"), 0, runHash("7").output, "");
+    check("an empty seed is none", {"", runHash("").errors, 0}, 0, "", "");
+    const Result badSeed = runHash("seven");
+    check("a seed that isn't a number", {"", badSeed.errors, badSeed.code}, 0, "",
+          "bob: BOB_HASH_SEED isn't a whole number from 0 to 18446744073709551615, so this run has a random seed\n");
     check("a message the class doesn't have", run({"unknown"}), 101, "",
           "bob: '(unnamed class: reflect level 'none')' doesn't understand 'x'\nbob: runtime trap: message not understood\n");
     check("files", runFiles(), 0, end, "");

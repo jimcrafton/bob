@@ -34,6 +34,7 @@ set(BOB_RUNTIME_WIN64_SOURCES
     platform/win64/win64Console.cpp
     platform/win64/win64Dll.cpp
     platform/win64/win64Entry.cpp
+    platform/win64/win64HashSeed.cpp
     platform/win64/win64Io.cpp
     platform/win64/win64Memory.cpp
     platform/win64/win64Threads.cpp

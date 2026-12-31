@@ -1,0 +1,23 @@
+# Prints, a line each: the order of a set, the same made at compile time, and a hash of every kind.
+program hashSeed, 1.0.0
+{
+    enum Token { open; number: int64; word: string; }
+
+    @[compiletime] msg orderAtCompileTime -> string { return self order; }
+    @[constant] ORDER := self orderAtCompileTime;
+
+    msg order -> string {
+        s: set of: string := ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+        text := "";
+        for x in s { text := text + x + " "; }
+        return text;
+    }
+
+    msg main: (args: array) -> int32 {
+        Console printLine: self order;
+        Console printLine: ORDER;
+        pair: tuple [int32, int64?] := [1, nil];
+        Console printLine: "\(42 hash) \(true hash) \("text" hash) \(Token open hash) \((Token number: 1) hash) \((Token word: "x") hash) \(pair hash)";
+        return 0;
+    }
+}

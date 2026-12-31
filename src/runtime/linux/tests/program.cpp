@@ -223,6 +223,26 @@ bool countsStopAtTheLimit()
             return false;
         }
     }
+    // Weak ones: the object goes, before the limit or after it, and the memory that stays isn't reported as a leak.
+    for (int round = 0; round < 2; ++round) {
+        const bool goesFirst = round == 1;
+        destroyed = 0;
+        auto* object = static_cast<BobObjectHeader*>(bobAllocObject(&counted));
+        object->flags = ((1u << 23) - 1) << bobWeakCountShift;
+        if (goesFirst) {
+            bobRelease(object);
+        }
+        bobWeakRetain(object);
+        for (int i = 0; i < 10; ++i) {
+            bobWeakRelease(object);
+        }
+        if (!goesFirst) {
+            bobRelease(object);
+        }
+        if ((object->flags & (bobWeakCountUnit - 1)) != (bobObjectDestroyed | bobObjectWeakStuck) || destroyed != 1 || bobWeakLoad(object) != nullptr) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1013,6 +1033,16 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "counts")) {
         return countsStopAtTheLimit() ? 0 : 1;
+    }
+    if (is(args[0], "hash")) {
+        char digits[17] = {};
+        const uint64_t hash = bobStringHash(&args[0]);
+        for (int i = 0; i < 16; ++i) {
+            digits[i] = "0123456789abcdef"[hash >> (4 * i) & 15];
+        }
+        print(digits);
+        print("\n");
+        return 0;
     }
     if (is(args[0], "files")) {
         return filesWork(args[1], is(args[2], "root"));

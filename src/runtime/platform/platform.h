@@ -8,7 +8,8 @@
 // Besides these, a platform defines the C functions
 //   void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);  // stream: abi::StreamId
 // and, for a hosted program, the image entry (abi::entrySymbol) that sets up
-// output, builds the argument array, calls bobMain(args), reports leaks with
+// output, seeds the hashes (startHashes, core/runtimeInternal.h), builds the
+// argument array, calls bobMain(args), reports leaks with
 // bobRuntimeReportLeaks() and exits with bobMain's result.
 namespace bob::runtime {
 

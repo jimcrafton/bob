@@ -26,8 +26,11 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -104,6 +107,89 @@ protected:
     llvm::SmallString<260> workDir_;
 };
 
+// BOB_HASH_SEED for the programs that start, and the bob DLLs that load, while it lives; null: not set.
+class HashSeedVariable {
+public:
+    explicit HashSeedVariable(const char* value)
+    {
+        char text[64];
+        const DWORD count = GetEnvironmentVariableA(name, text, sizeof(text));
+        if (count > 0 && count < sizeof(text)) {
+            before_ = text;
+        }
+        SetEnvironmentVariableA(name, value);
+    }
+
+    ~HashSeedVariable()
+    {
+        SetEnvironmentVariableA(name, before_ ? before_->c_str() : nullptr);
+    }
+
+    HashSeedVariable(const HashSeedVariable&) = delete;
+    HashSeedVariable& operator=(const HashSeedVariable&) = delete;
+
+private:
+    static constexpr const char* name = "BOB_HASH_SEED";
+    std::optional<std::string> before_;
+};
+
+}
+
+// Tables have no fixed order, and `hash` no fixed value (P33-04): both follow the seed, new for each run unless
+// BOB_HASH_SEED gives it. Compile-time code always has the seed 0, so a build can be repeated.
+TEST_F(EndToEnd, HashesFollowTheSeed)
+{
+    const std::string exe = workPath("hashSeed.exe");
+    std::string diagnostics;
+    {
+        HashSeedVariable variable("5");
+        ASSERT_EQ(compile("hashSeed.bob", exe, diagnostics), 0) << diagnostics;
+    }
+    auto run = [&](const char* seed) {
+        HashSeedVariable variable(seed);
+        RunResult result = runExe(exe, true);
+        EXPECT_EQ(result.exitCode, 0) << result.stdErr;
+        return result;
+    };
+    auto lines = [](const RunResult& result) {
+        std::vector<std::string> found;
+        std::istringstream in(result.stdOut);
+        for (std::string line; std::getline(in, line);) {
+            found.push_back(line);
+        }
+        found.resize(3);
+        return found;
+    };
+    const RunResult zero = run("0");
+    const std::vector<std::string> fixed = lines(zero);
+    EXPECT_EQ(fixed[0], fixed[1]) << "compile-time code has the seed 0";
+    EXPECT_EQ(run("0").stdOut, zero.stdOut);
+
+    const RunResult seven = run("7");
+    EXPECT_EQ(run("7").stdOut, seven.stdOut);
+    EXPECT_EQ(seven.stdErr, "");
+    const RunResult first = run(nullptr);
+    const RunResult second = run(nullptr);
+    EXPECT_EQ(first.stdErr, "");
+    EXPECT_EQ(run("").stdErr, "");
+    for (const auto& [a, b] : {std::pair(zero, seven), std::pair(first, second), std::pair(first, zero)}) {
+        const std::vector<std::string> left = lines(a);
+        const std::vector<std::string> right = lines(b);
+        EXPECT_NE(left[0], right[0]);
+        EXPECT_EQ(left[1], right[1]);
+        // Every kind of value.
+        std::istringstream leftHashes(left[2]);
+        std::istringstream rightHashes(right[2]);
+        int count = 0;
+        for (std::string x, y; leftHashes >> x && rightHashes >> y; ++count) {
+            EXPECT_NE(x, y) << "hash " << count;
+        }
+        EXPECT_EQ(count, 7);
+    }
+    const std::string tooLong(100, '1');
+    for (const char* bad : {"seven", "-1", "18446744073709551616", tooLong.c_str()}) {
+        EXPECT_EQ(run(bad).stdErr, "bob: BOB_HASH_SEED isn't a whole number from 0 to 18446744073709551615, so this run has a random seed\n") << bad;
+    }
 }
 
 TEST_F(EndToEnd, HelloWritesToStdout)
@@ -1634,6 +1720,58 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
                      "        return api divide: 1 by: args count asInt32 - args count asInt32;\n    }\n}\n");
     ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 101);
+}
+
+// A program and its bob DLLs have one seed: they share tables. A DLL for C reads its own as it loads.
+TEST_F(Modules, HashSeedOfDlls)
+{
+    auto buildDll = [&](const std::string& name, bool bobDll, bool dll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = dll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("api.bob", "lib api, 1.0.0\n{\n    interface {\n"
+                     "        msg fill -> set of: string { s: set of: string := [\"one\", \"two\", \"three\", \"four\"]; return s; }\n"
+                     "        msg hashOf: (s: string) -> uint64 { return s hash; }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport api;\n{\n    msg main: (args: array) -> int32 {\n"
+                     "        s := api fill;\n        s add: \"five\";\n"
+                     "        for word in [\"one\", \"two\", \"three\", \"four\", \"five\"] { check that: (s includes: word) and word hash = (api hashOf: word); }\n"
+                     "        Console printLine: \"\\(\"one\" hash)\";\n        return 0;\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(buildDll("api.bob", true, true, output), 0) << output;
+    ASSERT_EQ(buildDll("app.bob", false, false, output), 0) << output;
+    auto run = [&](const char* seed) {
+        HashSeedVariable variable(seed);
+        RunResult result = runExe(workPath("app.exe"), true);
+        EXPECT_EQ(result.exitCode, 0) << result.stdErr;
+        return result.stdOut;
+    };
+    const std::string seven = run("7");
+    EXPECT_EQ(run("7"), seven);
+    EXPECT_NE(run(nullptr), run(nullptr));
+
+    write("forC.bob", "module forC, 1.0.0\n{\n    interface {\n"
+                      "        @[extern: \"C\"] msg hashOne -> uint64 { return \"one\" hash; }\n    }\n}\n");
+    ASSERT_EQ(buildDll("forC.bob", false, true, output), 0) << output;
+    auto load = [&](const char* seed) {
+        HashSeedVariable variable(seed);
+        uint64_t hash = 0;
+        HMODULE library = LoadLibraryA(workPath("forC.dll").c_str());
+        EXPECT_NE(library, nullptr) << GetLastError();
+        if (library != nullptr) {
+            hash = reinterpret_cast<uint64_t (*)()>(GetProcAddress(library, "hashOne"))();
+            FreeLibrary(library);
+        }
+        return hash;
+    };
+    EXPECT_EQ(std::to_string(load("7")) + "\n", seven);
+    EXPECT_NE(load(nullptr), load(nullptr));
 }
 
 // An executor of a library is one for the whole program (P30-01), whether it's linked in or a bob DLL.

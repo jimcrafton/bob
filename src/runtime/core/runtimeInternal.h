@@ -129,5 +129,9 @@ void sumLiveCounts(int64_t& objects, int64_t& bytes);
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);
 uint64_t elementHash(const BobElementType* type, const void* element);
 uint64_t hashBytes(const uint8_t* bytes, uint64_t count);
+// The seed of every hash. A hosted platform's entry calls startHashes once, before anything is hashed and before a
+// second thread: `text` is BOB_HASH_SEED's value (`count` 0: not set), and `random` is the seed without it.
+void startHashes(const uint8_t* text, uint64_t count, uint64_t random);
+void seedHashes(uint64_t seed);
 
 }

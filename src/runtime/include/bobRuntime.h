@@ -224,8 +224,11 @@ void bobStringConcatN(const BobStr* parts, uint64_t partCount, BobStr* out);
 void bobStringAppend(BobStr* slot, const BobStr* parts, uint64_t partCount);
 int32_t bobStringCompare(const BobStr* a, const BobStr* b);
 bool bobStringEquals(const BobStr* a, const BobStr* b);
-// The hash containers use for a string key (payload enum hash functions call it).
+// Hashes, all made with the seed: the one containers use for a string key; what `x hash` answers, from a word that
+// is equal for equal values; and `hash` with one more value, for a tuple's elements or an enum's payload.
 uint64_t bobStringHash(const BobStr* s);
+uint64_t bobHashWord(uint64_t word);
+uint64_t bobHashCombine(uint64_t hash, uint64_t value);
 int64_t bobStringByteCount(const BobStr* s);
 int64_t bobStringCodepointCount(const BobStr* s);
 int64_t bobStringGraphemeCount(const BobStr* s);

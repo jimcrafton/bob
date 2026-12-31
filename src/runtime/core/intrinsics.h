@@ -28,6 +28,12 @@ inline uint32_t highestBit64(uint64_t value)
     return static_cast<uint32_t>(index);
 }
 
+// All 128 bits of a product: the low half, and the high one in `high`.
+inline uint64_t multiplyFull(uint64_t a, uint64_t b, uint64_t& high)
+{
+    return _umul128(a, b, &high);
+}
+
 // The flags register (pushfq), and cli and sti.
 inline uint64_t readFlags()
 {
@@ -54,6 +60,13 @@ inline uint64_t byteSwap64(uint64_t value)
 inline uint32_t highestBit64(uint64_t value)
 {
     return 63u - static_cast<uint32_t>(__builtin_clzll(value));
+}
+
+inline uint64_t multiplyFull(uint64_t a, uint64_t b, uint64_t& high)
+{
+    const unsigned __int128 product = static_cast<unsigned __int128>(a) * b;
+    high = static_cast<uint64_t>(product >> 64);
+    return static_cast<uint64_t>(product);
 }
 
 inline uint64_t readFlags()

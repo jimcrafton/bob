@@ -112,6 +112,102 @@ TEST_F(ReferenceCount, StaysAtTheLimitWithManyThreads)
     freeStuck();
 }
 
+// The count of weak and unowned references, in the header's flags. At its limit the object's memory is kept, but
+// the object still goes as usual.
+struct WeakCount : ReferenceCount {
+    static constexpr uint32_t weakLimit = 1u << 23;
+
+    uint32_t weakCount() const
+    {
+        return object->flags >> bobWeakCountShift;
+    }
+
+    bool isStuck() const
+    {
+        return (object->flags & bobObjectWeakStuck) != 0;
+    }
+
+    void setWeakCount(uint32_t count)
+    {
+        object->flags = (object->flags & (bobWeakCountUnit - 1)) | (count << bobWeakCountShift);
+    }
+};
+
+TEST_F(WeakCount, CountsUpToTheLimit)
+{
+    setWeakCount(weakLimit - 3);
+    bobWeakRetain(object);
+    bobWeakRetain(object);
+    EXPECT_EQ(weakCount(), weakLimit - 1);
+    EXPECT_FALSE(isStuck());
+    bobWeakRelease(object);
+    EXPECT_EQ(weakCount(), weakLimit - 2);
+    setWeakCount(1);
+    bobRelease(object);
+    EXPECT_EQ(destroyed, 1);
+    EXPECT_EQ(weakCount(), 1u);
+    bobWeakRelease(object);
+}
+
+TEST_F(WeakCount, StaysAtTheLimitAndTheObjectStillGoes)
+{
+    setWeakCount(weakLimit - 1);
+    for (int i = 0; i < 5; ++i) {
+        bobWeakRetain(object);
+    }
+    EXPECT_TRUE(isStuck());
+    EXPECT_EQ(weakCount(), weakLimit);
+    for (int i = 0; i < 10; ++i) {
+        bobWeakRelease(object);
+    }
+    EXPECT_EQ(weakCount(), weakLimit);
+    EXPECT_EQ(bobWeakLoad(object), object);
+    bobRelease(object);
+    EXPECT_EQ(destroyed, 0);
+    bobRelease(object);
+    EXPECT_EQ(destroyed, 1);
+    EXPECT_EQ(object->isa, &cls);
+    EXPECT_EQ(bobWeakLoad(object), nullptr);
+}
+
+TEST_F(WeakCount, ReachesTheLimitAfterTheObjectIsGone)
+{
+    setWeakCount(weakLimit - 1);
+    bobRelease(object);
+    EXPECT_EQ(destroyed, 1);
+    EXPECT_FALSE(isStuck());
+    bobWeakRetain(object);
+    EXPECT_TRUE(isStuck());
+    bobWeakRelease(object);
+    EXPECT_EQ(weakCount(), weakLimit);
+    EXPECT_EQ(bobWeakLoad(object), nullptr);
+}
+
+TEST_F(WeakCount, StaysAtTheLimitWithManyThreads)
+{
+    constexpr uint32_t threads = 8;
+    setWeakCount(weakLimit - threads);
+    std::vector<std::thread> running;
+    for (uint32_t t = 0; t < threads; ++t) {
+        running.emplace_back([this] {
+            for (int i = 0; i < 20000; ++i) {
+                bobWeakRetain(object);
+                bobWeakRetain(object);
+                bobWeakRelease(object);
+            }
+        });
+    }
+    for (std::thread& thread : running) {
+        thread.join();
+    }
+    EXPECT_TRUE(isStuck());
+    EXPECT_GE(weakCount(), weakLimit - threads);
+    EXPECT_LE(weakCount(), weakLimit + threads);
+    bobRelease(object);
+    EXPECT_EQ(destroyed, 1);
+    EXPECT_EQ(object->isa, &cls);
+}
+
 // Written to, an array with a stuck count is copied, like any other that's shared.
 TEST(ReferenceCountOfArrays, AStuckOneIsCopied)
 {

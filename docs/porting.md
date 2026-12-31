@@ -67,7 +67,7 @@ A bob executable is three things linked together:
  └─────────────────────────────────────────────┘
 ```
 
-A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; `tools/check.py` checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
+A port touches the bottom layer (always) and the compiler's target description (when the CPU or object format changes). The core stays as it is. It reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and the compiler only through `core/atomics.h` (atomics) and `core/intrinsics.h` (byte swaps, bit scans, 128-bit products, the flags register, `cli`/`sti`), which have MSVC and GCC/Clang versions. Nothing else in `core/` tests the compiler or the OS; `tools/check.py` checks that. The class registry's brackets depend on the object format, so they're in the platform layer: `platform/common/coffClassRegistry.cpp` for Windows, freestanding and UEFI.
 
 ## 2. What the platform layer provides
 
@@ -99,9 +99,10 @@ A port touches the bottom layer (always) and the compiler's target description (
 The image starts at `abi::entrySymbol` (`bobStart`, named by the linker's entry option) or wherever the OS's loader enters. The platform's entry must:
 
 1. Set up whatever output needs (Windows opens the console handles).
-2. Build the arguments: an `array of: string` holding the arguments after the program name, as UTF-8, using `bobStringFromBytes` and `bobArrayPush` with a string element descriptor (see `win64Entry.cpp`).
-3. Call `int32_t bobMain(void* args)`, which the compiler generates. It calls the program's `main`.
-4. Release the arguments, call `bobRuntimeReportLeaks()`, and exit with `bobMain`'s result.
+2. Call `startHashes(text, count, random)` (`core/runtimeInternal.h`) once, before anything is hashed: the value of the environment variable `BOB_HASH_SEED` (`count` 0 when it isn't set), and a random number from the OS or the processor. Without the call the seed is 0, as in a freestanding program. A DLL with a runtime of its own does it in its entry (`win64HashSeed.cpp`, `linuxEntry.cpp`).
+3. Build the arguments: an `array of: string` holding the arguments after the program name, as UTF-8, using `bobStringFromBytes` and `bobArrayPush` with a string element descriptor (see `win64Entry.cpp`).
+4. Call `int32_t bobMain(void* args)`, which the compiler generates. It calls the program's `main`.
+5. Release the arguments, call `bobRuntimeReportLeaks()`, and exit with `bobMain`'s result.
 
 A freestanding image has no such entry: it starts at the program's own C export (`--entry=`).
 

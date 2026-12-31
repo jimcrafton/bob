@@ -97,6 +97,7 @@ add_executable(bobTests
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
+    hashSeedTests.cpp
     importTests.cpp
     layoutTests.cpp
     lexerTests.cpp

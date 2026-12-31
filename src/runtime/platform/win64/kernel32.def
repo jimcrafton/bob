@@ -16,6 +16,7 @@ EXPORTS
     GetCurrentProcess
     GetCurrentThread
     GetCurrentThreadId
+    GetEnvironmentVariableW
     GetFileSizeEx
     GetLastError
     GetModuleHandleW

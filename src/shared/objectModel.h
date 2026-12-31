@@ -23,6 +23,9 @@ enum : uint32_t {
     // The object was destroyed (its count reached 0) but weak or unowned
     // references keep its memory until the last of them lets go.
     bobObjectDestroyed = 4,
+    // Its count of weak and unowned references reached its limit: they're no longer
+    // counted, and the memory is never freed. The object is still destroyed.
+    bobObjectWeakStuck = 8,
 };
 // The upper bits of `flags` count weak and unowned references.
 inline constexpr uint32_t bobWeakCountShift = 8;

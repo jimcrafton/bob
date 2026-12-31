@@ -4,6 +4,7 @@
 #include "abi.h"
 #include "atomics.h"
 #include "bobRuntime.h"
+#include "intrinsics.h"
 #include "objectModel.h"
 #include "runtimeInternal.h"
 
@@ -20,6 +21,62 @@ constexpr uint64_t removedHash = 1;
 constexpr uint64_t entriesHeader = 16;
 
 BobClass entriesClass = {nullptr, nullptr, 0, nullptr, nullptr, 0, 0, nullptr};
+
+// MurmurHash3's fmix64: the low bits, which the probe uses, depend on every bit.
+constexpr uint64_t mixHash(uint64_t hash)
+{
+    hash ^= hash >> 33;
+    hash *= 0xFF51AFD7ED558CCDull;
+    hash ^= hash >> 33;
+    hash *= 0xC4CEB9FE1A85EC53ull;
+    hash ^= hash >> 33;
+    return hash;
+}
+
+// What makes a hash unknown to whoever chooses the keys (docs/semantics.md, "The seed of the hashes").
+// The multiplier is part of it: with a public one, keys can be made that collide under every seed.
+struct HashKeys {
+    uint64_t first;
+    uint64_t second;
+    uint64_t multiplier;
+};
+
+constexpr HashKeys keysFrom(uint64_t seed)
+{
+    constexpr uint64_t step = 0x9E3779B97F4A7C15ull;
+    return {mixHash(seed + step), mixHash(seed + 2 * step), mixHash(seed + 3 * step) | 1};
+}
+
+// Until startHashes, and for good in a freestanding program and in compile-time code: the seed 0.
+constinit HashKeys hashKeys = keysFrom(0);
+
+uint64_t foldedProduct(uint64_t a, uint64_t b)
+{
+    uint64_t high = 0;
+    uint64_t low = bob::runtime::intrinsic::multiplyFull(a, b, high);
+    return low ^ high;
+}
+
+// Different words have different hashes.
+uint64_t hashWord(uint64_t word)
+{
+    uint64_t hash = (word ^ hashKeys.first) * hashKeys.multiplier;
+    return mixHash(hash ^ hash >> 29);
+}
+
+bool parseSeed(const uint8_t* text, uint64_t count, uint64_t& seed)
+{
+    uint64_t value = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t digit = static_cast<uint64_t>(text[i]) - '0';
+        if (digit > 9 || value > (~uint64_t(0) - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+    seed = value;
+    return true;
+}
 
 uint64_t padded(uint64_t size)
 {
@@ -186,15 +243,19 @@ void releasePointer(void* element)
     bobRelease(*static_cast<void**>(element));
 }
 
-// MurmurHash3's fmix64.
-uint64_t mixHash(uint64_t hash)
+void seedHashes(uint64_t seed)
 {
-    hash ^= hash >> 33;
-    hash *= 0xFF51AFD7ED558CCDull;
-    hash ^= hash >> 33;
-    hash *= 0xC4CEB9FE1A85EC53ull;
-    hash ^= hash >> 33;
-    return hash;
+    hashKeys = keysFrom(seed);
+}
+
+void startHashes(const uint8_t* text, uint64_t count, uint64_t random)
+{
+    uint64_t seed = random;
+    if (count > 0 && !parseSeed(text, count, seed)) {
+        static const char message[] = "bob: BOB_HASH_SEED isn't a whole number from 0 to 18446744073709551615, so this run has a random seed\n";
+        bobRuntimeWrite(static_cast<int32_t>(abi::StreamId::error), reinterpret_cast<const uint8_t*>(message), sizeof(message) - 1);
+    }
+    seedHashes(seed);
 }
 
 bool elementsEqual(const BobElementType* type, const void* a, const void* b)
@@ -208,26 +269,16 @@ bool elementsEqual(const BobElementType* type, const void* a, const void* b)
     return sameBytes(a, b, type->size);
 }
 
-constexpr uint64_t multiplier = 0x9E3779B97F4A7C15ull;
-
-// What hashBytes answers for the `count` (at most 8) bytes in `word`.
-uint64_t hashWord(uint64_t word, uint64_t count)
-{
-    uint64_t hash = (count * multiplier ^ word) * multiplier;
-    return mixHash(hash ^ hash >> 29);
-}
-
-// Eight bytes at a time: multiply-xorshift per word, the length mixed in, then
-// MurmurHash3's fmix64 finalizer so the low bits the probe uses depend on every input bit.
+// Eight bytes at a time. The length comes last: mixed in first, it could be cancelled by the
+// first word, whatever the seed.
 uint64_t hashBytes(const uint8_t* bytes, uint64_t count)
 {
-    uint64_t hash = count * multiplier;
+    uint64_t hash = hashKeys.second;
     uint64_t left = count;
     while (left >= 8) {
         uint64_t word;
         std::memcpy(&word, bytes, 8);
-        hash = (hash ^ word) * multiplier;
-        hash ^= hash >> 29;
+        hash = foldedProduct(hash ^ word, hashKeys.multiplier);
         bytes += 8;
         left -= 8;
     }
@@ -236,10 +287,9 @@ uint64_t hashBytes(const uint8_t* bytes, uint64_t count)
         for (uint64_t i = 0; i < left; ++i) {
             word |= static_cast<uint64_t>(bytes[i]) << (8 * i);
         }
-        hash = (hash ^ word) * multiplier;
-        hash ^= hash >> 29;
+        hash = foldedProduct(hash ^ word, hashKeys.multiplier);
     }
-    return mixHash(hash);
+    return mixHash(hash ^ count);
 }
 
 // The usual integer keys come first: in a big table, lookups overlap their cache misses,
@@ -249,12 +299,12 @@ uint64_t elementHash(const BobElementType* type, const void* element)
     if (type->kind == 0 && type->size == 8) {
         uint64_t word;
         std::memcpy(&word, element, 8);
-        return hashWord(word, 8);
+        return hashWord(word);
     }
     if (type->kind == 0 && type->size == 4) {
         uint32_t word;
         std::memcpy(&word, element, 4);
-        return hashWord(word, 4);
+        return hashWord(word);
     }
     if (type->kind == 2) {
         return mixHash(type->hash(element));
@@ -270,6 +320,16 @@ uint64_t elementHash(const BobElementType* type, const void* element)
 extern "C" {
 
 BobClass bobTableClass = {nullptr, nullptr, 0, destroyTable, nullptr, 0, 0, nullptr};
+
+uint64_t bobHashWord(uint64_t word)
+{
+    return hashWord(word);
+}
+
+uint64_t bobHashCombine(uint64_t hash, uint64_t value)
+{
+    return foldedProduct(hash ^ hashKeys.first, value ^ hashKeys.second);
+}
 
 void* bobTableAt(void* object, const void* key)
 {

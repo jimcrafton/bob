@@ -270,11 +270,8 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::printString:
         return printString(emitAs(receiver, send.operandType), send.operandType);
-    case SendKind::hashValue: {
-        // Spread over all the bits, as programs will take the lowest ones.
-        llvm::Value* mixed = builder_.CreateMul(valueHash(emitAs(receiver, send.operandType), send.operandType), builder_.getInt64(0x9E3779B97F4A7C15ull));
-        return builder_.CreateXor(mixed, builder_.CreateLShr(mixed, builder_.getInt64(32)));
-    }
+    case SendKind::hashValue:
+        return hashWord(valueHash(emitAs(receiver, send.operandType), send.operandType));
     case SendKind::charValue:
         return emitAs(receiver, send.operandType);
     case SendKind::charFromValue: {

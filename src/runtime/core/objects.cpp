@@ -150,12 +150,30 @@ void stopCountingAtLimit(BobObjectHeader* header, uint32_t before)
     }
 }
 
-void freeObject(BobObjectHeader* header)
+void countGone(BobObjectHeader* header)
 {
     BobClass* cls = header->isa;
     uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
     countLive(-1, -static_cast<int64_t>(size));
+}
+
+void freeObject(BobObjectHeader* header)
+{
+    countGone(header);
     bob::runtime::platformFree(header);
+}
+
+constexpr uint32_t weakReferenceLimit = 1u << 23;
+
+// `flag` is bobObjectDestroyed or bobObjectWeakStuck. An object with both is gone but keeps its memory, which
+// isn't a leak of the program's: whoever sets the second one takes it out of the count.
+void setFlagOfTheGone(BobObjectHeader* header, uint32_t flag)
+{
+    constexpr uint32_t both = bobObjectDestroyed | bobObjectWeakStuck;
+    const uint32_t before = atomic::fetchOr(flagsOf(header), flag);
+    if ((before & both) != both && ((before | flag) & both) == both) {
+        countGone(header);
+    }
 }
 
 BobMethodCache* cacheOf(BobClass* cls)
@@ -220,9 +238,7 @@ void bobPin(void* object)
     if ((atomic::fetchOr(flagsOf(header), bobObjectImmortal) & bobObjectImmortal) != 0) {
         return;
     }
-    BobClass* cls = header->isa;
-    uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
-    countLive(-1, -static_cast<int64_t>(size));
+    countGone(header);
 }
 
 // Once destroyed, an object's count stays 0: a `destroy` message that retains and
@@ -253,7 +269,7 @@ void bobRelease(void* object)
     // Hold the memory while destroying: the object's own fields may drop the
     // last weak reference to it.
     atomic::fetchAdd(flagsOf(header), bobWeakCountUnit);
-    atomic::fetchOr(flagsOf(header), bobObjectDestroyed);
+    setFlagOfTheGone(header, bobObjectDestroyed);
     BobClass* cls = header->isa;
     if (cls->destroy != nullptr) {
         cls->destroy(object);
@@ -263,8 +279,16 @@ void bobRelease(void* object)
 
 void bobWeakRetain(void* object)
 {
-    if (object != nullptr && (atomic::load(flagsOf(static_cast<BobObjectHeader*>(object))) & bobObjectImmortal) == 0) {
-        atomic::fetchAdd(flagsOf(static_cast<BobObjectHeader*>(object)), bobWeakCountUnit);
+    if (object == nullptr) {
+        return;
+    }
+    auto* header = static_cast<BobObjectHeader*>(object);
+    if ((atomic::load(flagsOf(header)) & (bobObjectImmortal | bobObjectWeakStuck)) != 0) {
+        return;
+    }
+    const uint32_t before = atomic::fetchAdd(flagsOf(header), bobWeakCountUnit);
+    if ((before >> bobWeakCountShift) >= weakReferenceLimit - 1) {
+        setFlagOfTheGone(header, bobObjectWeakStuck);
     }
 }
 
@@ -274,7 +298,7 @@ void bobWeakRelease(void* object)
         return;
     }
     auto* header = static_cast<BobObjectHeader*>(object);
-    if ((atomic::load(flagsOf(header)) & bobObjectImmortal) != 0) {
+    if ((atomic::load(flagsOf(header)) & (bobObjectImmortal | bobObjectWeakStuck)) != 0) {
         return;
     }
     uint32_t after = atomic::fetchAdd(flagsOf(header), 0u - bobWeakCountUnit) - bobWeakCountUnit;

@@ -466,7 +466,11 @@ private:
     llvm::Value* valuesEqual(llvm::Value* left, llvm::Value* right, const Type* type);
     // `i64 (ptr)`: a payload enum's hash, equal for values `=` finds equal.
     llvm::Function* payloadEnumHash(const Type* type);
+    // An i64, equal for equal values but for most types not mixed or seeded yet: hashWord does that, and
+    // combineHash as it adds an element or a payload.
     llvm::Value* valueHash(llvm::Value* value, const Type* type);
+    llvm::Value* hashWord(llvm::Value* word);
+    llvm::Value* combineHash(llvm::Value* hash, llvm::Value* value);
     llvm::Value* payloadEnumTag(llvm::Value* value);
 
     llvm::GlobalVariable* enumValues(const sema::EnumInfo* info);

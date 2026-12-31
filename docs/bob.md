@@ -1051,6 +1051,8 @@ a sort: { [x, y] return x > y; };             # the block says whether x goes be
 ```
 `sort` needs elements with a `<`: numbers, strings, or objects of a class that declares one. For anything else, say what the order is: `jobs sort: { [x, y] return x rank < y rank; };`. Both change the array they're sent to, and elements that compare equal may change places. Fixed arrays and slices have them too. The block shouldn't use the array that's being sorted: its variable is empty until the sort ends.
 
+**Dictionaries, hashtables and sets have no fixed order.** `for x in s`, `keys`, `values` and `keysDo:` may give the same elements in another order the next time the program runs, on purpose (Part 14). When the order matters, sort first: `names := d keys; names sort;`. An enum set is the exception: it goes by the enum's order. To repeat a run exactly, for example to look into a bug, set the environment variable `BOB_HASH_SEED` to a number.
+
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
 
 ### What is copy-on-write, and when does a copy actually happen?
@@ -1460,7 +1462,7 @@ Watch the other direction: a plain `Point` compared with a `Pixel` at the same p
 
 Tuples compare element by element, and can be keys when every element can be compared.
 
-What can be a key also answers `hash`, a `uint64`: `name hash`, `42 hash`, `(Token word: "x") hash`. Equal values have equal hashes. Use it for structures of your own, and **don't save it**: the number may differ the next time the program runs.
+What can be a key also answers `hash`, a `uint64`: `name hash`, `42 hash`, `(Token word: "x") hash`. Equal values have equal hashes. Use it for structures of your own, and **don't save it**: the number differs from one run to the next (Part 14). That goes for a constant too: `@[constant] H := "x" hash;` is worked out by the compiler, and isn't what `"x" hash` answers in the program.
 
 There's no way yet to give your own type its own `=` or hash for the containers to use. A class can have a message named `hash`, but it's an ordinary one, and no table sends it. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
 
@@ -2325,6 +2327,12 @@ Code outside `unsafe` can't corrupt memory, except by overflowing the stack of a
 - **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no variables all threads share (Part 12).
 
 A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
+
+### Can someone slow my program down by choosing its keys?
+Not in the usual way. A table is fast because its keys spread over its slots. If the hash of a key were public, someone who sends your program its keys (the fields of a request, the names in a file) could pick thousands that all land in one slot, and each lookup would walk past all of them. So bob makes its hashes with a **seed**, a random number that each run of a program picks as it starts. Dictionaries, hashtables, sets and `hash` all use it. That's why tables have no fixed order.
+
+- **`BOB_HASH_SEED=7`** in the environment gives the seed, so that a run can be repeated exactly. It takes a whole number from 0 to 18446744073709551615. With anything else the program says so on standard error and picks its own. Don't set it where others choose the keys.
+- **Compile-time code and freestanding programs have a fixed seed.** The compiler's, so that building twice gives the same program. A freestanding program has nowhere to get a random number from, so don't let strangers choose its keys.
 
 ### What does `unsafe` unlock?
 `unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:

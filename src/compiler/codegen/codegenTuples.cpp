@@ -93,8 +93,7 @@ llvm::Function* Generator::tupleHash(const Type* type)
     for (const sema::FieldInfo& field : type->record->fields) {
         llvm::Value* element = builder_.CreateLoad(llvmType(field.type),
                                                    builder_.CreateStructGEP(layout, function->getArg(0), recordSlot(type->record, field.index)));
-        llvm::Value* mixed = builder_.CreateMul(builder_.CreateXor(hash, valueHash(element, field.type)), builder_.getInt64(0x9E3779B97F4A7C15ull));
-        hash = builder_.CreateXor(mixed, builder_.CreateLShr(mixed, builder_.getInt64(29)));
+        hash = combineHash(hash, valueHash(element, field.type));
     }
     builder_.CreateRet(hash);
     function_ = savedFunction;
