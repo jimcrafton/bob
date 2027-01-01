@@ -18,10 +18,12 @@ running a process ([tooling.md](tooling.md#editors-and-ides-bobtooling)); it get
 - Answer: `{"id": 7, "result": ...}` or `{"id": 7, "error": {"code": "serve.unknownDocument", "message": "..."}}`.
 - Notification from the client: a request without `id` (no answer). `open`, `change` and `close` are normally sent
   this way.
-- Notification from the server: `{"method": "diagnostics", "params": {...}}`.
+- Notification from the server: `{"method": "diagnostics", "params": {...}}`, and `{"method": "error", "params": {"code",
+  "message"}}` for a line that isn't JSON or a notification that failed.
 
-Requests are handled in order on one thread. While a request runs, newer `change`s for the same document replace older
-ones that are still queued, so typing fast analyzes only the latest text.
+Requests are handled in order on one thread. An `open` or `change` that already has a newer `open`, `change` or `close` of
+the same document queued behind it is applied without its diagnostics being pushed. Nothing is analyzed until something
+asks, so typing fast analyzes only the latest text. A queued message that will be refused doesn't count as a newer one.
 
 ## Positions
 A position is `{"line": 3, "column": 5}`, 1-based, columns counted in code points (as `SourceFile::lineColumn` and
@@ -51,7 +53,14 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 
 **Options** (`initialize` sets the defaults; `open` may override them per document):
 `modulePaths` (array of folders, searched after the document's own folder, as `--module-path=`), `profile`
-(`"hosted"`, `"freestanding"`, `"uefi"`), `entry` (as `--entry=`), `reflectMax`, `contracts` (`"on"`/`"off"`).
+(`"hosted"`, `"freestanding"`, `"uefi"`), `entry` (as `--entry=`), `reflectMax` (`"none"`, `"identity"`, `"introspect"`
+or `"invoke"`, as `--reflect-max=`), `contracts` (`"on"`/`"off"`). An option that is left out keeps its default. The
+first defaults are what `bobc --serve` was started with: `--module-path=`, `--profile=`, `--entry=`, `--reflect-max=`
+and `--contracts=`.
+
+There is no option for the target. A document is read for the system of the platform folder it's in
+(`platform/linux/…`), else for the one `bobc` runs on: `Target` answers for that system, and imports are looked for in
+its platform folders ([tooling.md](tooling.md#the-contract), "Platforms").
 
 **Diagnostics**: `{"path", "version", "diagnostics": [...]}`, each `{"range", "severity": "error" | "warning" |
 "note", "code", "message", "fixes": [{"range", "text"}...]}`. `version` is the document version they were computed
@@ -62,7 +71,9 @@ and for each open document that imports one being opened, changed or closed (bel
 `namespace`, `class`, `protocol`, `record`, `enum`, `member` (an enum member), `type` (an alias or handle),
 `extends`, `field`, `message`, `section` (`public { }` / `readable { }` / `private { }` field groups and unit sections), `generic` (a
 generic block, named by its blanks: `[T: type]`) and in it `requires` (named by its blank). `detail` is a
-field's type or a message's result, as written. `version` is the document version the outline describes.
+field's type or a message's result, as written; also a class's superclass, an enum's storage type, a member's payload
+type, an alias's type, an import's version and, for the `unit`, `program`, `module`, `lib` or `fragment`. `version` is the
+document version the outline describes.
 
 **Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
 a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` mean the same as in the outline.
@@ -110,7 +121,8 @@ constant. A declaration in an imported module points into the module's source wh
   `bob:core/scalar.bob` (`bob:core/containers.bob` for `sort` and `sort:`). Ask `source` for the text and show it read-only; don't `open` it.
 - The source is the `source:` its `.bobi` records. bobc writes that, absolute, in every interface since 2026-12-21:
   `@[interface: "...", depends: "...", source: "C:\\work\\tiles.bob", ...]`. It is not part of the fingerprint.
-- Else it is `<module>.bob` in the importer's folder or a module path.
+- Else it is `<module>.bob` in the importer's folder or a module path, their platform folders first.
+- The name in an `import` gives the start of the module's `.bobi`.
 - The declaration is matched by its path of names (class, then message or field), sections skipped. An open document's
   current text is used over the file.
 
@@ -121,7 +133,9 @@ write) and passed in `AnalyzeOptions::interfaces`.
   are analyzed again and their diagnostics pushed. That includes one whose `import` wasn't found before.
 - On close they go back to the `.bobi`.
 - Modules that import each other don't see each other's open text: each reads the other's `.bobi`, or doesn't find it.
-- Of two open documents with the same module name, the one whose path sorts last is imported.
+- Of two open documents with the same module name, the one in the platform folder that fits the importer best is
+  imported, and of two that fit equally the one whose path sorts last. One in another system's platform folder isn't
+  imported at all.
 - A unit whose interface can't be written leaves its importers on the `.bobi`.
 
 **Complete** at a position, filtered by the word typed so far (`range`, which a chosen `name` replaces):
@@ -175,16 +189,19 @@ location: bob reports notes as diagnostics of their own, not attached to an erro
 is the old format. The driver's own errors (`bobc: error: input file ... not found`) stay text.
 
 **Hover** text is plain, one or more lines: the declaration's kind and signature with its type
-(`local count: int32`, `msg Shape>>area -> float64`, `class Rectangle : Shape`, `generic class Vector [T: type]`), and for a send how it is dispatched
-(`static call`, `itable slot 2`, ...).
+(`local count: int32`, `msg Shape>>area -> real64`, `class Rectangle : Shape`, `generic class Vector [T: type]`), and for a send how it is dispatched:
+its `SendKind`'s name, and the slot when it has one (`directMethodCall`, `vtableCall, slot 2`, ...). Where nothing is named it's the
+type of the innermost expression there (`type int32`).
 
 ## Errors
 `serve.parse` (a line that isn't JSON), `serve.request` (a missing or wrong param), `serve.unknownMethod`,
-`serve.unknownDocument` (a path that wasn't opened). An error never ends the server.
+`serve.unknownDocument` (a path that wasn't opened), `serve.unknownSource` (`source` for a path that isn't part of bob) and
+`serve.internal` (an exception, its text as the message: a bug in bob). An error never ends the server. One that has no
+request `id` to answer is sent as an `error` notification.
 
 Numbers are checked, not rounded or cut off: `line` and `column` are whole numbers from 1 to 4294967295 (a place past the
 end of the text is no error), and `version` is a whole number from -9007199254740991 to 9007199254740991, 0 when it's
-missing. Anything else is `serve.request`, and an `open` or `change` refused for it changes nothing.
+missing or isn't a number at all. Anything else is `serve.request`, and an `open` or `change` refused for it changes nothing.
 
 ## Not yet
 - Dispatch and effects views (B-5).

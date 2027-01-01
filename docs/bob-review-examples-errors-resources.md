@@ -1,5 +1,7 @@
 # bob review: examples and test programs — error handling, resources, constants
 
+> **2027-01-01.** `docs/roadmap.md` took this review's recommendations, cited there as ER §n, into phases 14 (the fixes and the missing tests), 18 (`destroy` and `defer`), 20 (errors), 21 (owned COM objects and handles) and 22 (the freestanding programs). All five are built. Task cancellation (§4.5) is in the roadmap's backlog, not built. The text below is as written.
+
 First reviewed at `0c5d08e` (2026-12-09, "phase gap 4 done"). **Re-checked at `f02dcf8` (2026-12-10, "phase 13 part 5-6 done").** Checked against `docs/semantics.md` as it now stands: phase 12 failures (`fail`, `ifFailed:`, `error { }` sections, async failures, contract failures), P12-19 COM via bobimport, P12-20 bob DLLs, and phase 13 payload enums.
 
 **What changed since `0c5d08e`:** phase 13 (payload enums, parts 1–6) landed. None of the reviewed files changed: `examples/`, `src/import`, `boot/`, `uefi/`, `io/`, `traces/` and the `run/` programs cited below are identical. So every finding below still stands as written. Phase 13 adds three things to the review, each marked **[new at f02dcf8]**:

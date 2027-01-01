@@ -1,6 +1,8 @@
 # Building bob
 
 ## Requirements
+On Windows; [Linux](#linux) and [macOS](#macos) have their own.
+
 | Tool | Used for | Where it's found |
 |---|---|---|
 | Visual Studio 2026 (MSVC `cl`, MASM `ml64`) | building the compiler, runtime and tests | VS developer environment (`vcvars64.bat`) |
@@ -20,6 +22,8 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 | `x64-release` | RelWithDebInfo | `D:/code/LLVM-23.1.2` |
 | `x64-tooling-debug` | Debug | none: [only the tooling libraries](#only-the-tooling-libraries) |
 | `x64-tooling-release` | RelWithDebInfo | none |
+| `mac-debug` | Debug | `/opt/homebrew/opt/llvm`: [macOS](#macos) |
+| `mac-release` | RelWithDebInfo | `/opt/homebrew/opt/llvm` |
 
 ### Building LLVM
 This makes a Release LLVM with only what bob's build and tests use. It takes about 15 minutes with 24 processors. From a VS developer prompt, in an
@@ -50,7 +54,7 @@ For example `setx BOB_LLVM_DEBUG_ROOT C:\code\LLVM-23.1.2_debug`, then open a ne
 ### LLVM and the MSVC version
 LLVM must be built by the same MSVC version that builds bob. Visual Studio updates the compiler on its own, and an update can change how C++ classes are laid out: after the update from MSVC 14.51 to 14.52, an LLVM built by 14.51 crashed `bobc` on every program, inside LLVM (`BasicBlock::getParent` while naming an instruction).
 
-To catch this, configuring bob builds and runs `cmake/llvmAbiCheck.cpp` against the LLVM libraries (`cmake/checkLlvmAbi.cmake`). It creates a function, adds a named instruction and reads its parent block back. If that fails, configuration stops; rebuild LLVM with the current Visual Studio and configure again. The check runs again only when the LLVM root, the compiler version or the build type changes. `-DBOB_CHECK_LLVM_ABI=OFF` skips it.
+To catch this, configuring bob builds and runs `cmake/llvmAbiCheck.cpp` against the LLVM libraries (`cmake/checkLlvmAbi.cmake`). It creates a function, adds a named instruction and reads its parent block back. If that fails, configuration stops; rebuild LLVM with the current Visual Studio and configure again. The check runs again only when the LLVM root, the compiler version or the build type changes. `-DBOB_CHECK_LLVM_ABI=OFF` skips it. Only a build with MSVC makes the check.
 
 To see which compiler built an LLVM, look at the `CMAKE_CXX_COMPILER` path (it names the MSVC version, e.g. `MSVC/14.51.36231`) in `CMakeFiles/<cmake version>/CMakeCXXCompiler.cmake` in the LLVM build folder, and compare it with `cl` in a developer prompt.
 
@@ -109,7 +113,7 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   needs a release build of `bobc`, and `opt` from the LLVM that build uses. Run it after changing `core/tasks.cpp`,
   `waiting.cpp`, `locks.cpp`, `executors.cpp`, `threadLocals.cpp`, `pageHeap.cpp` or `linuxThreads.cpp`: once takes about 40 seconds.
 
-- **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
+- **Programs for Linux: `bobc --target=linux`.** `bobc` itself runs on Windows and macOS, not on Linux yet. It writes ELF objects and
   static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
   x86-64 Linux with glibc 2.34 or later, WSL included:
   ```text
@@ -135,15 +139,15 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   distribution, at `-O0` and `-O2` (`RunLinuxProgram`), and `io.bob` (`LinuxProgram`). It uses the release runtime above, or the one in CMake's
   `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
   is older than its sources: build it again. A program that calls Windows has its Linux version in
-  `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
-  `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
+  `tests/programs/runLinux`, under the same name. Every `run` program runs there, in one version or the other.
+  `LinuxDebugInfo` checks the DWARF of `-g` with `llvm-dwarfdump`, looked for in the LLVM installation, and
   `LinuxDebugger` runs `-g` programs under `gdb` and `lldb` in WSL (`sudo apt install gdb lldb`), and skips the one that isn't
   there. CMake's `BOB_TEST_GDB` and `BOB_TEST_LLDB` name others.
 
-The compiler, the runtime for Windows and `bobTests` still need MSVC. [porting.md](porting.md#linux-port-status) says how far the port is.
+The compiler and `bobTests` don't build on Linux yet: they need MSVC on Windows, or clang on [macOS](#macos). [porting.md](porting.md#linux-port-status) says how far the port is.
 
 ## macOS
-bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos-port.md`). It needs Xcode's command line tools, CMake 3.30 or later, and `brew install llvm lld ninja`. LLVM comes from `/opt/homebrew/opt/llvm`, or from `BOB_LLVM_ROOT` in the environment (`BOB_LLVM_DEBUG_ROOT` for a debug build; the same LLVM does for both here).
+`bobc` runs on macOS 14.4 or later on Apple silicon, and makes programs for it: the port's tasks, MX-01 to MX-11, are done (`bob-proposal-macos-port.md`; [porting.md](porting.md#34-macos-arm64) has what differs from Windows). It needs Xcode's command line tools, CMake 3.30 or later, and `brew install llvm lld ninja`. LLVM comes from `/opt/homebrew/opt/llvm`, or from `BOB_LLVM_ROOT` in the environment (`BOB_LLVM_DEBUG_ROOT` for a debug build; the same LLVM does for both here).
 
 - **`bobc`, `bobimport` and `bobTests`**, with the runtime beside them (presets `mac-release` and `mac-debug`):
   ```text
@@ -151,13 +155,14 @@ bob is being ported to macOS 14.4 or later on Apple silicon (`bob-proposal-macos
   out/build/mac-release/bin/bobTests
   out/build/mac-release/bin/bobc hello.bob && ./hello
   ```
-  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). Libraries (`--dll`, `--dll=bob`) are `.dylib` files; semantics.md, "bob DLLs", has what differs from Windows. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`.
+  `bobTests` skips what needs Windows, x86-64 or a later step, and says which. The `run` programs that call the system have their macOS versions in `tests/programs/runMacos`, or in `runLinux` when one version does for both; the two that need x86-64 are in `notOnMacos` in `tests/runProgramTests.cpp`. A build folder from before it built there needs `-DBOB_BUILD_TESTS=ON` once. The benchmarks are for Windows only. `-g` needs `dsymutil`, from the command line tools ([debugging.md](debugging.md)). Libraries (`--dll`, `--dll=bob`) are `.dylib` files; semantics.md, "bob DLLs", has what differs from Windows. For the whole test of C signatures: `BOB_C_SIGNATURES=10000 out/build/mac-release/bin/bobTests --gtest_filter='*AgreeWithClang*'`; `BOB_C_SEED` gives it other signatures.
+- **Other systems from a Mac.** `bobc --target=linux -c` and `--target=windows -c` write objects there, and so do `--profile=uefi -c` and `--profile=freestanding -c`. Linking them needs that system's runtime in `--runtime-dir=`, which the Mac build doesn't make: the freestanding one, `bobrtFreestanding.lib`, is built with MSVC only.
 - **The tooling libraries and `bobToolingTests`:**
   ```text
   cmake -S . -B out/build/mac-tooling -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOB_TOOLING_ONLY=ON
   cmake --build out/build/mac-tooling && out/build/mac-tooling/bin/bobToolingTests
   ```
-- **The runtime for macOS programs**, in `src/runtime/macos`. It's built with `bobc` too; this is for its tests. It makes `libbobrt.a` and `libSystem.tbd`, a stub that stands in for the SDK's in a link, in `out/build/macos-release/lib`. Its tests are the Linux runtime's, with macOS's answers where the two differ:
+- **The runtime for macOS programs**, in `src/runtime/macos`. It's built with `bobc` too; this is for its tests. It makes `libbobrt.a`, `libbobrt.dylib`, `libbobrtImage.a` and `libSystem.tbd`, a stub that stands in for the SDK's in a link, in `out/build/macos-release/lib`. Its tests are the Linux runtime's, with macOS's answers where the two differ:
   ```text
   cd src/runtime/macos && cmake --preset macos-release && cmake --build --preset macos-release
   ctest --test-dir ../../../out/build/macos-release --output-on-failure
@@ -209,6 +214,8 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 | `bobToolingTests.exe` | the tests of `bob::tooling` alone, which are in `bobTests` too. It runs them on copies of the three libraries compiled with the checked STL (`_MSVC_STL_HARDENING=1`), so an index past the end stops the test. The libraries themselves are never built that way: a failed check can't be caught |
 | `bobBench.exe`, `bench/*.exe` | bob vs C++ benchmarks and their C++ counterparts (`docs/benchmarks.md`) |
 
+These are the Windows build's. The macOS build has `bobc`, `bobimport`, `bobTests` and `bobToolingTests` without `.exe`, and for the runtime `libbobrt.a`, `libbobrt.dylib`, `libbobrtImage.a`, `libbobrtHosted.a` and `libSystem.tbd`. It has no freestanding runtime and no benchmarks.
+
 `bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`. Programs that import from `kernel32` themselves link with the generated one too, so don't take a function out of `kernel32.def` when the runtime stops using it (`LoadLibraryW` is there only for them).
 
 ## Using bobc on bob source
@@ -250,6 +257,8 @@ bobc --dump-ast prog.bob           # syntax tree, text
 bobc --dump-ast=json prog.bob      # syntax tree, JSON (see docs/tooling.md)
 bobc --version                     # bobc's version, then the id of its front end
 ```
+The file names are Windows'. For Linux and macOS a program has no extension, an object is `prog.o`, a module's library is `libgeometry.a`, and a macOS DLL is `libmathlib.dylib`. `.def` files and `--subsystem=windows` are for Windows only. `--cpu=v2` to `v4` are levels of x86-64, so not for macOS; `native` is the processor `bobc` runs on, so only for a target that has it.
+
 A `module` or `lib` unit builds into a static library plus its interface. Build the modules first, then the program that imports them:
 ```text
 bobc geometry.bob                  # → geometry.lib + geometry.bobi
@@ -286,7 +295,7 @@ bobc --make -v app.bob                       # or --verbose: say what is compile
 - **bob DLLs.** A module last built with `--dll=bob` (its `.bobi` says so) is out of date for the same reasons, and `--make` builds it as a DLL again, with the program's options. The first time, build it with `--dll=bob` yourself: `--make` makes a static library of a module that has no `.bobi` yet. It doesn't know about `.obj` or `.lib` files you gave on that command line, so build such a DLL yourself. After switching a module between a static library and a DLL, use `--build-all` once: modules that import it were compiled for the other kind, and don't link (`undefined symbol: class.…`).
 - **Without source.** `--make` can't rebuild a module that has only an interface. When another `bobc` built it, the import is the warning `sema.otherCompiler`, with `--make` or without: get a copy of the library built by this version.
 - **Parallel.** A module compiles as soon as the interfaces of everything it imports are written, which is before their code is generated: a module that another waits for writes its `.bobi` right after its analysis. So even modules that each import the one before overlap. When only one module can start and others wait for it, `bobc` works out its interface in its own process, where it has already read those of the modules before it, and a child then compiles the code. A module with compile-time code is always left to its child. Two kinds wait for their imports' code as well: a module whose compile-time code runs some of it, and a bob DLL, which links it. An interrupted build leaves a `.bobi` with no `.lib`, which counts as not built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
-- **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces`, `--warnings-as-errors` and toolchain options. `--warnings-as-errors` counts as a build option, so a module that was built without it is compiled again and its warnings show. `--subsystem`, `--dll` and `-c` apply only to the input.
+- **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--target`, `--reflect-max`, `--contracts`, `--error-traces`, `--warnings-as-errors`, `--verify-ir` and toolchain options. `--warnings-as-errors` counts as a build option, so a module that was built without it is compiled again and its warnings show. `--subsystem`, `--dll` and `-c` apply only to the input.
 - **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
 - **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
 
@@ -298,6 +307,8 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 ## Test programs
 `tests/programs/run/*.bob` are compiled and run by `bobTests` at `-O0` and `-O2`. Each declares its outcome in header comments: `# expect-exit: <code>` and optionally `# expect-stderr: <text>`. Every program must also exit without a leak report, unless its expected stderr is the leak report itself. To add a test, drop in a new file. No other registration is needed. Programs assert with `check that: cond;`: a false check traps with its condition and location (`bob: check failed in 'main:': … (file.bob:12:13)`), so the test fails with exit 101 and says which check.
+
+Table hashes have a new seed in each run (`semantics.md`, "The seed of the hashes"), so a test that fails only now and then may depend on the order of a table. `BOB_HASH_SEED=<n>` in the environment gives the seed: try some numbers until one repeats the failure.
 
 `Freestanding.UefiHelloBootsUnderQemu` builds `tests/programs/uefi/uefiHello.bob` (and the module it imports, `tests/programs/boot/pcBoot.bob`) with `--profile=uefi` and boots it under QEMU with OVMF. It looks for `qemu-system-x86_64` on PATH, then in `C:\Program Files\qemu`, and for `share\edk2-x86_64-code.fd` next to it. Without them the test is skipped. QEMU is optional: install it from qemu.org (the Windows build ships the edk2 firmware).
 
@@ -352,6 +363,14 @@ out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\r
 - **On macOS** the preset is `macos-fuzz`, with Homebrew's clang, as Xcode's has no libFuzzer. It looks for leaks only with `ASAN_OPTIONS=detect_leaks=1`. `ulimit -s 65520` is the most there. In a folder with a space in its name, start it by a path without one, or `-fork` does nothing. Look at its last line, as its exit code can be 0 after a finding.
 - **On Linux** the preset is `linux-fuzz`, with `clang`; it adds LeakSanitizer and UndefinedBehaviorSanitizer. Run
   `ulimit -s 65536` first, because the sanitizers' stack frames are large. `tools/check.py` has the whole command.
+
+Two more, which `tools/check.py` doesn't run:
+- **`tools/serveFuzz.py`** drives a real `bobc --serve` with valid requests and malformed ones mixed: the server mustn't
+  die, every line it writes is one JSON object, every request with an `id` gets its answer, and a valid request after a
+  malformed one still does. `python3 tools/serveFuzz.py --bobc out/build/mac-release/bin/bobc`; `--seed`, `--messages` and
+  `--iterations` repeat or lengthen a run.
+- **`tests/runtimeFuzz/containerFuzz.cpp`** is a libFuzzer target over the runtime's arrays and tables, checked against
+  `std::vector` and `std::map`. No CMake project builds it yet.
 
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:

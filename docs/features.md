@@ -60,6 +60,9 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 - **Overflow, bounds, division and narrowing are checked,** and checks that can't fail are removed. Wrapping and saturating arithmetic are there if you ask. [Overflow](bob.md#what-happens-on-integer-overflow)
 - **Error-return traces** show where a failure started and what it passed through. [Traces](bob.md#what-is-an-error-return-trace)
 - **`unsafe`** marks raw pointers, C calls and casts. [Safety](bob.md#part-14-safety-and-unsafe)
+- **Warnings** for a variable nothing reads, and for a block that holds `self` while `self` holds it; a constant expression that can only trap is an error. `--warnings-as-errors` makes warnings errors. [Diagnostics](bob.md#how-do-i-read-bobs-diagnostics-and-error-codes)
+- **Stack overflow is a trap** on Linux and macOS; on Windows it ends the process, and isn't a trap yet. [Traps](bob.md#what-is-a-trap-and-what-happens-when-one-fires)
+- **Hash tables are seeded** anew for each run of a hosted program, so chosen keys can't slow a program down. [Keys](bob.md#can-someone-slow-my-program-down-by-choosing-its-keys)
 
 ## Concurrency
 - **Tasks,** task pools, structured groups and timeouts. No `async`/`await` colouring. [Tasks](bob.md#part-12-concurrency)
@@ -76,7 +79,8 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 - **Modules** in the style of Object Pascal's units: an interface, an implementation, compiled separately. No headers. [Modules](bob.md#part-3-program-structure)
 - **`bobc --make`** builds a program and every module it needs, in parallel, and only what's out of date. [Make mode](building.md#make-mode)
 - **Static libraries, C DLLs and bob DLLs,** with a check that a new DLL still fits old programs. [New versions](bob.md#what-happens-when-i-ship-a-new-version-of-a-bob-dll)
-- **Small programs:** on Windows, no C runtime: a program needs only `kernel32.dll`. On Linux, glibc is linked only as the way into the OS.
+- **Code for several systems:** `Target` says what a program is built for, a condition the compiler can decide leaves no code for the other side, and a module can have a version for each system in `platform/` folders. `bobc --check-targets=windows,linux` checks a program for each system without building it. [Several systems](bob.md#how-do-i-write-code-for-several-systems)
+- **Small programs:** on Windows, no C runtime: a program needs only `kernel32.dll`. On Linux, glibc is linked only as the way into the OS, and on macOS libSystem is.
 
 ## Working with C and Windows
 - **Calls to and from C,** function pointers and callbacks, unions and bit-fields. [C functions](bob.md#how-do-i-call-c-functions-how-do-i-pass-a-c-function-pointer)
@@ -89,7 +93,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 - **A boot loader and a small kernel,** both in bob, are in the tests and boot in QEMU. [boot.md](boot.md)
 
 ## Tools
-- **Debugging** with WinDbg: lines, variables, and bob's types shown properly. [debugging.md](debugging.md)
+- **Debugging** with WinDbg on Windows, `gdb` and `lldb` on Linux, and `lldb` on macOS: lines, variables, and bob's types shown properly. [debugging.md](debugging.md)
 - **For editors:** a C++ library, and `bobc --serve` with JSON, for problems, completion, hover, references and rename. [tooling.md](tooling.md), [serve.md](serve.md)
 - **A linter,** and errors that suggest a fix `bobc --fix` can apply. [Linter](bob.md#is-there-a-linter)
 - **A Python module** for reading and analyzing bob code. [python.md](python.md)
@@ -100,8 +104,8 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 |---|---|
 | Windows x64 | complete; `bobc` itself runs here |
 | UEFI, and bare x86-64 | built; no threads (a task runs in place) and no thread-local values |
-| Linux x86-64 | **partly:** programs built on Windows with `--target=linux` run. [Linux port status](porting.md#linux-port-status) |
-| macOS on Apple silicon | **partly:** `bobc` runs there and makes programs. [What's missing](porting.md#34-macos-arm64) |
+| Linux x86-64 | **partly:** programs built on Windows with `--target=linux` run, threads, C calls and `-g` included. `bobc` itself doesn't run on Linux yet, and `--dll`, `Library load:` and `@[links:]` are refused. [Linux port status](porting.md#linux-port-status) |
+| macOS on Apple silicon (arm64, macOS 14.4 or later) | built: `bobc` runs there and makes programs, static libraries, C libraries and bob libraries (`.dylib`), with `-g`. What needs x86-64 or Windows is a compile error. [macOS port status](porting.md#macos-port-status) |
 | Android, ARM and RISC-V boards | not built; [porting.md](porting.md) has sketches |
 
 ## Not built yet
@@ -110,4 +114,5 @@ The ones people ask about first. The book has [the longer list](bob.md#g-whats-n
 - Format specifiers for numbers, and turning strings into numbers
 - Generating code from `meta`
 - Cancelling tasks, and timers
-- Debugging, DLLs and full C calls on Linux
+- On Linux: `bobc` itself, bob and C libraries as `.so` files with `Library load:`, and `@[links:]`
+- Stack overflow as a trap on Windows

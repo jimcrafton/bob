@@ -1,6 +1,6 @@
 # bob grammar (as implemented)
 
-This is the grammar the `bobSyntax` parser accepts, as of 2026-12-29. `docs/design.md` §3–§4 says *why*; this file says *exactly what parses*. Notation: `[x]` optional, `{x}` zero or more, `|` alternatives, `'x'` literal token.
+This is the grammar the `bobSyntax` parser accepts, as of 2027-01-01. `docs/design.md` §3–§4 says *why*; this file says *exactly what parses*. Notation: `[x]` optional, `{x}` zero or more, `|` alternatives, `'x'` literal token.
 
 ## Lexical structure
 
@@ -21,7 +21,7 @@ This is the grammar the `bobSyntax` parser accepts, as of 2026-12-29. `docs/desi
 
 **Reserved words** (never identifiers): `return fail defer self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
-**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public readable private msg generic requires`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
+**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use interface implementation namespace class record enum type extends inherits implements public readable private msg generic requires`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
@@ -35,7 +35,7 @@ use         = 'use' [identifier ':='] qualifiedName ['{' identifier {',' identif
 version     = versionLiteral | realLiteral | integerLiteral
 qualifiedName = identifier {'.' identifier}
 ```
-A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
+A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests. Anything after the unit's closing `}` is `parse.trailingTokens`.
 
 **`import` brings a module in; `use` only shortens names** (design §11.5a, D8.3). `import x;` loads the compiled module `x` (its `.bobi`), and nothing else does. `use` never loads anything: it opens a namespace that is already there, from an import or from the unit itself.
 
@@ -43,7 +43,8 @@ A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 
 ## Items (unit and namespace level)
 ```text
-item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | generic | message | statement )
+item        = [attributes] ( section | namespace | class | record | enum | typeAlias | extends | generic | message | statement )
+section     = ('interface' | 'implementation') '{' {item} '}'     # a module's sections: UnitSection (isInterface)
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName [typeArguments]] ['implements' typeName [typeArguments] {',' typeName [typeArguments]}]
               '{' {classMember} '}'
@@ -55,11 +56,13 @@ extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[at
 enum        = 'enum' declName '{' {enumMember} '}'
 enumMember  = identifier [':=' expression] ';' | keywordPart type ';'   # `red := 1;` or a payload member `number: int64;`
 typeAlias   = 'type' declName ':=' type ['inherits' typeName] ';'   # a handle's base: `opaque inherits HGDIOBJ`
-declName    = identifier [':' type] | keywordSelector type      # `PciClass : uint8` or `PciClass: uint8`
+declName    = identifier [':' typeTerm] | keywordSelector typeTerm   # `PciClass : uint8` or `PciClass: uint8`
 field       = [attributes] keywordPart type [':=' expression] ';'
 keywordPart = keywordSelector | identifier ':'
 ```
 A `msg` at unit level is the unit's own message (design §3.6, D6), a `MessageDecl` in the unit's (or its section's) items. In a namespace it parses the same way and the analyzer rejects it (`sema.invalidNamespace`). In a fragment (no header) it's `parse.messageOutsideClass`.
+
+`interface` and `implementation` are special only directly before `{` at the start of an item. The parser takes a section wherever an item may stand; the analyzer says where one is allowed (`sema.nestedSection` for one inside another).
 
 ## Generic blocks (docs/bob-proposal-generics.md)
 ```text
@@ -149,10 +152,11 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **`defer { … }` and `defer ifFailed { [e] … }`** parse into a `DeferStmt` whose `block` is a `BlockLiteral` and whose `onFailure` says whether `ifFailed` was written. `defer` is reserved (phase 18); `ifFailed` is read as part of the statement only right after `defer` and before `{`, so it stays an ordinary name elsewhere. A `defer` without its braced body is `parse.deferBody`. A plain `defer` with a parameter, or a `defer ifFailed` with more than one, is `parse.deferParameters`. The analyzer checks the rest (docs/semantics.md, "defer").
 - `self := v;` is an assignment too; only a `@[mutating]` message may use it (semantics.md).
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
+- `_ := e;` (P33-01) is an assignment too, with the `Identifier` `_` as its target. The analyzer reads it as working `e` out and letting the value go (semantics.md).
 - **Setter sends.** When the target is a unary send, `r count := v;` is the setter send. The parser makes it an `ExpressionStmt` holding a `KeywordSend` with receiver `r`, selector `count:=`, one part range covering `count :=`, and the argument `v`, so `r` is evaluated once. Any other target (`a + b := 3`, `p at: 1 := v`) is `parse.invalidAssignmentTarget`.
-- **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.)
+- **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.) A statement group with block parameters (`{ [a] … }` with no message after it) is `parse.groupWithParameters`.
 - **Patterns.** A statement starting with `[` is a destructuring only when the brackets hold nothing but identifiers, `label:` keywords and commas (at least one token), and `]` is followed by `:=`. Otherwise it's an expression statement. An array or tuple literal before `:=` that isn't a pattern (`[a, 1] := t;`) is `parse.invalidPattern`. `for [k, v] in pairs` takes a pattern in place of the variable; `ForStmt::variable` is empty then and `ForStmt::pattern` holds the `PatternElement`s.
-- **Forgotten `;`.** An identifier followed by `:=` at the start of a line is never consumed as a unary selector, so `x := 1` followed by `y := 2;` on the next line reports the missing `;` and continues. On the same line it's a setter's selector (`p count := 5`).
+- **Forgotten `;`.** An identifier followed by `:=` at the start of a line is never consumed as a unary selector, so `x := 1` followed by `y := 2;` on the next line reports the missing `;` (`parse.expectedSemicolon`) and continues. On the same line it's a setter's selector (`p count := 5`).
 
 ## Expressions
 ```text
@@ -174,7 +178,7 @@ interpolated = stringHead expression { stringMiddle expression } stringTail   # 
 block       = '{' [ '[' blockParam {',' blockParam} ']' ] statementList '}'
 blockParam  = identifier | keywordPart type                           # [i]   [i: int32]   [a, b]   [xs: array of: int32, n]
 array       = '[' [expression {',' expression} [',']] ']'
-            | '[' keywordPart expression { ',' keywordPart expression } [','] ']'   # TupleLiteral: [count: 3, name: "x"]
+            | '[' keywordPart expression { ',' keywordPart expression } ']'         # TupleLiteral: [count: 3, name: "x"]; no trailing comma
 ```
 - **A type message in parentheses** (P32-01): `(Box of: string) v: "x"`, `(set of: Perm) fromValue: 1`, `(Box of: int32?)`. After `(`, a possibly dotted name followed by `of:`, or `hashtable keys:`, is read twice: as a `type` and as an `expression`, each up to the `)`. There's no lookahead that could decide it, since `(box of: size)` is a message if `box` is a variable or a class with an `of:`.
   - Both fit: a `KeywordSend` with the type in `KeywordSend::type`. The analyzer sets `isType` if the name is a generic type or one of bob's own; until then it's a send.
@@ -217,7 +221,7 @@ typeTerm    = '[' type ']' ['?']                                  # grouping
             | constExpr                                             # constant: SIZE - 1, (SIZE + 1) * 2
 constExpr   = binaryExpr                                            # with '+', '-', '*', '/' or '%' outermost
 typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]   # after `of:` an element may be a constant, 'true' or 'false'
-blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: all or none
+blockParams = [keywordSelector] type { ',' [keywordSelector] type } # labels: all or none
 ```
 - **A tuple type starts with `tuple`** (2026-12-28), wherever one is written: `tuple [int32, string]`, `tuple [count: int32, name: string]`. Bare brackets in a type hold one thing to group, or a generic's list. A bare tuple type is `parse.tupleTypeWord`, with a fix-it; it's still read, so one `bobc --fix` converts a file. `tuple [int32]`, one part without a name, is `parse.tupleTypeParts`. `tuple` is only special directly before `[` in a type position. The node is a `TupleType`. Parentheses aren't allowed in types, only in a calculated constant.
 - **Brackets in types (the one bracket rule, D7).** Grouping brackets are for a type message that is another type message's argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or that comes before `?` (`[array of: int32]?`), and nowhere else. Anywhere else, grouping a type name, an optional, a block type or a type message is `parse.typeBrackets`, with fix-its that remove both brackets and the spaces just inside them: `[Point]?` → `Point?`, `x: [array of: int32]` → `x: array of: int32`, `cFunction { [pointer to: uint64] }` → `cFunction { pointer to: uint64 }`. Tuples aren't grouping and are left alone. The old `block { [T] }` result form is reported as that, not as this. Inside an old-form parameter (`nums:[array of: int32]`) the brackets were needed, so only `parse.oldParameter` is reported; once it's converted, a redundant pair inside shows up on the next run.
@@ -235,7 +239,7 @@ blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: al
 ## Attributes
 ```text
 attributes  = '@[' [attribute {',' attribute}] ']' { '@[' … ']' }
-attribute   = name [':' binaryExpr] | name '.' … keywordSelector binaryExpr      # static, align: 16, reflect.requires: invoke
+attribute   = name {'.' name} [':' binaryExpr]                       # static, align: 16, reflect.requires: invoke
 ```
 Attributes attach to the unit, items, class members, fields, statements (including groups), and parenthesised expressions.
 

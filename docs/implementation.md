@@ -71,19 +71,24 @@ The sequence is `Driver::runBobSource` in `src/compiler/driver/driver.cpp`. It r
 | 6 | Optimize and emit | `llvm::Module` | object file | `driver::emitObjectFile` |
 | 7 | Link, or archive | object, libraries, runtime | `.exe`, `.dll`, `.efi`; or `.lib` + `.bobi` | `driver::runLink`, `Driver::buildModule` |
 
+The diagram and the table use Windows' names. What differs for `--target=linux` and `--target=macos` is asked of `src/shared/target.h`: the object file is ELF or Mach-O (`area.o`), the linker is `ld.lld` or `ld64.lld`, the runtime is `libbobrt.a` with a stub that stands in for the system's libc or libSystem, the program is `area` without an extension, and a module's library is `libarea.a`.
+
 **Errors stop it between stages.** The parser and the analyzer always run to the end and report everything they find. The driver goes on to the next stage only if there were no errors, so the code generator never sees a wrong program.
 
 **`bobc --make`** adds a step in front: it finds the modules the unit imports, directly or not, and builds those that are out of date, in order. Each goes through the same stages, in `bobc` processes running side by side. See [building.md](building.md#make-mode).
 
+**`bobc --check-targets=`** builds nothing. It runs stages 1 to 4 on the unit and on the source of every module it imports, once for each system in the list, and compares the versions of a module in platform folders (`driver/targetCheck.cpp`, `semantic/versionCompare.cpp`).
+
 ### Inside the analyzer
 Stage 3 is the largest. `Analyzer::run` in `src/semantic/analyzer.cpp` does this, in order:
-1. **Load the core,** then the interfaces of imported modules.
+1. **Load the core,** then the interfaces of imported modules. Which file an `import` means, platform folders included, is decided in `moduleSearch.cpp`, for make mode and the tools too.
 2. **Collect the unit's own declarations,** then work out enums, named types, records and classes, and the messages of each. Bodies wait, so the order of declarations in a file doesn't matter.
-3. **Check bodies.** Each expression gets its type, and each send its implementation. A block's result is inferred here if it isn't declared (a message's never is), and generic classes are filled in as they're used.
+3. **Check bodies.** Each expression gets its type, and each send its implementation. A block's result is inferred here if it isn't declared (a message's never is), and generic classes are filled in as they're used. `Target`'s messages are constants (`analyzerTarget.cpp`), and a condition made of them is decided here: the side that isn't taken is still checked, but an error that only says "not on this target" is left out, and no code is generated for it (`analyzerDecided.cpp`).
 4. **Escape analysis** (`analyzerEscape.cpp`). For each message: may it keep `self` or a parameter after it returns? The answers are recomputed until nothing changes, so recursion works. An object that nothing keeps goes on the stack.
 5. **Effects** (`analyzerEffects.cpp`). Which messages may allocate or touch a reference count? This checks `@[noalloc]`. It also finds messages that can borrow all their references, which are then compiled without any counting.
+6. **Last checks,** which need everything before them: constant expressions that can only trap (`analyzerConstantTraps.cpp`), variables nobody reads (`analyzerUnused.cpp`), and blocks that hold `self` while `self` holds them (`analyzerKeptBlocks.cpp`).
 
-Steps 4 and 5 run only when there are no errors so far.
+Steps 4 to 6 run only when there are no errors so far.
 
 **Generics are done early.** `Vector of: int32` makes a copy of the generic class's syntax tree, filled in, with its own node ids. Everything after that sees an ordinary class (`analyzerGenerics.cpp`). [generics.md](generics.md#inside-the-bob-compiler) has the whole path, linker included, and compares it with C++, Swift and Rust.
 
@@ -142,11 +147,11 @@ statement: Return
 
 **5. LLVM IR,** `bobc --dump-llvm area.bob`. The same line, at `-O0`:
 ```llvm
-  %3 = call i32 @bob.area.Square.area(ptr %square2)
-  %4 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 %3, i32 6)
-  %5 = extractvalue { i32, i1 } %4, 0
-  %6 = extractvalue { i32, i1 } %4, 1
-  br i1 %6, label %trap, label %cont
+  %2 = call i32 @bob.area.Square.area(ptr %square2)
+  %3 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 %2, i32 6)
+  %4 = extractvalue { i32, i1 } %3, 0
+  %5 = extractvalue { i32, i1 } %3, 1
+  br i1 %5, label %trap, label %cont
 
 trap:
   call void @bobRuntimeTrap(i32 1)
@@ -154,7 +159,7 @@ trap:
 ```
 The message send is a plain call, and `+` is one instruction with an overflow check. `--dump-llvm` always shows the code before LLVM optimizes it.
 
-**6 and 7. Object file and link.** `bobc -v area.bob` prints the linker command: `lld-link /nodefaultlib /entry:bobStart … bobrt.lib kernel32.lib`. The program exits with 42.
+**6 and 7. Object file and link.** `bobc -v area.bob` prints the linker command: on Windows `lld-link /nodefaultlib /entry:bobStart … bobrt.lib kernel32.lib`, on macOS `ld64.lld -arch arm64 … libbobrt.a libSystem.tbd`. The program exits with 42.
 
 ### How a send is compiled
 Nearly everything in bob but control flow and assignment is a message send, so this is what performance depends on. For each send the analyzer picks the cheapest form that's correct:
@@ -191,15 +196,18 @@ An arrow means "uses". Each library is a folder in `src/`, and only `bobCompiler
 | Library | Folder | What it does |
 |---|---|---|
 | `bobSyntax` | `src/syntax` | Source text, diagnostics, lexer, parser, syntax tree, lint. The tree is lossless (the source can be rebuilt from the tokens) and tolerates errors (half-typed code still gives a tree). The parser is written by hand. |
-| `bobSemantic` | `src/semantic` | The analyzer, split by topic into `analyzer*.cpp`; types and layouts; the `SemanticModel`; reading and writing `.bobi` interfaces; `query.h`, a simpler view for tools. |
+| `bobSemantic` | `src/semantic` | The analyzer, split by topic into `analyzer*.cpp`; types and layouts; the `SemanticModel`; reading and writing `.bobi` interfaces; finding the file an `import` means (`moduleSearch.cpp`); comparing two versions of an interface (`interfaceChanges.cpp`, `versionCompare.cpp`); `query.h`, a simpler view for tools. |
 | `bobTooling` | `src/tooling` | Open documents, and what an editor asks about them: problems, completion, hover, references, rename. See [tooling.md](tooling.md). |
 | `bobServe` | `src/serve` | `bobc --serve`: the same over JSON. See [serve.md](serve.md). |
-| `bobCompiler` | `src/compiler` | `codegen/` (model to LLVM IR, one file per topic, debug information too), `compiletime/` (the JIT), `driver/` (options, make mode, object files, linking). |
+| `bobCompiler` | `src/compiler` | `codegen/` (model to LLVM IR, one file per topic, debug information too), `compiletime/` (the JIT), `driver/` (options, make mode, object files, linking, `--check-targets=`). |
 | `bobImport` | `src/import` | Turns C headers and Windows metadata into bob modules. See [bobimport.md](bobimport.md). |
 
-`bobc.exe` and `bobimport.exe` (`src/tools`) are thin `main` functions over these. `src/shared` has two headers that both the compiler and the runtime include:
-- `objectModel.h`: how objects, classes, strings and containers are laid out in memory;
-- `abi.h`: symbol names, trap numbers and other constants.
+`bobc.exe` and `bobimport.exe` (`src/tools`; `bobc` and `bobimport` on macOS) are thin `main` functions over these. The Python module is `src/python` ([python.md](python.md)). `src/shared` has what more than one of them needs:
+- `objectModel.h`: how objects, classes, strings and containers are laid out in memory. The compiler and the runtime both include it;
+- `abi.h`: symbol names, file names, trap numbers and other constants, for both as well;
+- `target.h`: `TargetSystem`, the system a unit is compiled for, and what follows from it: the triple, the names of files, whether code probes the stack itself;
+- `targetFeatures.h`: the `Target has…` messages and what LLVM calls each processor feature;
+- `bobDebug.py`: the script that shows bob's values in `gdb` and `lldb`. The build puts it into `bobc` and into the Linux runtime.
 
 **Results are kept beside the tree, not in it.** Every syntax node has an id, and the `SemanticModel` maps ids to results: an expression's type, a send's implementation, the variable behind a name. The tree doesn't change after parsing, with two exceptions: the analyzer sets `ForStmt::lowered`, the send behind a `for … in` over your own class, and `FailStmt::lowered`, the caught error that a bare `fail;` reads.
 
@@ -217,12 +225,13 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 | Generating code | IR, built in memory with `IRBuilder`; its verifier checks it in the tests, in a debug `bobc` and with `--verify-ir` | `src/compiler/codegen` |
 | Optimizing | the standard `-O1` to `-O3` pipelines: inlining, loops, vectorizing | `driver/objectEmitter.cpp` |
 | Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), or arm64's for macOS, and COFF, ELF or Mach-O object files (`--target=`) | `driver/objectEmitter.cpp` |
+| Stack probes | for Linux and macOS, LLVM's inline probes in every function with a large frame; for Windows it calls `__chkstk` unasked | `codegen/stackProbes.cpp` |
 | Overflow checks, atomics, vectors | intrinsics and vector types, which become the best instructions the processor has | `src/compiler/codegen` |
 | Processor instructions, ports, interrupts | inline assembly and naked functions | `codegen/codegenHardware.cpp` |
 | Running code while compiling | ORC, LLVM's JIT compiler | `compiletime/evaluator.cpp` |
-| Debugging | debug information, written as CodeView, from which `lld-link` makes a PDB | `codegen/debugInfo.cpp` |
+| Debugging | debug information, written as CodeView for Windows, from which `lld-link` makes a PDB, and as DWARF for Linux and macOS, which `dsymutil` collects into a `.dSYM` on macOS | `codegen/debugInfo.cpp`, `codegenDebug.cpp`, `codegenDebugTypes.cpp`, `driver/symbolBundle.cpp` |
 | Libraries | writers for `.lib` and `.a` archives and import libraries | `driver/objectEmitter.cpp`, `driver/importLibrary.cpp` |
-| Linking | `lld-link`, run as a separate program | `driver/linker.cpp` |
+| Linking | `lld-link`, or `ld.lld` for Linux and `ld64.lld` for macOS, run as a separate program | `driver/linker.cpp`, `driver/toolchain.cpp` |
 
 ### What bob doesn't leave to it
 - **Anything about the language.** LLVM never sees a class or a message. Dispatch, stack placement and reference counting are settled first, or appear as plain calls.
@@ -231,15 +240,16 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 - **Layouts.** `semantic/layout.cpp` works out sizes and offsets without LLVM, for tools. A test compares them with LLVM's.
 
 ### Compile-time code
-`@[constant]` values and `@[compiletime]` code can call ordinary bob messages. There's no interpreter. The same code generator compiles the code, ORC loads it into `bobc` itself, and it runs there. So it means the same thing while compiling as in the program. It runs on a thread of its own: a trap ends that thread and becomes a compile error, as does running for more than 20 seconds. A plain literal skips all this.
+`@[constant]` values and `@[compiletime]` code can call ordinary bob messages. There's no interpreter. The same code generator compiles the code, ORC loads it into `bobc` itself, and it runs there. So it means the same thing while compiling as in the program. It runs on a thread of its own: a trap ends that thread and becomes a compile error, as does running for more than 20 seconds. It runs on the system `bobc` runs on, so when compiling for another one it can't call an imported module's code (`compiletime.otherTarget`). A plain literal skips all this.
 
 ### Living with LLVM
-- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned to 23.1.2 in the presets. 22.1.7 is the oldest tried; nothing checks the version when you configure.
-- **Builds must match:** a Debug bob needs a Debug LLVM, and both need the same MSVC version. Configuring checks this. [building.md](building.md#llvm-and-the-msvc-version) has the story.
+- **Versions:** LLVM's C++ interface changes between releases, so the version is pinned to 23.1.2 in the Windows presets; the macOS presets take Homebrew's. 22.1.7 is the oldest tried; nothing checks the version when you configure.
+- **Builds must match,** on Windows: a Debug bob needs a Debug LLVM, and both need the same MSVC version. Configuring checks this. [building.md](building.md#llvm-and-the-msvc-version) has the story.
 - **The front end is free of it:** the `x64-tooling-*` presets build and test the front end with no LLVM installed.
+- **Its mistakes are worked around in one place:** `codegen/arm64Workarounds.cpp`, for two of LLVM 23.1 on Apple's arm64 ([porting.md](porting.md#34-macos-arm64)).
 
 ## The runtime
-On Windows, a bob program links no C runtime; on Linux it links glibc, only as the way into the OS. What it needs comes from `bobrt`, a small library in three layers:
+On Windows, a bob program links no C runtime; on Linux it links glibc and on macOS libSystem, only as the way into the OS. What it needs comes from `bobrt`, a small library in three layers:
 ```mermaid
 flowchart TD
     PROG["Your program: machine code from bobc"] --> CORE["Runtime core: src/runtime/core"]
@@ -248,15 +258,17 @@ flowchart TD
     PLAT --> WIN["win64: kernel32.dll"]
     PLAT --> FREE["freestanding: your extends Platform messages"]
     PLAT --> LIN["linux: libc, only as the way into the OS"]
+    PLAT --> MAC["macos: libSystem, only as the way into the OS"]
 ```
-- **`core/`** knows no operating system: objects and reference counts, strings and Unicode, arrays, hash tables, tasks, locks, executors, error traces, traps.
-- **`platform/`** is the only part that does. `platform.h` lists what a system has to provide: memory pages, files, threads, clocks. [porting.md](porting.md) explains how to write another.
+- **`core/`** knows no operating system: objects and reference counts, strings and Unicode, arrays, hash tables, files, tasks, locks, executors, thread-local values, error traces, traps.
+- **`platform/`** is the only part that does. `platform.h` lists what a system has to provide: memory pages, files, threads, clocks. There's a folder for each: `win64`, `linux`, `macos` and `freestanding`. `common` has what several share: the allocator, the class registry's brackets for COFF, and the stack overflow trap of Linux and macOS. [porting.md](porting.md) explains how to write another.
 - **`crt/`** has the few functions compilers call without being asked, such as `memcpy`.
+- **`hosted/`** is for the runtime inside `bobc`, which compile-time code runs against: its console, its traps, and the thread that code runs on.
 
 Generated code calls the functions in `src/runtime/include/bobRuntime.h`.
 
 ### Starting and ending
-Windows enters at `bobStart`. The runtime sets up the console, turns the command line into an array of strings and calls `bobMain`, which `bobc` generated to call your `main:`. Afterwards it releases the arguments, reports objects that were never freed (unless a task is still running, when that would mean nothing), and exits with `main:`'s result. A program that breaks a rule (an index out of range, an overflow) **traps**: it prints the reason and exits with code 101.
+Windows enters at `bobStart`. The runtime sets up the console, turns the command line into an array of strings and calls `bobMain`, which `bobc` generated to call your `main:`. Afterwards it releases the arguments, reports objects that were never freed (unless a task is still running, when that would mean nothing), and exits with `main:`'s result. A Linux program enters at `_start` (`linuxStart.S`), which hands over to libc's start-up, and that calls `bobLinuxMain`. On macOS, dyld calls the runtime's `main` (`macosStart.cpp`). Both then do the same as Windows. Every hosted entry also seeds the hashes of tables, from `BOB_HASH_SEED` or a random number, and on Linux and macOS makes running out of stack a trap (`platform/common/stackOverflow.cpp`). A program that breaks a rule (an index out of range, an overflow) **traps**: it prints the reason and exits with code 101.
 
 ### What things look like in memory
 | Value | In memory |
@@ -271,7 +283,7 @@ Windows enters at `bobStart`. The runtime sets up the console, turns the command
 `src/shared/objectModel.h` defines these. The code generator builds matching LLVM types by hand, so **a change there needs the same change in `codegen/`**.
 
 ### Memory
-Objects are counted, not garbage collected. The compiler inserts `bobRetain` and `bobRelease` where a reference is kept or dropped, and leaves them out for stack objects and borrowed references. Two objects that refer to each other would never be freed, so one of the two references has to be `@[weak]` or `@[unowned]`. Memory comes from bob's own allocator (`platform/common/pageHeap.cpp`): blocks sorted by size, with a heap for each thread, so most allocations need no lock.
+Objects are counted, not garbage collected. The compiler inserts `bobRetain` and `bobRelease` where a reference is kept or dropped, and leaves them out for stack objects and borrowed references. Two objects that refer to each other would never be freed, so one of the two references has to be `@[weak]` or `@[unowned]`. A count that reaches 2^31 stays there, and the object is never freed. Memory comes from bob's own allocator (`platform/common/pageHeap.cpp`): blocks sorted by size, with a heap for each thread, so most allocations need no lock.
 
 ### One runtime, several builds
 | Library | For |
@@ -279,13 +291,15 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 | `bobrt.lib` | ordinary Windows programs, which then need only `kernel32.dll` |
 | `bobrt.dll` with `bobrtShared.lib` and `bobrtImage.lib` | programs and bob DLLs that share one runtime, so objects can pass between them |
 | `bobrtFreestanding.lib` | kernels and UEFI programs: no operating system, and memory and output go through the program's own `extends Platform` messages |
-| `bobrtHosted.lib` | compile-time code, inside `bobc` |
-| `libbobrt.a` | Linux programs. Built on Linux by a project of its own, `src/runtime/linux` ([how far the port is](porting.md#linux-port-status)) |
+| `bobrtHosted.lib` | compile-time code, inside `bobc`; `libbobrtHosted.a` on macOS |
+| `libbobrt.a` with `libc.so.6` | Linux programs, and the stub of libc they're linked against. Built on Linux by a project of its own, `src/runtime/linux` ([how far the port is](porting.md#linux-port-status)) |
+| `libbobrt.a` with `libSystem.tbd` | macOS programs, and the stub of libSystem they're linked against. Built on a Mac with `bobc`, or alone from `src/runtime/macos` |
+| `libbobrt.dylib` with `libbobrtImage.a` | macOS programs and bob libraries that share one runtime, as `bobrt.dll` on Windows |
 
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 
 ### The assembly
-For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order. For Linux programs, `platform/linux` has its own `msgSend.S`, and `linuxStart.S`, where they start.
+For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order. For Linux programs, `platform/linux` has its own `msgSend.S`, and `linuxStart.S`, where they start. `platform/macos` has a `msgSend.S` for arm64. Neither system has a `chkstk`: there the generated code touches the pages itself (`codegen/stackProbes.cpp`).
 
 ## What's written in bob
 **The core** (`src/core/scalar.bob`) declares the messages of the integers, reals, `bool` and `char`:
@@ -313,15 +327,15 @@ The build embeds both files in `bobSemantic`, so there's no file to install or l
 **Other bob code in the repository** is written the way users write it: the programs in `tests/programs`, among them [a UEFI boot loader and a small kernel](boot.md), and the ones in `examples` and `bench`.
 
 ## Third-party dependencies
-Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables and, if it sorts an array, the core's sort. That one is ported from Microsoft's STL (Apache 2.0 with the LLVM exception, which asks nothing of compiled programs; the notice is in `src/core/containers.bob`). An ordinary one needs `kernel32.dll` and whatever it imports itself.
+Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables and, if it sorts an array, the core's sort. That one is ported from Microsoft's STL (Apache 2.0 with the LLVM exception, which asks nothing of compiled programs; the notice is in `src/core/containers.bob`). An ordinary one needs `kernel32.dll` and whatever it imports itself; on Linux it's `libc.so.6`, and on macOS libSystem.
 
 **Needed to build bob**
 
 | Dependency | Why | How you get it |
 |---|---|---|
-| **LLVM** 23.1.2 | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it |
-| **libclang** (part of LLVM) | `bobimport` reads C headers with it. Understanding real Windows headers takes a real C compiler. Only its C interface is used | in the LLVM folder; the build copies `libclang.dll` |
-| **`lld-link`** (part of LLVM) | links bob programs, so users of `bobc` don't need Microsoft's linker | found in LLVM, `C:\Program Files\LLVM\bin` or on the PATH |
+| **LLVM** 23.1.2 | [the section above](#llvm) | installed by you; `BOB_LLVM_ROOT` points at it. On macOS it's Homebrew's `llvm` |
+| **libclang** (part of LLVM) | `bobimport` reads C headers with it. Understanding real Windows headers takes a real C compiler. Only its C interface is used | in the LLVM folder; on Windows the build copies `libclang.dll` |
+| **`lld-link`**, **`ld.lld`**, **`ld64.lld`** (part of LLVM) | link bob programs for Windows, Linux and macOS, so users of `bobc` don't need the system's linker | found in LLVM, `C:\Program Files\LLVM\bin` or on the PATH; on macOS `ld64.lld` is Homebrew's `lld` |
 | **`llvm-dlltool`** (part of LLVM) | makes `kernel32.lib` from `kernel32.def`, so programs link without the Windows SDK. That file lists every Windows function the runtime uses | as above; without it, `bobc` falls back to the SDK's library |
 | **winmd** (Microsoft, MIT) | a header-only reader for Windows metadata, used by `bobimport` | in the repository, `3rdparty/winmd` |
 
@@ -335,8 +349,9 @@ Most of these serve the compiler, its tools or its tests. A program compiled by 
 | **Python** 3.13 | what that module is built for | copied by you into `3rdparty/python`; not tracked (120 MB). Without it the module is skipped |
 | **Unicode data** 16.0 | where one visible character ends and the next begins | in the repository; `tools/unicodegen` turns it into a C++ table |
 | **QEMU**, **Windows debuggers**, `llvm-pdbutil` | tests that boot a kernel, drive a debugger and read PDBs | optional; those tests are skipped without them |
+| **WSL** with the Linux runtime, `gdb`, `lldb`, `llvm-dwarfdump`, `clang` | tests that run Linux programs from Windows, drive their debuggers, read DWARF, and compare C signatures with a C compiler's | optional; those tests are skipped without them |
 
-Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md#requirements)).
+Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md#requirements)); on macOS, Xcode's command line tools and CMake 3.30 ([building.md](building.md#macos)).
 
 ## Where to make a change
 | To … | Look at |
@@ -347,10 +362,21 @@ Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md
 | change how arrays are sorted | `src/core/containers.bob`, both versions of it |
 | add a message to `string` or a container | `builtinMessages.cpp`, `analyzerContainers.cpp`, `codegenContainers.cpp`, and the runtime if it isn't inline |
 | add a runtime function | `bobRuntime.h` and a file in `src/runtime/core`; `core/runtimeExports.inc`, so compile-time code finds it; the call in `codegen` |
+| add a file to the runtime | the lists in `src/runtime/CMakeLists.txt`, `src/runtime/linux/CMakeLists.txt` and `src/runtime/macos/bobrt.cmake` |
+| call a new system function from the Linux or macOS runtime | `platform/linux` or `platform/macos`; its name in `platform/linux/libc.map` and `libcStub.cpp`, or in `platform/macos/libSystem.tbd` |
 | change a type rule or an error | the `analyzer*.cpp` for that topic; then [semantics.md](semantics.md) |
 | make sends or objects cheaper | `analyzerEscape.cpp`, `analyzerEffects.cpp`, `ranges.cpp`; check with `--explain-dispatch` and [the benchmarks](benchmarks.md) |
 | improve what editors show | `src/tooling` |
-| run on another system | [porting.md](porting.md) |
+| add a command-line option | `driver/driverOptions.cpp`, its text in `--help` there, and [building.md](building.md) |
+| add a `Target` message or a processor feature | `analyzerTarget.cpp`, `src/shared/targetFeatures.h`; then [semantics.md](semantics.md) |
+| change what a condition decided when compiling may be made of | `analyzerDecided.cpp` |
+| refuse a feature that a target doesn't have | `Analyzer::reportNotOnTarget` in `analyzerDecided.cpp`, through `refuseWindowsOnly` there or `refuseX64Only` in `analyzerHardware.cpp` |
+| change which file an `import` finds, platform folders included | `moduleSearch.cpp` |
+| change what `--check-targets=` checks or compares | `driver/targetCheck.cpp`, and `Surface` in `versionCompare.cpp` |
+| change how values pass to and from C | `codegen/codegenExtern.cpp` (`cPassingSystemV`, `cPassingArm64`), and `Analyzer::checkCTypes` for what's refused |
+| change what a debugger shows | `codegen/debugInfo.cpp`, `codegenDebug.cpp`, `codegenDebugTypes.cpp`; `codegen/natvis.cpp` for Windows' debuggers, `src/shared/bobDebug.py` for `gdb` and `lldb`; then [debugging.md](debugging.md) |
+| change how a program is linked, or where its libraries are found | `driver/linker.cpp`, `driver/toolchain.cpp`, and `resolveLinks` in `driver/driver.cpp` |
+| run on another system | `src/shared/target.h`, and [porting.md](porting.md) |
 | change how generics are filled in or checked | `analyzerGenerics.cpp`, `analyzerRequirements.cpp`, `analyzerGenericExtensions.cpp`; see [generics.md](generics.md) |
 
 A change to behaviour comes with a test and with its documentation. [The documentation's front page](README.md#working-on-bob) shows the usual round trip.

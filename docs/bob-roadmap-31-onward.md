@@ -1,5 +1,12 @@
 # bob: one roadmap from phase 31 on
 
+> **Status, checked against the code 2027-01-01.** `docs/roadmap.md` has these phases and tracks since 2026-12-29 and keeps their status; the text below is as written.
+> - **Built:** phases 31, 32 and 33 (2026-12-29 to 2026-12-31). Phase 32's construction is written `(Box of: string) v: "x"`, with the type in parentheses.
+> - **Phase 34:** only P34-07, which isn't in this plan: stack probes and a stack overflow trap on Linux and macOS, from `bob-security-review-2026-12-31.md`. That review also added P34-08 to P34-10, P35-04 and P35-05.
+> - **Not built:** phases 35 to 49, but for phase 39's `sort` (P33-05, P33-06) and generic `extends` inside the core (P37-05).
+> - **Tracks:** TG-01, TG-02, TG-04, TG-06 and TG-07 are built; TG-03 and TG-05 aren't. Linux steps 0 to 3 (LX-01 to LX-11), LX-12 and DWARF for gdb and lldb (LX-18, LX-19) are built, ahead of the "after phase 34" of §3. A macOS port, which this plan doesn't have, is built too (MX-01 to MX-11). CS-01 and CS-02 are built. Debugging steps 2 to 8 aren't.
+> - **Decisions of §5:** phase 33's, TD2 to TD6 and LD1 to LD6 are made.
+
 Written 2026-12-29 against bob `main` at `179cb87`. bob's roadmap ends at phase 30 (all done or decided). Three plans each
 proposed their own "phases 31 onward", with different contents:
 - `bob-full-review-2026-12-28.md` §5: steps 0–8 (safety, trust, decisions, specification, a mid-level IR).

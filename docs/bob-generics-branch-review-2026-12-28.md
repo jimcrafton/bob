@@ -5,6 +5,8 @@ Covers `generics` at `038c6f7`: steps 4–10 of `bob-proposal-generics.md`. Foll
 **How it was checked.** I read the rules in `semantics.md`, the tracker, the code generation changes and the conflicts with `main`. I did not read all of the new analyzer code line by line. I built the parser and analyzer on Linux and ran the repository's programs plus about 35 small ones written to break steps 4–9. Code generation, linking, leaks, the debugger and the tools (step 10) were not run here. The tracker reports `bobTests` 797 passed, 1 skipped, and `bobToolingTests` 123/123, debug and release.
 
 > **Since then, the same day (`98059ad`):** the branch is merged, the documents are done (step 11), and the blank-name rules of §3.3 are built (GN9), as are generic records and enums, `--explain-generics` (§3.5) and `block { … }` types (§3.6). `requires T { msg incr; }` now says why it's refused. GN10–GN13 aren't built.
+>
+> **2027-01-01.** GN10 to GN13 were built later that day, as GN-16 to GN-19: record fields that meet requirements (GN13) and weak and unowned blanks (GN12) in `407feb5`, `requires` with a class (GN11) in `df9fb78`, blanks as hashtable keys and set elements with `hash` (GN10) in `f8c2dfb`.
 
 ## Summary
 - **The feature is nearly complete.** Only step 11, the documents, is left.

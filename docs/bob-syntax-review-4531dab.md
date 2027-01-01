@@ -1,5 +1,7 @@
 # bob: syntax review of `tests/programs/run` and `examples` (2026-12-10)
 
+> **2027-01-01.** `docs/roadmap.md` took this review's recommendations, cited there as SR §n, into phases 17 (tuples), 19 (the syntax revisions), 20 (errors) and 21 (bobimport ownership). All four are built, so the syntax shown below is older than today's. Compound assignment (`+=`) was decided against. Atomics as values and the rest of integer widening are in the roadmap's backlog. The text below is as written.
+
 Repo state reviewed: `main` at `4531dab` ("bob phase 13 part 3 done"). That covers 90 test programs (about 5,560 lines) and the two examples, `examples/win32/hello.bob` and `examples/direct2d/text.bob`, with their `.bobimport` files. This is a fresh review of the code as it stands. I checked some rules in `docs/` and `docs/bobimport.md`. Nothing was compiled. Counts come from searching the source.
 
 ## Overall

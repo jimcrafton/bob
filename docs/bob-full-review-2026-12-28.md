@@ -18,6 +18,8 @@
 > | Step 6 | Phase 45 |
 > | Step 7 | Phase 48 |
 > | Step 8 | The feature freeze for the newui port, then phase 49 |
+>
+> **Status, checked against the code 2027-01-01.** Steps 0, 1 and 2 are built (phases 31 to 33), with `tools/check.py` on the developer's machine in place of CI, and so is step 5.4 (P33-09, `sema.blockHoldsSelf`). Steps 3 to 8 aren't: of phase 34 only P34-07 is built, which comes from `bob-security-review-2026-12-31.md`, not from this review. Findings closed: L1 (`sema.unusedLocal`), L3's construction in an expression (`(Box of: string) v: "x"`), L4 (`sema.alwaysTraps`), S4, S7, S8, S9, S10, I6 and I8.
 
 A whole-project review, with the weight on language and design quality, then security, then a plan. It doesn't repeat the phase-by-phase reviews; where an item is already known from one, it says so.
 
