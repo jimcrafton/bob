@@ -122,6 +122,7 @@ bool Analyzer::unifyContainer(const Type* pendingType, const Type* concreteType,
 
 void Analyzer::finalizePendingContainers()
 {
+    settleEnumSetSends();
     auto report = [&](const Type* type, const Node* where, const char* what, const std::string& name) {
         if (type == nullptr || where == nullptr) {
             return;
@@ -146,6 +147,34 @@ void Analyzer::finalizePendingContainers()
     for (const auto& message : model_.messages) {
         if (message->decl != nullptr && message->decl->returnType != nullptr && isChecked(message->origin)) {
             report(message->returnType, message->decl->returnType, "the result of ", message->selector);
+        }
+    }
+}
+
+// A set is taken for a hash set until its element type is known, and an enum's is a mask.
+void Analyzer::settleEnumSetSends()
+{
+    for (auto& [id, send] : model_.sends) {
+        const Type* type = canonical(send.operandType);
+        if (!isBitSet(type)) {
+            continue;
+        }
+        switch (send.kind) {
+        case SendKind::setLiteral:
+            send.kind = SendKind::bitSetLiteral;
+            break;
+        case SendKind::containerCount:
+            send.kind = SendKind::bitSetCount;
+            break;
+        case SendKind::containerIsEmpty:
+            send.kind = SendKind::bitSetIsEmpty;
+            break;
+        case SendKind::containerAdd:
+        case SendKind::containerRemove:
+            send.kind = SendKind::bitSetMutate;
+            break;
+        default:
+            break;
         }
     }
 }

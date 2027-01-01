@@ -273,6 +273,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P33-11 ✅ | The count of weak and unowned references stops at 2^23, and the object's memory stays. It had 24 bits and wrapped, so a program with 2^24 weak references to one object crashed. **Done 2026-12-30** (semantics.md, "Weak and unowned references") | found with P33-03 |
 | P33-12 ✅ | **Done 2027-01-01.** What the documentation review found in `bobc`'s messages: a private `@[deferred]` message was accepted in a `private { }` group; the hint for a distinct type named a message that doesn't exist (`as0hysAddr`), and now says `PhysAddr fromValue: n` or `value`; `--help` said `-g` isn't there for Linux; `sema.severalResults`, the error for a string in a C export, and the one for `@[links:]` on Linux named old or wrong things | the documentation review |
 | P33-13 ✅ | **Done 2027-01-01.** A set of an enum with a member outside 0 to 63 is an error, `sema.enumSetRange`. The mask stopped at 64 bits without a check, so `count` and `includes:` were wrong, differently at `-O0` and `-O2` | the documentation review |
+| P33-14 ✅ | **Done 2027-01-01.** `s: set;` whose element type comes from `add:` or `remove:` of an enum's member is a bitmask in every message sent to it. Those before the type was known, and the one that decided it, ran the hash set's code on the mask: wrong counts, a leak, or invalid IR | found in P33-13 |
 
 **Done when:** each has a test, and the book's safety chapter mentions the seed and the load rule.
 

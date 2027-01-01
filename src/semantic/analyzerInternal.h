@@ -937,6 +937,7 @@ private:
     const Type* elementOf(const Type* container, const Node* site, bool required);
     // Reports pending containers whose element type was never found.
     void finalizePendingContainers();
+    void settleEnumSetSends();
     // A mutating send (`add:`, `at:put:`) needs its receiver to be a variable or field.
     void requireMutable(const Node* receiver, const std::string& selector);
     // Reports a change to a readable field from outside and, in a plain contract, to anything but a local.

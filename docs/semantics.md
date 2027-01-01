@@ -815,6 +815,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
 - From the first store into a bare `array`/`dictionary`/`hashtable`/`set` local, field or `[array]` result: `add:`, `at:put:`, an assignment, or a returned value. Later stores must match.
 - Reading the elements before anything is stored is `sema.cannotInferElement`. So is never storing anything.
+- A `set` whose first element is an enum's member is a bitmask, like a declared `set of: Color` (P33-14). `count` and `isEmpty` work before that too; a `count` sent there is an `int64`, as for other containers.
 - Message **parameters** must spell out the element type (`(nums: array of: int32)`). For a message that works with any element type, extend `array of: T` in a `generic` block (§ Generics).
 - **Mixed literals**: the elements must share a type. Values that convert to one type give it (`[1, 2.5]` is `real64`), and objects that share a superclass or protocol give that class or protocol. Anything else is `sema.mixedElementTypes`, which names the types (there are no inferred unions; removed 2026-11-27).
 

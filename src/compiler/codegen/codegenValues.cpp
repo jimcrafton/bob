@@ -1164,7 +1164,7 @@ llvm::Value* Generator::emitBitSetSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::bitSetCount: {
         llvm::Value* set = emitAs(static_cast<const UnarySend*>(node)->receiver, type);
-        return builder_.CreateZExtOrTrunc(builder_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, set), builder_.getInt32Ty());
+        return builder_.CreateZExtOrTrunc(builder_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, set), llvmType(send.resultType));
     }
     case SendKind::bitSetValue:
         return emitAs(static_cast<const UnarySend*>(node)->receiver, type);

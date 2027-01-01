@@ -29,7 +29,7 @@ Decided 2026-12-30; LX-23 was added on 2027-01-01, with LD6. One task at a time;
 
 TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, and TG-01, TG-02, TG-04, TG-06 and TG-07 are done.
 
-Five steps were put before the rest on 2027-01-01. Done: step 1, the merged Mac branches checked on Windows and Linux; step 2, the messages that the documentation review found wrong (P33-12); step 3, a set of an enum with a member outside 0 to 63 is refused (P33-13). Next, added the same day: `s: set;` whose element type comes from `add:` of an enum member, which runs the hash set's code on a bitmask. Then 4, a test that shows an unqualified constant declared by two imports; 5, the files that no build uses, and a check for them.
+Five steps were put before the rest on 2027-01-01. Done: step 1, the merged Mac branches checked on Windows and Linux; step 2, the messages that the documentation review found wrong (P33-12); step 3, a set of an enum with a member outside 0 to 63 is refused (P33-13); and, added the same day, `s: set;` whose element type comes from an enum's member (P33-14). Then 4, a test that shows an unqualified constant declared by two imports; 5, the files that no build uses, and a check for them.
 
 1. **LX-23**: `@[links:]` on Linux, by the one rule of LD6 (decided 2027-01-01, `design.md` §11.7). TG-08, `.def` files for Linux and macOS, comes later and has no place in the order yet.
 2. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
