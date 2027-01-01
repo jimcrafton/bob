@@ -488,17 +488,7 @@ private:
         // below the class count, since importers don't see private subclasses; a class-side
         // message is sent to a class by name, so not for those), and the
         // calling convention when that differs.
-        const Type* fails = message.failureType;
-        if (message.owner != nullptr && message.isInstance && !message.owner->isProtocol) {
-            for (const auto& info : model_.classes) {
-                if (info.get() != message.owner && info->isKindOf(message.owner)) {
-                    auto own = info->methods.find(message.selector);
-                    if (own != info->methods.end()) {
-                        joinFailure(fails, own->second->failureType);
-                    }
-                }
-            }
-        }
+        const Type* fails = failureOutside(model_, message);
         if (fails != nullptr) {
             attributes.push_back("fails: " + spell(fails, false));
         }

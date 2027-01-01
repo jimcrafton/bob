@@ -2665,7 +2665,7 @@ llvm::Value* Generator::constantValue(const Node* use, const sema::ConstantInfo*
 {
     const Type* wanted = sema::canonical(model_.typeOf(use));
     const Type* own = sema::canonical(constant->type);
-    const sema::ConstValue* value = constant->item->value;
+    const sema::ConstValue* value = constant->item != nullptr ? constant->item->value : nullptr;
     if (wanted == nullptr || wanted == own || wanted->kind == TypeKind::error) {
         return materialize(value, constant->type);
     }

@@ -1,0 +1,18 @@
+module machine, 1.0.0
+{
+    interface {
+        @[alias] type Word := int64;
+        @[constant] WORD_BYTES: int32 := 8;
+
+        class Stopwatch {
+            private { started: int64 := 0; paused: bool := false; }
+            msg ticks -> int64 { return if paused { 0 } else { started }; }
+        }
+
+        msg ownId -> int64 { return unsafe (machine getpid) asInt64; }
+        @[noalloc] msg doubled: (word: Word) -> Word { return word * 2; }
+    }
+    implementation {
+        @[extern: "C"] msg getpid -> int32;
+    }
+}

@@ -1,0 +1,19 @@
+# expect-exit: 0
+# A module with a version for each system (EndToEnd TargetCheck.TheSampleProgram, and tools/check.py).
+program app, 1.0.0
+import machine;
+{
+    @[constant] SIZE_NAME := if WORD_BYTES = 4 { "four" } else { "eight" };
+
+    msg main: (args: array) -> int32 {
+        if machine ownId <= 0 { return 1; }
+        word: Word := 7;
+        if (machine doubled: word) <> 14 { return 2; }
+        if word meta size <> WORD_BYTES { return 3; }
+        expected := if Target os = TargetOs windows { "four" } else { "eight" };
+        if SIZE_NAME <> expected { return 4; }
+        clock: Stopwatch;
+        if clock ticks < 0 { return 5; }
+        return 0;
+    }
+}

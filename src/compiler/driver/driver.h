@@ -75,6 +75,9 @@ struct InterfaceHeader {
 
 InterfaceHeader readInterfaceHeader(const std::string& path);
 
+// How `options` say to analyze the unit in `file`, `options.inputPath`.
+sema::AnalyzeOptions analyzeOptionsFor(const DriverOptions& options, const SourceFile& file);
+
 // ---------------------------------------------------------------------------
 
 // What a unit's link takes besides its own object: `@[links:]`, and each imported module's.
@@ -104,6 +107,8 @@ private:
     int buildBobInput(const DriverOptions& options);
     int runIrInput(const DriverOptions& options);
     int runBobSource(const DriverOptions& options);
+    // `--check-targets=`
+    int reportTargetCheck(const DriverOptions& options);
     // Why --make must compile the program again, or nothing when its kept object still fits.
     std::optional<std::string> staleProgram(const DriverOptions& options, const std::optional<ProgramRecord>& record) const;
     int linkKeptProgram(const DriverOptions& options, const ProgramRecord& record);

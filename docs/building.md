@@ -177,8 +177,8 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 
 | Part | Steps |
 |---|---|
-| Windows | the `x64-release` build, `bobToolingTests`, `bobTests` in four processes |
-| macOS | the check of `src/runtime/core` below; the `mac-release` build, the runtime in release and debug and its tests, `bobToolingTests`, `bobTests` in four processes |
+| Windows | the `x64-release` build, `bobToolingTests`, the sample modules checked with `--check-targets=windows,linux,macos`, `bobTests` in four processes |
+| macOS | the check of `src/runtime/core` below; the `mac-release` build, the runtime in release and debug and its tests, `bobToolingTests`, the samples checked as on Windows, `bobTests` in four processes |
 | | not in quick mode: `tests/threadSanitizer.sh`, `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) |
 | Linux | nothing in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS |
 | | the runtime for Linux programs, release and debug, and its tests; the tests again on glibc 2.34 in a container, skipped without Docker in WSL |
@@ -291,6 +291,8 @@ bobc --make -v app.bob                       # or --verbose: say what is compile
 - **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
 
 Without `--make`, `bobc` builds only its input, as before.
+
+**Checking for other systems.** `bobc --check-targets=windows,linux,macos app.bob` checks the program and its modules for each system, without building anything, and compares the versions of modules in `platform/` folders (`semantics.md`, "Checking for several systems"). It needs no runtime or linker for them. It takes `--module-path=`, `--cpu=`, `--reflect-max=`, `--contracts=`, `--warnings-as-errors`, `--diagnostics=json` and `-v` too.
 
 The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runtime traps (overflow, division by zero…) print to stderr and exit with code 101. If objects are still allocated when `main` returns, the runtime prints `bob: leak: …` to stderr.
 

@@ -262,7 +262,7 @@ S is a day or less, M a few days.
 | **TG-04** | Platform folders (§5.1), `.bobi` files included | M | Each step of the order has a test, and so do the tie error (TD3) and the "found it for windows" error |
 | **TG-05** | `buildOption`, `--option=`, `--list-options` | M | Each mistake in §6 has a test. Changing an option rebuilds only what depends on it |
 | **TG-06** | Linux values for `Target`, and `sema.notOnTarget` | S | With the Linux port's step 1 (LX-03) |
-| **TG-07** | `--check-targets=`, comparing the versions of each platform module | M | A message missing from the Linux version is reported on Windows |
+| **TG-07** | `--check-targets=`, comparing the versions of each platform module. **Done 2026-12-31** (`semantics.md`, "Checking for several systems") | M | A message missing from the Linux version is reported on Windows |
 
 **Order:** 01 to 03 can start now. 04 should come before the Linux port's step 4. 05 can go anywhere after 02. 06 and 07 need the Linux target.
 

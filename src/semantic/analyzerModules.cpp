@@ -317,7 +317,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     loadImports(unit->imports, utf8FromPath(found.parent_path()), raw);
     for (const auto& [name, fingerprint] : raw->dependencies) {
         const ModuleInfo* dependency = model_.moduleNamed(name);
-        if (dependency != nullptr && dependency->fingerprint != fingerprint) {
+        const auto text = options_.interfaces.find(name);
+        const bool isPartial = text != options_.interfaces.end() && text->second.isPartial;
+        if (dependency != nullptr && !isPartial && dependency->fingerprint != fingerprint) {
             error(import->nameRange, "sema.staleModule",
                   "'" + raw->name + "' was compiled against a different interface of '" + name + "' (" + dependency->interfacePath +
                       "); recompile '" + raw->name + "'");

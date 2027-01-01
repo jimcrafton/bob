@@ -78,8 +78,8 @@ const char* trapText(int32_t reason)
 // LD5), its data included: a class there answers every send with the same stop.
 class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
 public:
-    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> prefixes, std::set<std::string> otherTargetData)
-        : jit_(jit), imports_(std::move(imports)), prefixes_(std::move(prefixes)), otherTargetData_(std::move(otherTargetData))
+    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> prefixes, std::set<std::string> otherTargetData, uint64_t largestObject)
+        : jit_(jit), imports_(std::move(imports)), prefixes_(std::move(prefixes)), otherTargetData_(std::move(otherTargetData)), largestObject_(largestObject)
     {
     }
 
@@ -127,8 +127,8 @@ public:
 
 private:
     // What a class's global holds (BobClass, objectModel.h) with nothing in it but `stub` for each message it may be
-    // sent. Any other data is zeros.
-    static void addData(llvm::Module& module, const std::string& symbol, llvm::Function* stub)
+    // sent, and room in its objects for any class's fields, which constructing one sets first. Any other data is zeros.
+    void addData(llvm::Module& module, const std::string& symbol, llvm::Function* stub) const
     {
         constexpr size_t slots = 1024;
         llvm::LLVMContext& context = module.getContext();
@@ -138,10 +138,12 @@ private:
         llvm::Constant* table = llvm::ConstantArray::get(tableType, stubs);
         auto classTable = new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table, symbol + ".table");
         static_assert(offsetof(BobClass, classTable) + sizeof(void*) == sizeof(BobClass), "the vtable follows the class table");
-        llvm::ArrayType* before = llvm::ArrayType::get(llvm::Type::getInt64Ty(context), offsetof(BobClass, classTable) / 8);
-        llvm::StructType* type = llvm::StructType::get(context, {before, ptr, tableType});
+        std::vector<uint64_t> before(offsetof(BobClass, classTable) / 8);
+        before[offsetof(BobClass, instanceSize) / 8] = largestObject_;
+        llvm::Constant* fixed = llvm::ConstantDataArray::get(context, before);
+        llvm::StructType* type = llvm::StructType::get(context, {fixed->getType(), ptr, tableType});
         llvm::Constant* value = llvm::StringRef(symbol).starts_with("class.")
-                                    ? llvm::ConstantStruct::get(type, {llvm::Constant::getNullValue(before), classTable, table})
+                                    ? llvm::ConstantStruct::get(type, {fixed, classTable, table})
                                     : llvm::Constant::getNullValue(type);
         new llvm::GlobalVariable(module, type, false, llvm::GlobalValue::ExternalLinkage, value, symbol);
     }
@@ -150,6 +152,7 @@ private:
     std::set<std::string> imports_;
     std::vector<std::string> prefixes_;
     std::set<std::string> otherTargetData_;
+    uint64_t largestObject_ = 0;
 };
 
 // A bare literal (`@[constant] WM_PAINT := 15;`) is its own value, so it needs no JIT
@@ -309,8 +312,8 @@ ConstValue readValue(const uint8_t* address, const Type* type)
 
 class Evaluator {
 public:
-    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
-        : unit_(unit), model_(model), diagnostics_(diagnostics), target_(target), verifyIr_(verifyIr)
+    Evaluator(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr, bool skipsModules = false)
+        : unit_(unit), model_(model), diagnostics_(diagnostics), target_(target), verifyIr_(verifyIr), skipsModules_(skipsModules)
     {
     }
 
@@ -326,6 +329,8 @@ public:
         }
         return true;
     }
+
+    size_t skippedCount() const { return skipped_.size(); }
 
 private:
     // Constants and nested compile-time expressions that the item's code can
@@ -425,12 +430,15 @@ private:
         }
         state = 1;
         for (CompileTimeItem* dependency : dependencies(item)) {
-            if (!evaluate(dependency)) {
+            if (dependency != nullptr && !evaluate(dependency)) {
                 state = 3;
                 return false;
             }
+            if (dependency == nullptr || skipped_.count(dependency) != 0) {
+                skipped_.insert(item);
+            }
         }
-        bool ok = execute(item);
+        bool ok = skipped_.count(item) != 0 || execute(item);
         state = ok ? 2 : 3;
         item->evaluated = ok;
         return ok;
@@ -478,7 +486,7 @@ private:
         if (llvm::Error error = (*jit)->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)))) {
             return fail(item, llvm::toString(std::move(error)));
         }
-        if (needsMissingLibrary(model_, target_)) {
+        if (!skipsModules_ && needsMissingLibrary(model_, target_)) {
             return fail(item, "it runs code of an imported module that has an interface but no compiled code next to it");
         }
         // Compile-time code may call into imported modules: load their code too.
@@ -521,15 +529,21 @@ private:
             codegen::generateEvaluationModule(unit_, model_, *context, (*jit)->getDataLayout().getStringRepresentation(),
                                               (*jit)->getTargetTriple().str(), item, thunk);
         std::set<std::string> otherTargetData;
-        if (target_ != hostSystem) {
+        if (target_ != hostSystem || skipsModules_) {
             for (const llvm::GlobalVariable& global : module->globals()) {
                 if (global.isDeclaration()) {
                     otherTargetData.insert(global.getName().str());
                 }
             }
         }
+        uint64_t largestObject = 0;
+        for (const auto& info : model_.classes) {
+            if (!info->isProtocol) {
+                largestObject = std::max(largestObject, sema::objectSize(info.get()));
+            }
+        }
         (*jit)->getMainJITDylib().addGenerator(
-            std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData)));
+            std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(prefixes), std::move(otherTargetData), largestObject));
         if (hostSystem == TargetSystem::macos) {
             codegen::dropComdats(*module);
             codegen::splitSmallArguments(*module);
@@ -575,6 +589,10 @@ private:
         if (result.timedOut) {
             return fail(item, "it ran for more than " + std::to_string(timeoutMilliseconds / 1000) + " seconds (an endless loop?)");
         }
+        if (skipsModules_ && !result.completed && ownerOf(result.unavailable) != nullptr) {
+            skipped_.insert(item);
+            return true;
+        }
         if (const sema::ModuleInfo* owner = target_ != hostSystem && !result.completed ? ownerOf(result.unavailable) : nullptr) {
             diagnostics_.error(item->node->range, "compiletime.otherTarget",
                                "couldn't run " + describe(item) + ": it needs code from module '" + owner->name + "', which is compiled for " +
@@ -600,6 +618,8 @@ private:
     DiagnosticEngine& diagnostics_;
     const TargetSystem target_;
     const bool verifyIr_;
+    const bool skipsModules_;
+    std::set<const CompileTimeItem*> skipped_;
     // An item ran out of time and can't be ended (hosted::RunResult::stillRunning).
     bool stopped_ = false;
     std::map<const CompileTimeItem*, int> state_;
@@ -624,6 +644,14 @@ bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngin
     const bool ok = evaluator.run();
     sema::reportCopiesAtUses(model, diagnostics);
     return ok;
+}
+
+std::optional<size_t> evaluateWithoutModules(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics, TargetSystem target, bool verifyIr)
+{
+    Evaluator evaluator(unit, model, diagnostics, target, verifyIr, true);
+    const bool ok = evaluator.run();
+    sema::reportCopiesAtUses(model, diagnostics);
+    return ok ? std::optional(evaluator.skippedCount()) : std::nullopt;
 }
 
 }

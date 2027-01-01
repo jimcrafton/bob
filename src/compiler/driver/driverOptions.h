@@ -38,6 +38,8 @@ struct DriverOptions {
     // `--target=`: the system a hosted program runs on; by default the one bobc runs on. Always
     // windows for the other profiles (target.h).
     TargetSystem target = hostSystem;
+    // `--check-targets=windows,linux`: only check the input and its modules, for each of these (targetCheck.h).
+    std::vector<TargetSystem> checkTargets;
     // `--entry=`: the C symbol a freestanding image starts at (uefi: efi_main).
     std::string entrySymbol;
     // `--subsystem=windows`: a hosted GUI program, linked /subsystem:windows so Windows

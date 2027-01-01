@@ -25,6 +25,8 @@ struct InterfaceText {
     std::string path;     // what the interface is called in locations (the .bobi it would be)
     std::string text;     // as writeInterface writes it
     std::string source;   // the module's source file
+    // Some of its constants' values are left out, so its fingerprint isn't the compiled module's.
+    bool isPartial = false;
 };
 
 // Interfaces read from disk, kept for the next analysis: `bobc --make` analyzes one module after another, and each reads

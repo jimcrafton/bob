@@ -916,6 +916,8 @@ bool failureConforms(const Type* type, const Type* declared);
 // number widens, as far as that goes; anything else is a type of its own.
 void addSectionError(std::vector<const Type*>& types, const Type* type);
 bool isErrorUnion(const Type* type);
+// What a send from another module must handle: `message`'s failure joined with those of its overrides in the unit.
+const Type* failureOutside(const class SemanticModel& model, const MessageInfo& message);
 // The member of an error union that holds an error of `type`.
 const EnumMemberInfo* errorUnionMember(const Type* errorUnion, const Type* type);
 

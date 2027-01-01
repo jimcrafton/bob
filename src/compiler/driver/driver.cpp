@@ -14,6 +14,7 @@
 #include "driver/linker.h"
 #include "driver/natvisFile.h"
 #include "driver/symbolBundle.h"
+#include "driver/targetCheck.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
@@ -251,6 +252,10 @@ int Driver::run(const DriverOptions& options)
     }
     if (!llvm::sys::fs::exists(options.inputPath)) {
         return fail("input file '" + options.inputPath + "' not found");
+    }
+
+    if (!options.checkTargets.empty()) {
+        return reportTargetCheck(options);
     }
 
     primaryOutput_.clear();
@@ -508,6 +513,47 @@ int Driver::applyFixIts(const DriverOptions& options, const DiagnosticEngine& di
     return reportDiagnostics(remaining, file);
 }
 
+sema::AnalyzeOptions analyzeOptionsFor(const DriverOptions& options, const SourceFile& file)
+{
+    sema::AnalyzeOptions analyzeOptions;
+    analyzeOptions.modulePaths = sema::importFolders(directoryOf(options.inputPath));
+    analyzeOptions.modulePaths.insert(analyzeOptions.modulePaths.end(), options.modulePaths.begin(), options.modulePaths.end());
+    for (const auto& [name, interfacePath] : options.moduleInterfaces) {
+        analyzeOptions.interfacePaths.emplace(name, interfacePath);
+    }
+    sema::parseReflectLevel(options.reflectMax, analyzeOptions.reflectMax);
+    analyzeOptions.freestanding = isFreestanding(options);
+    analyzeOptions.entrySymbol = options.entrySymbol;
+    analyzeOptions.contractsOff = options.contractsOff;
+    analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
+    analyzeOptions.source = &file;
+    analyzeOptions.bobDll = options.bobDll;
+    analyzeOptions.compilerId = compilerId();
+    analyzeOptions.target = options.target;
+    analyzeOptions.uefi = options.profile == Profile::uefi;
+    analyzeOptions.processor = targetProcessor(options.target, options.cpu);
+    return analyzeOptions;
+}
+
+int Driver::reportTargetCheck(const DriverOptions& options)
+{
+    const TargetCheck check = checkTargets(options);
+    if (options.verbose) {
+        for (const std::string& step : check.steps) {
+            err_ << "bobc: " << step << "\n";
+        }
+    }
+    int result = 0;
+    for (const TargetCheck::File& each : check.files) {
+        result = std::max(result, reportDiagnostics(each.diagnostics, *each.file));
+    }
+    for (const std::string& unit : check.notChecked) {
+        err_ << "bobc: didn't check " << unit << "\n";
+        result = 1;
+    }
+    return result;
+}
+
 int Driver::runBobSource(const DriverOptions& options)
 {
     phases_.begin("parsing");
@@ -569,23 +615,7 @@ int Driver::runBobSource(const DriverOptions& options)
     }
 
     sema::SemanticModel model;
-    sema::AnalyzeOptions analyzeOptions;
-    analyzeOptions.modulePaths = sema::importFolders(directoryOf(options.inputPath));
-    analyzeOptions.modulePaths.insert(analyzeOptions.modulePaths.end(), options.modulePaths.begin(), options.modulePaths.end());
-    for (const auto& [name, interfacePath] : options.moduleInterfaces) {
-        analyzeOptions.interfacePaths.emplace(name, interfacePath);
-    }
-    sema::parseReflectLevel(options.reflectMax, analyzeOptions.reflectMax);
-    analyzeOptions.freestanding = isFreestanding(options);
-    analyzeOptions.entrySymbol = options.entrySymbol;
-    analyzeOptions.contractsOff = options.contractsOff;
-    analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
-    analyzeOptions.source = &file;
-    analyzeOptions.bobDll = options.bobDll;
-    analyzeOptions.compilerId = compilerId();
-    analyzeOptions.target = options.target;
-    analyzeOptions.uefi = options.profile == Profile::uefi;
-    analyzeOptions.processor = targetProcessor(options.target, options.cpu);
+    sema::AnalyzeOptions analyzeOptions = analyzeOptionsFor(options, file);
     analyzeOptions.cache = interfaces_.get();
     phases_.begin("analysis");
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);

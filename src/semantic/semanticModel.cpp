@@ -578,6 +578,22 @@ void addSectionError(std::vector<const Type*>& types, const Type* type)
     }
 }
 
+const Type* failureOutside(const SemanticModel& model, const MessageInfo& message)
+{
+    const Type* fails = message.failureType;
+    if (message.owner != nullptr && message.isInstance && !message.owner->isProtocol) {
+        for (const auto& info : model.classes) {
+            if (info.get() != message.owner && info->isKindOf(message.owner)) {
+                auto own = info->methods.find(message.selector);
+                if (own != info->methods.end()) {
+                    joinFailure(fails, own->second->failureType);
+                }
+            }
+        }
+    }
+    return fails;
+}
+
 bool isErrorUnion(const Type* type)
 {
     return isPayloadEnum(type) && type->enumInfo->isErrorUnion;

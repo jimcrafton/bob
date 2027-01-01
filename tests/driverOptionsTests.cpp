@@ -1,6 +1,7 @@
 #include "bob/tooling/version.h"
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "driver/objectEmitter.h"
 #include "driver/programRecord.h"
 
 #include <llvm/Support/raw_ostream.h>
@@ -126,6 +127,14 @@ TEST(DriverOptions, Subsystem)
     EXPECT_TRUE(parse({"--subsystem=windows", "--profile=uefi", "a.bob"}, freestanding).has_value());
 }
 
+// The same from an LLVM without arm64, which --check-targets= can still check macOS programs with.
+TEST(DriverOptions, MacosProgramsAreForAnM1)
+{
+    const bob::TargetProcessor processor = bob::driver::targetProcessor(bob::TargetSystem::macos, "baseline");
+    EXPECT_EQ(processor.features, (std::set<std::string>{"hasAes", "hasCrc32", "hasCrc32c", "hasDotProduct", "hasFp16", "hasLse", "hasNeon", "hasSha"}));
+    EXPECT_EQ(processor.vectorSize, 16);
+}
+
 TEST(DriverOptions, Target)
 {
     DriverOptions host;
@@ -179,6 +188,20 @@ TEST(DriverOptions, Target)
         const std::string message = parse(args, options).value_or("");
         EXPECT_NE(message.find(text), std::string::npos) << message;
     };
+    DriverOptions checked;
+    EXPECT_FALSE(parse({"--check-targets=linux,windows,linux", "--module-path=lib", "a.bob"}, checked));
+    EXPECT_EQ(checked.checkTargets, (std::vector<bob::TargetSystem>{bob::TargetSystem::linuxGnu, bob::TargetSystem::windows}));
+    DriverOptions ownFolder;
+    EXPECT_FALSE(parse({"--check-targets=linux,macos", "platform/unix/a.bob"}, ownFolder));
+    refused({"--check-targets=windows,solaris", "a.bob"}, "--check-targets takes windows, linux and macos, with commas between them, not 'solaris'");
+    refused({"--check-targets=", "a.bob"}, "with commas between them, not ''");
+    refused({"--check-targets=windows", "--target=linux", "a.bob"}, "so it can't be combined with --target");
+    refused({"--check-targets=windows", "--make", "a.bob"}, "so it can't be combined with --make");
+    refused({"--check-targets=windows", "-o", "a.exe", "a.bob"}, "so it can't be combined with -o");
+    refused({"--check-targets=windows", "--profile=uefi", "a.bob"}, "so it can't be combined with --profile");
+    refused({"--check-targets=windows"}, "--check-targets needs a .bob input");
+    refused({"--check-targets=windows,macos", "--cpu=v3", "a.bob"}, "--cpu=v3 isn't a processor that --target=macos runs on");
+    refused({"--check-targets=windows,linux", "lib/platform/linux/a.bob"}, "is in platform/linux, which isn't for windows; check a program that imports it");
     refused({"--target=solaris", "a.bob"}, "--target takes windows, linux or macos, not 'solaris'");
     refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
     refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");

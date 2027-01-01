@@ -1,7 +1,9 @@
 #include "driver/driverOptions.h"
 
 #include "driver/objectEmitter.h"
+#include "moduleSearch.h"
 
+#include <algorithm>
 #include <charconv>
 #include <string_view>
 
@@ -28,6 +30,77 @@ std::optional<std::string> parseJobs(std::string_view text, unsigned& jobs)
     }
     jobs = value;
     return std::nullopt;
+}
+
+std::optional<TargetSystem> targetNamed(std::string_view name)
+{
+    for (TargetSystem target : {TargetSystem::windows, TargetSystem::linuxGnu, TargetSystem::macos}) {
+        if (name == targetName(target)) {
+            return target;
+        }
+    }
+    return std::nullopt;
+}
+
+// `windows,linux`
+std::optional<std::string> parseCheckTargets(std::string_view text, std::vector<TargetSystem>& targets)
+{
+    targets.clear();
+    for (size_t begin = 0; begin <= text.size();) {
+        const size_t end = std::min(text.find(',', begin), text.size());
+        const std::string_view name = text.substr(begin, end - begin);
+        const std::optional<TargetSystem> target = targetNamed(name);
+        if (!target) {
+            return "--check-targets takes windows, linux and macos, with commas between them, not '" + std::string(name) + "'";
+        }
+        if (std::find(targets.begin(), targets.end(), *target) == targets.end()) {
+            targets.push_back(*target);
+        }
+        begin = end + 1;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> checkCpu(const DriverOptions& options, TargetSystem target)
+{
+    // `native` is the processor bobc runs on, and v2 to v4 are levels of x86-64.
+    if (options.cpu != "baseline" && (options.cpu == "native" ? isX64(target) != isX64(hostSystem) : !isX64(target))) {
+        return "--cpu=" + options.cpu + " isn't a processor that --target=" + targetName(target) + " runs on";
+    }
+    return std::nullopt;
+}
+
+// The option given that asks for something else than a check, or empty.
+std::string notWithCheckTargets(const DriverOptions& options, bool targetGiven)
+{
+    const std::pair<bool, const char*> others[] = {
+        {targetGiven, "--target"},
+        {options.profile != Profile::hosted, "--profile"},
+        {options.make, options.buildAll ? "--build-all" : "--make"},
+        {options.compileOnly, "-c"},
+        {!options.outputPath.empty(), "-o"},
+        {options.dll, "--dll"},
+        {options.serve, "--serve"},
+        {options.syntaxOnly, "--syntax-only"},
+        {options.lint != LintMode::off, "--lint"},
+        {options.fix, "--fix"},
+        {options.dumpTokens || options.dumpLlvm || options.dumpAst != AstDumpFormat::none, "--dump-tokens, --dump-ast or --dump-llvm"},
+        {options.explainDispatch || options.explainEffects || options.explainGenerics, "--explain-dispatch, --explain-effects or --explain-generics"},
+        {options.timePhases, "--time-phases"},
+        {!options.unitOutputDir.empty(), "--unit-output-dir"},
+        {!options.depFile.empty(), "--depfile"},
+        {!options.moduleInterfaces.empty(), "--module-interface"},
+        {!options.interfaceReady.empty(), "--interface-ready"},
+        {!options.compareInterface.empty(), "--compare-interface"},
+        {!options.entrySymbol.empty(), "--entry"},
+        {!options.linkInputs.empty() || !options.defInputs.empty(), "files to link"},
+    };
+    for (const auto& [isGiven, name] : others) {
+        if (isGiven) {
+            return name;
+        }
+    }
+    return {};
 }
 
 }
@@ -216,11 +289,17 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         }
         else if (arg.starts_with("--target=")) {
             std::string_view name = arg.substr(std::string_view("--target=").size());
-            if (name != "windows" && name != "linux" && name != "macos") {
+            const std::optional<TargetSystem> target = targetNamed(name);
+            if (!target) {
                 return "--target takes windows, linux or macos, not '" + std::string(name) + "'";
             }
-            options.target = name == "windows" ? TargetSystem::windows : name == "linux" ? TargetSystem::linuxGnu : TargetSystem::macos;
+            options.target = *target;
             targetGiven = true;
+        }
+        else if (arg.starts_with("--check-targets=")) {
+            if (std::optional<std::string> error = parseCheckTargets(arg.substr(std::string_view("--check-targets=").size()), options.checkTargets)) {
+                return error;
+            }
         }
         else if (takeValue(arg, "--cpu=", options.cpu)) {
             if (!isTargetCpu(options.cpu)) {
@@ -279,6 +358,24 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
     if (options.showHelp || options.showVersion) {
         return std::nullopt;
     }
+    if (!options.checkTargets.empty()) {
+        if (const std::string other = notWithCheckTargets(options, targetGiven); !other.empty()) {
+            return "--check-targets only checks a program, for each system it names, so it can't be combined with " + other;
+        }
+        if (!hasExtension(options.inputPath, ".bob")) {
+            return "--check-targets needs a .bob input" + (options.inputPath.empty() ? "" : ", not '" + options.inputPath + "'");
+        }
+        for (TargetSystem target : options.checkTargets) {
+            if (std::optional<std::string> error = checkCpu(options, target)) {
+                return error;
+            }
+            if (!sema::platformRank(options.inputPath, {target, true})) {
+                return "'" + options.inputPath + "' is in " + sema::platformPartOf(options.inputPath) + ", which isn't for " + targetName(target) +
+                       "; check a program that imports it";
+            }
+        }
+        return std::nullopt;
+    }
     if (options.profile != Profile::hosted) {
         if (targetGiven && options.target != TargetSystem::windows) {
             return "--target=" + std::string(targetName(options.target)) + std::string(" is for hosted programs; a freestanding image runs without a system, so leave --target out");
@@ -311,11 +408,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
                    libraryExtension(options.target) + " files";
         }
     }
-    if (options.cpu != "baseline") {
-        // `native` is the processor bobc runs on, and v2 to v4 are levels of x86-64.
-        if (options.cpu == "native" ? isX64(options.target) != isX64(hostSystem) : !isX64(options.target)) {
-            return "--cpu=" + options.cpu + " isn't a processor that --target=" + targetName(options.target) + " runs on";
-        }
+    if (std::optional<std::string> error = checkCpu(options, options.target)) {
+        return error;
     }
     if (options.target != TargetSystem::windows) {
         const std::string target = "--target=" + std::string(targetName(options.target));
@@ -460,6 +554,9 @@ const char* driverUsage()
            "                          hosted program runs\n"
            "                          (default: the system bobc runs on). Linux and macOS take .o and .a inputs, and write a\n"
            "                          module as lib<name>.a; --dll and -g aren't supported for Linux yet\n"
+           "  --check-targets=<list>  only check, building nothing: the input and the modules it imports, from their source, for\n"
+           "                          each system in the list (--check-targets=windows,linux), and that the versions of a\n"
+           "                          module in platform/ folders offer the same\n"
            "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
            "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
            "  --module-path=<dir>     also look for imported modules here (repeatable): their interfaces (.bobi),\n"

@@ -232,6 +232,21 @@ def shardedTests(checks, program, log):
     return max(abs(code) for code, _ in finished)
 
 
+def checkTargets(checks, compiler, log):
+    """The sample modules and programs, checked for every system; one of them has platform folders."""
+    samples = root / "tests/programs"
+    programs = [samples / "platform/app.bob", *sorted((samples / "modules").glob("*.bob"))]
+
+    def check(program):
+        part = log.with_suffix(f".{program.parent.name}-{program.stem}.log")
+        return checks.call([str(compiler), "--check-targets=windows,linux,macos", str(program)], part, baseEnvironment()), part
+
+    with ThreadPoolExecutor(shards) as pool:
+        finished = list(pool.map(check, programs))
+    log.write_bytes(b"\n".join(part.read_bytes() for _, part in finished))
+    return max(abs(code) for code, _ in finished)
+
+
 def bash(checks, command, setup, script, processors=jobs):
     def run(log):
         # In braces, so that bash has read all of it before a command can take its input.
@@ -257,6 +272,7 @@ def windowsPart(checks, linuxRuntimeDone, windowsDone):
         checks.step("windows: build, release", build)
         checks.step("windows: bobToolingTests", lambda log: checks.call([str(bin / "bobToolingTests.exe"), "--gtest_brief=1"], log, baseEnvironment()),
                     after=["windows: build, release"])
+        checks.step("windows: samples, checked for every system", lambda log: checkTargets(checks, bin / "bobc.exe", log), after=["windows: build, release"])
         checks.step("windows: bobTests", tests, after=["windows: build, release"])
     finally:
         windowsDone.set()
@@ -295,6 +311,7 @@ def macosPart(checks, quick):
     checks.step("macos: runtime and its tests", here(runtimeTests))
     checks.step("macos: bobToolingTests", lambda log: checks.call([str(bin / "bobToolingTests"), "--gtest_brief=1"], log, baseEnvironment()),
                 after=[build])
+    checks.step("macos: samples, checked for every system", lambda log: checkTargets(checks, bin / "bobc", log), after=[build])
     checks.step("macos: bobTests", lambda log: shardedTests(checks, bin / "bobTests", log), after=[build])
     if not quick:
         checks.step("macos: threads under ThreadSanitizer", here("bash tests/threadSanitizer.sh"), after=[build])

@@ -1127,7 +1127,8 @@ TEST_F(LinuxTarget, ImportsForTheOtherSystemAreErrors)
 TEST_F(LinuxTarget, CompileTimeCodeCantRunTheOtherSystemsModules)
 {
     write("kit.bob", "module kit, 1.0.0\n{\n    interface {\n        @[constant] BASE: int32 := 40;\n        msg answer -> int32 { return 42; }\n"
-                     "        @[open] class Shape { msg sides -> int32 { return 3; } }\n    }\n}\n");
+                     "        @[open] class Shape { msg sides -> int32 { return 3; } }\n"
+                     "        class Wide { public { a: int64; b: int64; c: int64; d: int64; e: int64; f: int64; } msg sum -> int64 { return a + f; } }\n    }\n}\n");
     const bob::TargetSystem other = bob::hostSystem == bob::TargetSystem::windows ? bob::TargetSystem::linuxGnu : bob::TargetSystem::windows;
     std::string output;
     auto compiles = [&](bob::TargetSystem target, const std::string& declarations) {
@@ -1139,13 +1140,15 @@ TEST_F(LinuxTarget, CompileTimeCodeCantRunTheOtherSystemsModules)
     const std::string message = "    @[constant] ANSWER: int32 := kit answer;\n";
     const std::string object = "    @[constant] SIDES: int32 := self count;\n    msg count -> int32 { s: kit.Shape; return s sides; }\n";
 
+    const std::string fields = "    @[constant] WIDE: int64 := (kit.Wide a: 1 b: 2 c: 3 d: 4 e: 5 f: 6) sum;\n";
+
     ASSERT_EQ(buildFor(bob::hostSystem, "kit.bob", output), 0) << output;
-    for (const std::string& declarations : {own, message, object}) {
+    for (const std::string& declarations : {own, message, object, fields}) {
         EXPECT_TRUE(compiles(bob::hostSystem, declarations)) << output;
     }
     ASSERT_EQ(buildFor(other, "kit.bob", output), 0) << output;
     EXPECT_TRUE(compiles(other, own)) << output;
-    for (const auto& [declarations, name] : {std::pair(message, "ANSWER"), std::pair(object, "SIDES")}) {
+    for (const auto& [declarations, name] : {std::pair(message, "ANSWER"), std::pair(object, "SIDES"), std::pair(fields, "WIDE")}) {
         EXPECT_FALSE(compiles(other, declarations));
         EXPECT_NE(output.find(std::string("couldn't run constant '") + name + "': it needs code from module 'kit', which is compiled for " +
                               bob::targetName(other)),
@@ -1799,6 +1802,275 @@ TEST_F(PlatformFolders, TheProgramRunsThisSystemsVersion)
     const RunResult result = runExe(workPath("app.exe"));
     EXPECT_EQ(result.exitCode, 0);
     EXPECT_NE(result.stdOut.find(std::string("platform/") + bob::targetName(bob::hostSystem)), std::string::npos) << result.stdOut;
+}
+
+// `bobc --check-targets=`
+class TargetCheck : public PlatformFolders {
+protected:
+    int check(std::string& output, std::vector<bob::TargetSystem> targets = {bob::TargetSystem::windows, bob::TargetSystem::linuxGnu},
+              const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        const int code = buildFor(bob::hostSystem, "app.bob", output, [&](bob::driver::DriverOptions& options) {
+            options.checkTargets = std::move(targets);
+            if (configure) {
+                configure(options);
+            }
+        });
+        std::replace(output.begin(), output.end(), '\\', '/');
+        return code;
+    }
+
+    void writeModule(const std::string& folder, const std::string& body, const std::string& header = "module lab, 1.0.0\n")
+    {
+        llvm::sys::fs::create_directories(workPath(folder.c_str()));
+        write(folder + "/lab.bob", header + "{\n" + body + "\n}\n");
+    }
+
+    // What the check says of two versions' `interface { }` sections, for a program that uses nothing of them.
+    std::string differences(const std::string& windows, const std::string& linuxOnes)
+    {
+        write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+        writeModule("platform/windows", "interface {\n" + windows + "\n}");
+        writeModule("platform/linux", "interface {\n" + linuxOnes + "\n}");
+        std::string output;
+        const int code = check(output);
+        EXPECT_EQ(code, output.find(" error: ") != std::string::npos ? 1 : 0) << output;
+        return output;
+    }
+};
+
+TEST_F(TargetCheck, TheSampleProgram)
+{
+    std::string output;
+    const auto forSample = [](bob::driver::DriverOptions& options) { options.inputPath = BOB_TEST_PROGRAMS_DIR "/platform/app.bob"; };
+    EXPECT_EQ(check(output, {bob::TargetSystem::windows, bob::TargetSystem::linuxGnu, bob::TargetSystem::macos}, forSample), 0);
+    EXPECT_EQ(output, "");
+    ASSERT_EQ(make("app.bob", output,
+                   [&](bob::driver::DriverOptions& options) {
+                       forSample(options);
+                       options.unitOutputDir = workPath("");
+                       options.outputPath = workPath("sample.exe");
+                   }),
+              0)
+        << output;
+    EXPECT_EQ(runExe(workPath("sample.exe")).exitCode, 0);
+}
+
+TEST_F(TargetCheck, AMessageMissingFromOneVersionIsReported)
+{
+    const std::string output = differences("msg copy: (text: string) { } msg paste -> string { return \"\"; }", "msg paste -> string { return \"\"; }");
+    EXPECT_NE(output.find("platform/windows/lab.bob:4:5: error: 'lab copy:' is only there for windows, not for linux ("), std::string::npos) << output;
+    EXPECT_NE(output.find("platform/linux/lab.bob) [sema.versionsDiffer]"), std::string::npos) << output;
+    EXPECT_NE(output.find("1 error\n"), std::string::npos) << output;
+}
+
+TEST_F(TargetCheck, WhatACallerCanWriteMustMatch)
+{
+    const struct {
+        const char* windows;
+        const char* linuxOnes;
+        const char* expected;
+    } cases[] = {
+        {"msg size -> int32 { return 1; }", "msg size -> int64 { return 1; }", "'lab size' answers a 'int64' for linux, but answers a 'int32' for windows"},
+        {"msg size { }", "msg size -> int64 { return 1; }", "'lab size' answers a 'int64' for linux, but answers nothing for windows"},
+        {"msg put: (n: int32) to: (m: int32) { }", "msg put: (n: int32) to: (m: int32?) { }", "'lab put:to:' takes a 'int32?' for 'to:' for linux, but takes a 'int32' for 'to:' for windows"},
+        // Written otherwise, though they stand for the same here.
+        {"@[alias] type Word := int32; msg put: (n: Word) { }", "@[alias] type Word := int64; msg put: (n: int32) { }", "'lab put:' takes a 'int32'"},
+        {"@[noalloc] msg put: (n: int32) { }", "msg put: (n: int32) { }", "'lab put:' isn't '@[noalloc]' for linux, but is '@[noalloc]' for windows"},
+        {"msg load { }", "@[async] msg load { }", "'lab load' is '@[async]' for linux"},
+        {"msg load -> int32 { return 1; }", "msg load -> int32 { fail 3; }", "'lab load' can fail with a 'int32' for linux, but can't fail for windows"},
+        {"msg load -> int32 { fail \"no\"; }", "msg load -> int32 { fail 3; }", "'lab load' can fail with a 'int32' for linux, but can fail with a 'string' for windows"},
+        {"msg load -> int32 { return 1; }", "@[extern: \"C\"] msg load -> int32;", "'lab load' is a C function, which needs 'unsafe' for linux"},
+        {"@[constant] MOST: int32 := 5;", "@[constant] MOST: int64 := 5;", "'MOST' is a 'int64' for linux, but is a 'int32' for windows"},
+        {"@[constant] MOST := 5;", "@[constant] MOST := \"5\";", "'MOST' is a 'string' for linux"},
+        {"record Point { x: int32; y: int32; }", "record Point { x: int32; }", "'Point y' is only there for windows"},
+        {"record Point { x: int32; y: int32; }", "record Point { y: int32; x: int32; }", "'Point' has its fields in another order for linux than for windows"},
+        {"record Point { x: int32; }", "record Point { x: int16; }", "'Point x' is a 'int16' for linux"},
+        {"record Point { x: int32; }", "class Point { public { x: int32; } }", "'Point' is a class for linux, but is a record for windows"},
+        {"@[alias] type Handle := int32;", "type Handle := int32;", "'Handle' is a type of its own for linux, but is another name for a type for windows"},
+        {"type Handle := opaque;", "type Handle := opaque; type Icon := opaque inherits Handle;", "'Icon' is only there for linux"},
+        {"enum Color { red; green; }", "enum Color { red; green; blue; }", "'Color blue' is only there for linux"},
+        {"enum Token { number: int32; stop; }", "enum Token { number: int64; stop; }", "'Token number' carries a 'int64' for linux"},
+        {"enum Color : uint8 { red; }", "enum Color : uint16 { red; }", "'Color' is stored as a 'uint16' for linux"},
+        {"class Gauge { public { rate: int32 := 1; } }", "class Gauge { readable { rate: int32 := 1; } }", "'Gauge rate' can only be read for linux"},
+        {"@[protocol] class Runs { msg go; } class Go implements Runs { public { n: int32; } msg go { } } class Gauge { public { r: Runs := Go n: 1; } }",
+         "@[protocol] class Runs { msg go; } class Go implements Runs { public { n: int32; } msg go { } } class Gauge { public { r: Runs; } }",
+         "'Gauge r' has to be given a value when the object is made for linux"},
+        {"class Gauge { msg tick { } }", "class Gauge { @[static] msg tick { } }", "'Gauge tick' is only there for windows"},
+        {"@[open] class Gauge { msg tick { } }", "class Gauge { msg tick { } }", "'Gauge' isn't '@[open]' for linux"},
+        {"class Gauge { msg tick { } }", "class Gauge { msg tick { } msg destroy { } }", "'Gauge' has a 'destroy', so it can't be copied for linux"},
+        {"class Gauge { msg tick { } }", "class Gauge { msg tick; }", "'Gauge' is abstract for linux"},
+        {"class Gauge { } class Alarm inherits Gauge { }", "class Gauge { } class Alarm { }", "'Alarm' inherits nothing for linux"},
+        {"@[protocol] class Runs { msg go; } class Gauge implements Runs { msg go { } }", "@[protocol] class Runs { msg go; } class Gauge { msg go { } }",
+         "'Gauge' implements no protocol for linux, but implements 'Runs' for windows"},
+        {"@[protocol] class Runs { msg go; }", "@[protocol] class Runs { msg go { } }", "'Runs go' has a body for linux"},
+        {"extends int32 { msg twice -> int32 { return self * 2; } }", "extends int64 { msg twice -> int64 { return self * 2; } }", "'int32 twice' is only there for windows"},
+        {"namespace net { record Packet { n: int32; } }", "record Packet { n: int32; }", "'net.Packet' is only there for windows"},
+        {"generic [T: type] { class Box { public { value: T; } } }", "generic [T: type] { class Box { public { value: T?; } } }", "'Box value' is a 'T?' for linux"},
+        {"generic [T: type] { class Box { public { value: T; } } }", "generic [T: type, n: int32] { class Box { public { value: T; } } }",
+         "'Box' is generic in '[T: type, n: int32]' for linux"},
+        {"generic [T: type] { class Box { public { value: T; } } }", "generic [T: type] { requires T { msg < (o: T) -> bool; } class Box { public { value: T; } } }",
+         "'Box' has 'requires T { msg < (o: T) -> bool; }' for linux, but requires nothing of its blanks for windows"},
+        {"@[open] class Gauge { private { msg reset { } } }", "@[open] class Gauge { }", "'Gauge reset' is only there for windows"},
+        {"@[executor] ui; class Gauge { }", "@[executor] ui; @[runsOn: ui] class Gauge { }", "'Gauge' runs on 'ui' for linux"},
+        {"@[shareable] class Gauge { }", "class Gauge { }", "'Gauge' isn't '@[shareable]' for linux"},
+        {"@[reflect: invoke] class Gauge { }", "@[reflect: identity] class Gauge { }", "'Gauge' has the reflection level 'identity' for linux"},
+        {"type Most := 0 to: 5;", "@[constant] Most := 5;", "'Most' is a constant for linux, but is a range for windows"},
+        {"generic [T: type] { extends array of: T { msg second -> T { return self at: 1; } } }", "", "'array of: T second' is only there for windows"},
+    };
+    for (const auto& each : cases) {
+        const std::string output = differences(each.windows, each.linuxOnes);
+        EXPECT_NE(output.find(std::string(" error: ") + each.expected), std::string::npos) << each.windows << "\n" << each.linuxOnes << "\n" << output;
+        EXPECT_NE(output.find("[sema.versionsDiffer]"), std::string::npos) << output;
+    }
+}
+
+TEST_F(TargetCheck, WhatOnlyTheModuleSeesMayDiffer)
+{
+    const struct {
+        const char* windows;
+        const char* linuxOnes;
+    } cases[] = {
+        {"@[alias] type Word := int32; msg put: (n: Word) -> array of: Word { return [n]; }", "@[alias] type Word := int64; msg put: (n: Word) -> array of: Word { return [n]; }"},
+        {"type Handle := int32; msg open -> Handle { return Handle fromValue: 1; }", "type Handle := uint64; msg open -> Handle { return Handle fromValue: 1; }"},
+        {"type Percent := 0 to: 100;", "type Percent := 0 to: 1000;"},
+        {"@[constant] MOST: int32 := 5; @[constant] NAMES := [\"a\"];", "@[constant] MOST: int32 := 6; @[constant] NAMES := [\"b\", \"c\"];"},
+        {"enum Code { gone := 2; full := 5; }", "enum Code { gone := 7; full := 9; }"},
+        {"class Gauge { private { a: int32 := 1; } msg tick { } }", "class Gauge { private { b: string := \"\"; c: int64 := 0; } msg tick { self other; } private { msg other { } } }"},
+        {"class Kept { } class Bag { private { k: Kept?; } msg put: (item: Kept) { k := item; } }", "class Kept { } class Bag { private { k: Kept?; } msg put: (other: Kept) { } }"},
+        {"class Meter { private { msg reset { } } msg tick { self reset; } }", "class Meter { msg tick { } }"},
+        {"class Meter { public { a: int32; b: int32; } }", "class Meter { public { b: int32 := 3; a: int32; } }"},
+        {"msg half: (n: int32) -> int32 { pre { check that: n > 0; } return n / 2; }", "msg half: (n: int32) -> int32 { return n / 2; }"},
+        {"@[packed] record Mark { a: int8; n: int32; }", "record Mark { a: int8; n: int32; }"},
+        // An override is the code's business.
+        {"@[open] class Base { @[open] msg go { } } class Gauge inherits Base { @[override] msg go { } }", "@[open] class Base { @[open] msg go { } } class Gauge inherits Base { }"},
+        {"namespace net { record P { n: int32; } record Q { p: P; } }", "namespace net { record P { n: int32; } record Q { p: net.P; } }"},
+        {"generic [T: type] { class Box { public { value: T; } msg peek -> T { return value; } } }", "generic [E: type] { class Box { public { value: E; } msg peek -> E { return value; } } }"},
+        {"msg twice: (n: int32) -> int32 { return n + n; } record A { n: int32; } record B { n: int32; }", "record B { n: int32; } record A { n: int32; } msg twice: (m: int32) -> int32 { return m * 2; }"},
+    };
+    for (const auto& each : cases) {
+        EXPECT_EQ(differences(each.windows, each.linuxOnes), "") << each.windows << "\n" << each.linuxOnes;
+    }
+    // What isn't exported.
+    write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 { return lab one; }\n}\n");
+    writeModule("platform/windows", "interface { msg one -> int32 { return lab two; } }\nimplementation { msg two -> int32 { return 1; } class Hidden { } }");
+    writeModule("platform/linux", "interface { msg one -> int32 { return 1; } }\nimplementation { @[constant] OWN := 5; }");
+    std::string output;
+    EXPECT_EQ(check(output), 0);
+    EXPECT_EQ(output, "");
+}
+
+TEST_F(TargetCheck, VersionNumbersMustMatch)
+{
+    write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    writeModule("platform/windows", "interface { }");
+    writeModule("platform/linux", "interface { }", "module lab, 1.1.0\n");
+    std::string output;
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("platform/linux/lab.bob:1:8: error: 'lab' is version 1.1.0 for linux, but is version 1.0.0 for windows ("), std::string::npos) << output;
+}
+
+TEST_F(TargetCheck, ErrorsNameTheSystems)
+{
+    using bob::TargetSystem;
+    write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 {\n        if Target isUnix { (ThreadOptions name: \"a\") apartment; }\n        return lab nothing;\n    }\n}\n");
+    writeModule("platform/windows", "interface { }");
+    writeModule("platform/unix", "interface { }");
+    std::string output;
+    EXPECT_EQ(check(output, {TargetSystem::windows, TargetSystem::linuxGnu, TargetSystem::macos}), 1);
+    EXPECT_NE(output.find("(for windows, linux and macos) [sema."), std::string::npos) << output;
+    EXPECT_NE(output.find("program is for linux (for linux) [sema.notOnTarget]"), std::string::npos) << output;
+    EXPECT_NE(output.find("program is for macos (for macos) [sema.notOnTarget]"), std::string::npos) << output;
+    EXPECT_EQ(output.find("(for windows) "), std::string::npos) << output;
+
+    // A module's error keeps what imports it from being checked, for that system.
+    write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 { return lab one; }\n}\n");
+    writeModule("platform/windows", "interface { msg one -> int32 { return 1; } }");
+    writeModule("platform/unix", "interface { msg one -> int32 { return two; } }");
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("(for linux) [sema.undeclared]"), std::string::npos) << output;
+    EXPECT_NE(output.find("bobc: didn't check '"), std::string::npos) << output;
+    EXPECT_NE(output.find("app.bob' for linux: 'lab' has errors"), std::string::npos) << output;
+    EXPECT_EQ(output.find("[sema.versionsDiffer]"), std::string::npos) << output;
+
+    write("middle.bob", "module middle, 1.0.0\nimport lab;\n{\n    interface { }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport middle;\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("middle.bob' for linux: 'lab' has errors"), std::string::npos) << output;
+    EXPECT_NE(output.find("app.bob' for linux: 'lab' has errors"), std::string::npos) << output;
+
+    // Nothing for one of them.
+    write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    msg main: (args: array) -> int32 { return lab one; }\n}\n");
+    llvm::sys::fs::remove_directories(workPath("platform/unix"));
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("there's no 'lab' for linux; found it for windows (for linux) [sema.importNotFound]"), std::string::npos) << output;
+    EXPECT_EQ(check(output, {TargetSystem::windows}), 0) << output;
+}
+
+TEST_F(TargetCheck, WritesNothing)
+{
+    writeModuleProgram();
+    std::string output;
+    EXPECT_EQ(check(output), 0) << output;
+    std::error_code error;
+    for (llvm::sys::fs::directory_iterator file(workPath(""), error), end; file != end && !error; file.increment(error)) {
+        EXPECT_TRUE(llvm::StringRef(file->path()).ends_with(".bob")) << file->path();
+    }
+}
+
+TEST_F(TargetCheck, CompileTimeCodeRunsUnlessItNeedsAModules)
+{
+    write("lab.bob", "module lab, 1.0.0\n{\n    interface {\n        @[constant] MOST: int32 := 4 * 2;\n        class Box { public { n: int32; a: int64; b: int64; c: int64; d: int64; } msg size -> int32 { return n; } }\n"
+                     "        msg twice: (n: int32) -> int32 { return n * 2; }\n    }\n}\n");
+    const auto program = [&](const std::string& declarations) {
+        write("app.bob", "program app, 1.0.0\nimport lab;\n{\n    " + declarations + "\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    };
+    std::string output;
+    const auto verbose = [](bob::driver::DriverOptions& options) { options.verbose = true; };
+    for (bob::TargetSystem system : {bob::TargetSystem::windows, bob::TargetSystem::linuxGnu, bob::TargetSystem::macos}) {
+        program("@[compiletime] { if MOST <> 9 { compiler error: \"most is \\(MOST)\"; } }");
+        EXPECT_EQ(check(output, {system}), 1);
+        EXPECT_NE(output.find("error: most is 8 (for " + std::string(bob::targetName(system)) + ") [compiletime.error]"), std::string::npos) << output;
+
+        program("@[constant] FOUR := lab twice: 2; @[constant] NEXT: int32 := FOUR + 1; @[constant] SIZE := (Box n: 3 a: 1 b: 2 c: 3 d: 4) size; @[constant] OWN := MOST + 1;\n"
+                "    @[compiletime] { if OWN <> 9 { compiler error: \"own\"; } }");
+        EXPECT_EQ(check(output, {system}, verbose), 0) << output;
+        EXPECT_NE(output.find("has compile-time code that needs a module's code, which didn't run"), std::string::npos) << output;
+    }
+}
+
+TEST_F(TargetCheck, InterfacesWithoutSource)
+{
+    writeApp();
+    writeVersion("platform/windows");
+    writeVersion("platform/linux");
+    std::string output;
+    ASSERT_EQ(buildLinux("platform/linux/clipboard.bob", output), 0) << output;
+    llvm::sys::fs::remove(workPath("platform/linux/clipboard.bob"));
+    EXPECT_EQ(check(output), 0);
+    EXPECT_NE(output.find("app.bob:2:8: warning: 'clipboard' isn't the same file for each system, and its versions can't be compared: '"), std::string::npos) << output;
+    EXPECT_NE(output.find("platform/linux/clipboard.bobi' has no source [sema.versionsNotCompared]"), std::string::npos) << output;
+}
+
+TEST_F(TargetCheck, ImportsThatCantBeTaken)
+{
+    using bob::TargetSystem;
+    writeApp();
+    writeVersion("platform/linux");
+    writeVersion("platform/x64");
+    std::string output;
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("neither folder is more specific; put the one to use in platform/linux/x64 (for linux) [sema.ambiguousImport]"), std::string::npos) << output;
+    llvm::sys::fs::remove_directories(workPath("platform"));
+
+    write("clipboard.bob", "module clipboard, 1.0.0\nimport other;\n{\n    interface { }\n}\n");
+    write("other.bob", "module other, 1.0.0\nimport clipboard;\n{\n    interface { }\n}\n");
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("other.bob:2:8: error: modules can't import each other in a circle: 'clipboard' imports 'other' imports 'clipboard'"), std::string::npos) << output;
+
+    write("clipboard.bob", "module klipboard, 1.0.0\n{\n    interface { }\n}\n");
+    EXPECT_EQ(check(output), 1);
+    EXPECT_NE(output.find("clipboard.bob:1:8: error: this is 'klipboard', not 'clipboard'"), std::string::npos) << output;
 }
 
 // Ports, interrupts and most of `Cpu` are x86-64's; the rest of the unit is checked as usual.

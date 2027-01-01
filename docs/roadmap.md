@@ -460,7 +460,7 @@ From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2
 | TG-04 ✅ | Platform folders, `.bobi` files included. **Done 2026-12-31** (semantics.md "Platform folders"; `moduleSearch.cpp`) | Before LX step 4 |
 | TG-05 | `buildOption`, `--option=`, `--list-options` | With TG-01 to TG-04 |
 | TG-06 ✅ | `sema.notOnTarget` for Windows-only features on the other systems. **Done 2026-12-31** for Linux and macOS: `ThreadOptions apartment:` is the only one (semantics.md "Thread options"). `Target`'s Linux and macOS values came with TG-01. It was planned with LX-03, which is built without it | After TG-01 and TG-02 |
-| TG-07 | `--check-targets=`, comparing the versions of each platform module by the rule of TD6, and run by `tools/check.py` | After TG-06 |
+| TG-07 ✅ | `--check-targets=`, comparing the versions of each platform module by the rule of TD6, and run by `tools/check.py`. **Done 2026-12-31** (semantics.md "Checking for several systems"; `versionCompare.cpp`, `driver/targetCheck.cpp`). With it, a crash fixed: compile-time code that made an object of a module's class when compiling for another system | After TG-06 |
 
 ### Debugging (DBG)
 Steps 2 to 8 of `bob-proposal-debugging.md` §7, as DBG-2 to DBG-8. Step 1 is built (P12-38, P12-40).

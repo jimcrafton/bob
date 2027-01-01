@@ -57,6 +57,7 @@ add_library(bobCompiler STATIC
     driver/objectEmitter.cpp
     driver/phaseTimes.cpp
     driver/programRecord.cpp
+    driver/targetCheck.cpp
     driver/toolchain.cpp
     "${bobCompilerIdSource}"
 )

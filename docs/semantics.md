@@ -984,11 +984,46 @@ platform/unix/paths.bob          # Linux and macOS share one
 - **Which files count.** With `--make`, in each of these folders `name.bob`, else `name.bobi`. Without it, only `name.bobi`, so compile the version you mean first: one that isn't compiled is passed over.
 - **A file inside a platform folder** looks in the folder that holds `platform` first, platform folders included, and then in its own. So it can import shared modules, and gets the same version of a platform module as the rest of the program.
 - **Only for other systems:** `sema.importNotFound` says so: "there's no 'clipboard' for linux; found it for windows".
-- **The other versions aren't opened,** so their mistakes don't show, and their compile-time code doesn't run.
+- **The other versions aren't opened,** so their mistakes don't show, and their compile-time code doesn't run. `--check-targets=` (below) opens them.
 - **`--make -v`** says which file each module is. With `--unit-output-dir=`, the versions share one `.lib` and `.bobi`: `--make` compiles the module again when the version it was built from isn't the one it now means.
 - **Tools** have no `--target=`. A document in a platform folder is for that system; any other is for the system the tool runs on. Of several open versions of a module, each document gets the one for its own system. A rename changes only the version it reaches.
 
 Tests: `PlatformFolders.*`, `ToolingOrder.OfAPlatformsVersionsTheRightOneIsMeant`.
+
+**Checking for several systems (TG-07)**
+
+`bobc --check-targets=windows,linux,macos app.bob` checks the program and every module it imports for each of the systems, on any of them. It builds nothing and writes no file.
+```text
+platform/windows/clipboard.bob:6:13: error: 'clipboard copyImage:' is only there for windows, not for linux (platform/linux/clipboard.bob) [sema.versionsDiffer]
+app.bob:12:9: error: 'ThreadOptions apartment:' is for COM, which only windows has, and this program is for linux (for linux) [sema.notOnTarget]
+```
+- **Every module is read from its source,** chosen as `--make` chooses it. A module with only a `.bobi` is used as it is. Warnings show for all of them.
+- **Each message ends with the systems it's for;** what several have in common is said once. A unit isn't checked for a system when a module it needs has errors there: `bobc: didn't check 'app.bob' for linux: 'clipboard' has errors`.
+- **The versions of a module must match in everything a caller can write** (TD6), used by the program or not. Otherwise it's `sema.versionsDiffer`. Each is compared with the version of the first system named. An ordinary build doesn't compare them.
+
+| The same in each version | May differ |
+|---|---|
+| exported names, and what kind of thing each is | what isn't exported |
+| a message's types, as written (`Word` matches `Word`, whatever it stands for); whether it's class-side, or a C function | its code; its parameters' names; whether it keeps one |
+| what it fails with; `@[noalloc]`, `@[async]`, `@[open]`, `@[runsOn:]`, `@[mutating]`, `@[deferred]`, `@[compiletime]` | its contracts |
+| a class's superclass, protocols, `@[open]`, `@[shareable]`, `@[runsOn:]` and reflection level; whether it's abstract, can be copied, or can be made without giving a field; whether it has a private subclass, which a `case` needs an `else` for | its private fields; which messages it overrides; its private messages, unless it's `@[open]` |
+| a public field's type, `readable`, `@[weak]`, `@[unowned]` and locks, and whether it has to be given | its first value; the order of a class's fields |
+| a record's fields, in order | its alignment and packing |
+| an enum's members, what each carries, and what it's stored as | the members' numbers |
+| an alias, a type of its own, a range, an opaque handle: which of them it is | what it stands for; a range's bounds |
+| a constant's type | its value |
+| a generic block's blanks and what it requires of them | the blanks' names |
+| the version number | |
+
+- **As written** means by what each name refers to: `Point` and `net.Point` are the same when they name the same type. `int32` and an alias of it aren't, since the alias may be something else on another system.
+- **Compile-time code runs,** so `compiler error:` is reported and constants have their values. What needs the code of an imported module can't run, as nothing is compiled: that constant has no value, and no error says so. A type that uses it isn't checked then. `-v` names each file with such code, and which file each module is.
+- **Errors about imports** that an ordinary build gives without a code have one here: `sema.importCycle`, modules that import each other in a circle; `sema.badImport`, a file that declares another name than the one imported, or isn't a module. A file that can't be read is `driver.unreadable`.
+- **An interface without source** can't be compared, as it writes aliases out: `sema.versionsNotCompared`, a warning at the import.
+- **Only hosted programs.** `platform/none/` isn't compared, and `--profile=` can't be given. Neither can options that build, dump or rewrite.
+- **A file in a platform folder** can be checked itself, for the systems its folder is for. That doesn't compare it: check a program that imports it.
+- **For macOS, without an LLVM that makes arm64 code,** `Target` answers what an M1 has, which every macOS program is compiled for.
+
+`sema::versionDifferences` (`versionCompare.cpp`) compares two analyzed versions and needs no LLVM; `driver/targetCheck.cpp` finds and analyzes them. `tools/check.py` checks the sample modules and `tests/programs/platform/app.bob`. Tests: `TargetCheck.*`.
 
 **Names**
 - An imported module's top-level names are used unqualified.

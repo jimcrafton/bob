@@ -141,6 +141,10 @@ TargetProcessor targetProcessor(TargetSystem target, const std::string& cpu)
     std::string error;
     const std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(target, 0, error, cpu);
     if (!machine) {
+        // An LLVM without arm64 builds nothing for macOS, but --check-targets= can check for it: what an M1 has.
+        if (!isX64(target)) {
+            processor.features = {"hasAes", "hasCrc32", "hasCrc32c", "hasDotProduct", "hasFp16", "hasLse", "hasNeon", "hasSha"};
+        }
         return processor;
     }
     const llvm::MCSubtargetInfo& subtarget = machine->getMCSubtargetInfo();

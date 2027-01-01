@@ -2565,6 +2565,12 @@ platform/unix/paths.bob          # Linux and macOS share one
 ```
 `import clipboard` takes the most specific one: `platform/<os>/<architecture>/`, then `<os>`, `apple`, `unix` or `<architecture>`, then the plain folder. The other versions aren't opened at all. If only another system has the module, the error says so: "there's no 'clipboard' for linux; found it for windows". `bobc --make -v` shows which file was taken. Freestanding programs use `platform/none/`.
 
+A build for Windows can't see that the Linux `clipboard` lacks a message. To find out without a Linux machine:
+```text
+bobc --check-targets=windows,linux app.bob
+```
+It checks the program and its modules for each system, builds nothing, and compares the versions of each module: what a program can write with one, it must be able to write with the others. What may differ, such as a constant's value or a class's private fields, is in `semantics.md`, "Checking for several systems".
+
 The full list of messages is in `semantics.md`, "`Target`".
 
 ### How do I write an interrupt handler?
@@ -2738,6 +2744,9 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.notOnTarget` | the target doesn't have it: ports, interrupts and most of `Cpu` are for x86-64, `ThreadOptions apartment:` is for Windows; put it in an `if` or `case` on `Target`, or a platform folder |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousImport` | a module is in a system's platform folder and in a processor's, and neither is more specific; put the one to use in `platform/<os>/<architecture>/` |
+| `sema.versionsDiffer` | `--check-targets=`: two systems' versions of a module don't offer the same; add what's missing, or write the types the same way |
+| `sema.importCycle`, `sema.badImport` | `--check-targets=`: modules import each other in a circle; an import finds a file that declares another name or isn't a module |
+| `sema.versionsNotCompared` | a warning of `--check-targets=`: a version of the module has no source to compare |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
 | `compiletime.otherTarget` | compile-time code needs an imported module that was compiled for another system than `bobc` runs on |
