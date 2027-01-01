@@ -68,7 +68,7 @@ Tracks beside the phases, each with its own section in §2:
 | Track | What | When |
 |---|---|---|
 | TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
-| LX | Linux x86-64 | Under way: steps 0 to 3 are done and on main; LX-12 is next |
+| LX | Linux x86-64 | Under way: steps 0 to 3 are done and on main, and LX-12 of step 4; LX-13 is next |
 | MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
 | DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 to CS-03 any time |
@@ -409,7 +409,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). Next is LX-12, which starts step 4; TG-04 (the platform module folders), which it waited for, is done. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). LX-12, which starts step 4, is done; LX-13 is next. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
@@ -424,9 +424,9 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 3 ✅ | LX-09 | **Done 2026-12-29** (semantics.md, "Threads that C started"). A `pthread_key` destructor cleans up as each one ends (`platformThreadRoom`). Tested in the runtime's tests with C's own threads: the values and heaps of ended ones, one that's still there at the end, a leak and a trap on one, and C destructors that call bob before and after bob's own. Fixed with it: such a destructor on a thread that bob started used state that had gone. Windows had the same bug, in a C library's fiber-local storage callback, and lost the values of callbacks that ran after bob's own; both fixed the same day (`win64Threads.cpp`, `win64Start.cpp`, `threadEndCallbacks.bob`). The `run` programs for this are LX-10 |
 | 3 ✅ | LX-10 | **Done 2026-12-29** (`tests/programs/runLinux`, which the runner takes in place of the program of the same name). Linux versions of the seven Windows-only `run` programs, and of `threadEndCallbacks`. The stub got `dlsym`, through which they reach the rest of libc. 187 of the 188 programs run on Linux; `payloadEnumsManaged` waits for LX-12, and so do `externC`'s records by value, `bool` and small integers, which its Linux version leaves out |
 | 3 ✅ | LX-11 | **Done 2026-12-29** (`tests/threadSanitizer.sh`, building.md "Linux"). The runtime's task and cross-thread tests under ThreadSanitizer, with the generated code checked too: 75 programs, 100 times each, no reports, also after the merge with P12-54. Fixed with it: what threads share without a lock was read as plain `volatile`, which clang doesn't order between threads (now `load`, `store` and `peek` in `core/atomics.h`), and as a program ended it read other threads' newest thread-local and a pool's worker count without a lock. **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports |
-| 4 (M–L) | LX-12 | System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5). Then add what `runLinux/externC.bob` leaves out, and take `payloadEnumsManaged` off `notOnLinuxYet` |
+| 4 (M–L) ✅ | LX-12 | **Done 2026-12-31** (`cPassingSystemV`, semantics.md "ABI"). Records GCC and clang pass differently are refused. Tried with a copy of `cSignatureTests`: 40,000 signatures agree, 10,000 each with GCC and clang, without AVX and with it. Keeping that test is LX-14, whose generator has to leave those records out. System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5). Then add what `runLinux/externC.bob` leaves out, and take `payloadEnumsManaged` off `notOnLinuxYet` |
 | 4 | LX-13 | Refuse records with bit-fields in a Linux C signature, by value or through a pointer |
-| 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; until then a record by value in a Linux C signature is `sema.unsupported` |
+| 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; a record by value in a Linux C signature was to be `sema.unsupported` until then, but 40,000 agreed when LX-12 was built, so it's allowed already |
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
 | 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
 | 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |
@@ -543,7 +543,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | LD3 | One program for both systems | LX-12 | **Decided 2026-12-28** (user, revised): a module per system in `platform/windows/` and `platform/linux/`; for a few lines an ordinary `if` or `case` on the built-in `Target`; no `#if`. `Target`, the folder search and build options come from main (`bob-proposal-target-and-build-options.md`, TG-01 to TG-05), not this branch |
 | LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user, revised): a Windows-only feature such as `apartment:` is `sema.notOnTarget` on Linux, later only in code the target keeps, with every "not on this target" error sent through one function (TG-02, TG-06); `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
 | LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
-| LD6 | Finding C libraries | LX-12 | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
+| LD6 | Finding C libraries | `@[links:]` on Linux, which no task has yet | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
 
 **From phase 31 on**, all open:
 

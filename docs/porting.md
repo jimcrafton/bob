@@ -5,7 +5,7 @@ bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uef
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
 ## Linux port status
-As of 2026-12-29. Steps 0 to 3 of the plan's 8 are done; step 4, calls to C, is next. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
+As of 2026-12-31. Steps 0 to 3 of the plan's 8 are done, and so is most of step 4, calls to C. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
 
 **In one sentence:** `bobc` on Windows makes Linux programs that run on glibc 2.34 or later, threads included; `bobc` doesn't run on Linux yet.
 
@@ -28,7 +28,7 @@ flowchart LR
 | 1. Linux programs made on Windows | LX-03 to LX-06 | ✅ |
 | 2. Files, console input, clocks | LX-07 | ✅ |
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
-| 4. C calls: records by value, small integers | LX-12 to LX-14 | **next** |
+| 4. C calls: records by value, small integers | LX-12 to LX-14 | LX-12 ✅, LX-13 **next** |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
 | 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | ✅ LX-20, DWARF for freestanding programs, was tried and not built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)) |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
@@ -42,12 +42,12 @@ flowchart LR
 | Files, console, clocks | works; [semantics.md](semantics.md#console-file-and-clock-design-103) lists the small differences |
 | Modules | work as static libraries; each is compiled for one system (`sema.otherTarget`) |
 | `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
-| Calls to C | numbers of 32 and 64 bits, pointers and records through pointers. Records by value, bit-fields and smaller integers are refused (`sema.unsupported`), never passed wrongly |
+| Calls to C | works, records by value included. Records with bit-fields are refused (`sema.unsupported`), and so are a few that GCC and clang pass differently ([semantics.md](semantics.md)) |
 | `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux-and-macos)) |
 | `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, with the task that brings them |
 | Windows-only features, such as COM apartments | refused when compiling (`sema.notOnTarget`, `Analyzer::refuseWindowsOnly`); `platformApartmentOpen` answers false |
 
-**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. 205 of the 206 are meant to pass; `payloadEnumsManaged` waits for records by value to C, and is in `notOnLinuxYet` (`tests/runProgramTests.cpp`). A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
+**How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. All of them are meant to pass. A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 
 To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part).
 
@@ -166,7 +166,7 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 - `msgSend.S`: `rdi`=self, `rsi`=selector; saves `rdi rsi rdx rcx r8 r9 xmm0–7`, and `rax`, which variadic calls use. `r10` and `r11` are scratch.
 - `libc.map` and `libcStub.cpp`: a stub `libc.so.6` with the names and versions of the functions above, at most glibc 2.34. Programs link against it, so linking needs no Linux SDK, and find the real one when they run.
 
-Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI is the biggest piece left.
+Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI: §4.
 
 ### 3.4 macOS arm64
 `bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). `--dll`, `--dll=bob` and `Library load:` make and load `.dylib` files (semantics.md, "bob DLLs"). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
@@ -202,7 +202,7 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 | Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux\|macos` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
 | Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. macOS: `ld64.lld` (`buildMachOArguments`), `libbobrt.a`, `libSystem.tbd` |
 | Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux, Darwin's for macOS |
-| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Windows x64, and Apple's arm64 (`cPassingArm64`). `Analyzer::checkCTypes` refuses what would be passed wrongly: on Linux all of it so far, on macOS records with bit-fields. `tests/cSignatureTests.cpp` compares random signatures with clang. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
+| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Windows x64, Linux x86-64 (`cPassingSystemV`) and Apple's arm64 (`cPassingArm64`). `Analyzer::checkCTypes` refuses what would be passed wrongly, such as records with bit-fields, or what C compilers pass differently. `tests/cSignatureTests.cpp` compares random signatures with clang on macOS; for Linux it's LX-14. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
 | `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |

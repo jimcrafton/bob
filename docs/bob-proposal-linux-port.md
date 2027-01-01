@@ -113,7 +113,7 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 - **Done when:** tasks, pools, executors, shareable classes and thread-locals pass 100 runs in a row, with no reports.
 
 ### Step 4 — C functions (M–L)
-- **LX-12** Classification and register counting, extension of small integers, `byval`.
+- **LX-12** ✅ (2026-12-31) Classification and register counting, extension of small integers, `byval`.
 - **LX-13** Refuse bit-field records (§3.5).
 - **LX-14** A generated test: random record shapes and signatures, bob on one side and C built with clang on the other, in both directions, checking every field.
 - **Done when:** 10,000 generated signatures agree. Until then, a record by value in a Linux C signature is `sema.unsupported`, so nobody gets a wrong answer meanwhile.

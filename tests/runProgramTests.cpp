@@ -24,7 +24,7 @@
 //   # expect-exit: <code>
 //   # expect-stderr: <text that stderr must contain>
 // Each program is compiled and run at -O0 and -O2 for the system bobTests runs on: Windows, or macOS but for those
-// in notOnMacos. On Windows also for Linux, but for those in notOnLinuxYet: through WSL, with the runtime
+// in notOnMacos. On Windows also for Linux: through WSL, with the runtime
 // src/runtime/linux builds there (docs/building.md, "Linux"). Without them the Linux tests are skipped.
 
 using namespace bob::test;
@@ -41,18 +41,8 @@ struct ProgramCase {
     int optLevel = 0;
 };
 
-// The programs of `run` that don't run on Linux yet, and the task of the Linux port (docs/roadmap.md) that each waits for.
-struct NotYet {
-    const char* program;
-    const char* task;
-};
-
-constexpr NotYet notOnLinuxYet[] = {
-    {"payloadEnumsManaged", "LX-12"},   // records by value to C
-};
-
-// The same for macOS on arm64. `needs` is a part of the error that bobc refuses each with, and nothing for `task`
-// says it stays that way.
+// The programs of `run` that don't run on macOS on arm64. `needs` is a part of the error that bobc refuses each with.
+// `task` is the one that will change it, if any.
 struct NotOnMacos {
     const char* program;
     const char* task;
@@ -135,7 +125,7 @@ std::vector<ProgramCase> linuxProgramCases()
     if (bob::hostSystem != bob::TargetSystem::windows) {
         return {};
     }
-    return withVersionsIn("runLinux", without(notOnLinuxYet, programCases()));
+    return withVersionsIn("runLinux", programCases());
 }
 
 // On macOS those that call the system are in `runMacos`, or in `runLinux` when one version does for both.
@@ -248,14 +238,6 @@ TEST_F(LinuxProgram, ConsoleFileAndClock)
         EXPECT_EQ(exitCode, 0) << "-O" << optLevel << ": failed check " << exitCode << "\n" << stdErr << error;
         EXPECT_EQ(readFileOrEmpty(workPath("stdout.txt")), "out:hello\n");
         EXPECT_EQ(stdErr, "err:hello\n") << "no leak report or trap expected";
-    }
-}
-
-TEST(LinuxPrograms, ExceptionsExist)
-{
-    for (const NotYet& entry : notOnLinuxYet) {
-        EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(BOB_TEST_PROGRAMS_DIR) / "run" / (std::string(entry.program) + ".bob")))
-            << entry.program << " (" << entry.task << ")";
     }
 }
 

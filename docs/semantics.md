@@ -1408,11 +1408,17 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - **Bases (P12-19):** `type HBRUSH := opaque inherits HGDIOBJ;` makes a handle that also stands for another, as C's AlsoUsableFor handles and COM interfaces do (`ID2D1SolidColorBrush` inherits `ID2D1Brush`). It converts implicitly to every ancestor, and an `HBRUSH?` to an `HGDIOBJ?`; never the other way. A base that isn't a handle is `sema.invalidBase`, and so is `inherits` after any type but `opaque`. Interfaces write the `inherits` too.
 - **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
-**ABI (Windows x64)**
+**ABI (Windows x64, and the differences on the other systems)**
 - For `--target=macos`, Apple's arm64 rules: a record of one to four equal reals or vectors goes in as many registers, any other of up to 16 bytes in integer registers, a larger one by reference; integers under 32 bits are widened. `sema.unsupported`: a record with bit-fields, by value or through a pointer, an empty record, and a record with vectors as a variadic argument.
-- For `--target=linux`, what C there passes in another way is refused until bob does it too (`sema.unsupported`, LX-12 to LX-14): records by value, pointers to records with bit-fields, and integers smaller than 32 bits, which C's variadic promotion makes fine as variadic arguments. The rest of this list is Windows only.
+- For `--target=linux`, System V's rules for x86-64 (LX-12):
+  - A record of up to 16 bytes is split into halves of 8 bytes. A half that holds only reals goes in a real register, any other in an integer one. A union's half is an integer one if any member has an integer there. A record of one `real32x4` or `real64x2` goes in one real register.
+  - There are six integer registers and eight real ones. When too few are left for the whole record, all of it goes on the stack, and later arguments may still get those registers.
+  - A record over 16 bytes, or with an unaligned field, is a copy on the stack. As a result it comes back through a hidden pointer, which takes the first integer register.
+  - With AVX (`--cpu=v3`, `v4`, or `native` where it has it), a record of one 32-byte vector goes in one register, but not as a variadic argument. C code it's linked with has to be compiled for AVX too (`-march=x86-64-v3`), as between two C files.
+  - Integers under 32 bits are widened by the caller, or for a result by the callee.
+  - **`sema.unsupported`:** a record with bit-fields, by value or through a pointer (LX-13), and an empty record. So are two kinds of record by value that GCC and clang pass differently: one of up to 16 bytes with parts that are unaligned only past an array's first element, or only by an `@[align:]` (a packed record of 3 bytes in an array); and, with AVX, a union of a vector and an array over 16 bytes. Pass a pointer to it.
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
-- A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
+- On Windows, a record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
 - An import is an internal always-inline wrapper with the message's bob symbol that converts and calls the C symbol, so every unit that sees the import (also through a module interface) has its own. An export is a C-named thunk that converts and calls the bob function. An import and an export of the same symbol in one unit are the same function.
 - A `string` parameter crosses as a pointer to the converted copy (above).
 - Interfaces: imports are written `@[static, extern: "C", symbol: "…"]` (plus `strings: utf16`) without a body. Exports are written as ordinary class-side messages.

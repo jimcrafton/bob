@@ -23,7 +23,7 @@ else
     export system=linux BOBC=${BOBC:-out/build/x64-release/bin/bobc.exe} CLANG=${CLANG:-clang++} compile= link=
     export OPT=${OPT:-$(wslpath "$(llvmOf out/build/x64-release)")/bin/opt.exe}
     platformFiles="$(ls src/runtime/platform/linux/linux*.cpp) $out/runtime/main.cpp"
-    versions=tests/programs/runLinux skipped=payloadEnumsManaged   # LX-12
+    versions=tests/programs/runLinux skipped=
 fi
 skipped+=" trapStackOverflow trapDeepRecursion"   # ThreadSanitizer reports an overflow itself
 rm -rf "$out"

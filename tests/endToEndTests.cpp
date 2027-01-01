@@ -1199,26 +1199,112 @@ TEST_F(LinuxTarget, MakeKeepsTheProgramsObject)
     }
 }
 
-// Linux passes these differently, and until bob does too they're refused (LX-12 to LX-14).
-TEST_F(LinuxTarget, UnfinishedCSignaturesAreRefused)
+// How System V passes each (LX-12). `many` is variadic, so its call says it.
+TEST_F(LinuxTarget, CSignaturesAreSystemV)
 {
-    auto compiles = [&](bob::TargetSystem target, const std::string& signature, std::string& output) {
-        write("app.bob", "program app, 1.0.0\n{\n    record Pair { a: int64; b: int64; }\n"
+    write("app.bob", R"(program app, 1.0.0
+{
+    enum Shape { none; side: real64; code: int32; }
+    record Pair { a: int32; b: int32; }
+    record Triple { a: int32; b: int32; c: int32; }
+    record Mixed { id: int16; x: real32; y: real32; }
+    record Reals { a: real64; b: real32; }
+    record Wide { a: int64; b: int64; c: int64; }
+    record Lanes { v: real32x4; }
+    record Broad { v: real32x8; }
+    @[packed] record Packed { a: uint8; b: int32; }
+    @[union] record Either { n: int32; r: real64; }
+    class C {
+        @[extern: "C"] msg crowd: (a: int64) b: (int64) c: (int64) d: (int64) e: (int64) t: (Triple) n: (int64) -> Triple;
+        @[extern: "C"] msg hidden: (a: int64) b: (int64) c: (int64) d: (int64) t: (Triple) -> Wide;
+        @[extern: "C"] msg eight: (a: Reals) b: (Reals) c: (Reals) d: (real32) e: (Reals) f: (real32);
+        @[extern: "C"] msg mixed: (m: Mixed) -> Mixed;
+        @[extern: "C"] msg shape: (s: Shape) e: (Either) -> Shape;
+        @[extern: "C"] msg wide: (w: Wide) -> Wide;
+        @[extern: "C"] msg lanes: (v: Lanes) b: (Broad) -> Lanes;
+        @[extern: "C"] msg packed: (p: Packed) n: (int8) u: (uint16) b: (bool) -> int16;
+        @[extern: "C", variadic: 1] msg many: (n: int32) w: (Wide) b: (Broad) p: (Pair);
+    }
+    msg main: (args: array) -> int32 {
+        wide: Wide;
+        broad: Broad;
+        pair: Pair;
+        unsafe (C many: 1 w: wide b: broad p: pair);
+        return 0;
+    }
+}
+)");
+    for (const bool hasAvx : {false, true}) {
+        std::string ir;
+        ASSERT_EQ(buildLinux("app.bob", ir,
+                             [&](bob::driver::DriverOptions& options) {
+                                 options.dumpLlvm = true;
+                                 options.cpu = hasAvx ? "v3" : "baseline";
+                             }),
+                  0)
+            << ir;
+        for (const std::string& expected : {
+                 // One register is left for a record that needs two: it goes on the stack, and the next one gets the register.
+                 std::string("declare { i64, i64 } @crowd(i64, i64, i64, i64, i64, ptr byval(%record.Triple) align 8, i64)"),
+                 // The hidden pointer for the result takes one too.
+                 std::string("declare void @hidden(ptr noalias sret(%record.Wide), i64, i64, i64, i64, ptr byval(%record.Triple) align 8)"),
+                 // The same for the eight registers of reals.
+                 std::string("declare void @eight({ double, double }, { double, double }, { double, double }, float, ptr byval(%record.Reals) align 8, float)"),
+                 std::string("declare { i64, float } @mixed({ i64, float })"),
+                 std::string("declare { i64, i64 } @shape({ i64, i64 }, i64)"),
+                 std::string("declare void @wide(ptr noalias sret(%record.Wide), ptr byval(%record.Wide) align 8)"),
+                 std::string("declare <4 x float> @lanes(<4 x float>, ") + (hasAvx ? "<8 x float>)" : "ptr byval(%record.Broad) align 32)"),
+                 std::string("declare signext i16 @packed(ptr byval(%record.Packed) align 8, i8 signext, i16 zeroext, i1 zeroext)"),
+             }) {
+            EXPECT_NE(ir.find(expected), std::string::npos) << expected << "\n" << ir.substr(ir.find("declare"), 4000);
+        }
+        const size_t call = ir.find("call void (i32, ...) @many(");
+        ASSERT_NE(call, std::string::npos);
+        const std::string line = ir.substr(call, ir.find('\n', call) - call);
+        EXPECT_NE(line.find("byval(%record.Wide) align 8"), std::string::npos) << line;
+        EXPECT_NE(line.find("byval(%record.Broad) align 32"), std::string::npos) << line;
+    }
+}
+
+// What bob doesn't pass as C does there, or what C compilers there don't pass alike.
+TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
+{
+    auto compiles = [&](bob::TargetSystem target, const std::string& signature, std::string& output, const char* cpu = "baseline") {
+        write("app.bob", "program app, 1.0.0\n{\n    record Pair { a: int64; b: int64; }\n    record Nothing { }\n"
                          "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
+                         "    @[packed] record Odd { b: uint16; a: uint8; }\n    record Odds { all: array of: Odd by: [0 to: 1]; x: real32; }\n"
+                         "    record Raised { @[align: 8] n: int32; }\n    @[packed] record Lowered { x: int32; y: Raised; }\n"
+                         "    @[packed] record Uneven { a: uint8; b: uint16; }\n    record Unevens { all: array of: Uneven by: [0 to: 1]; }\n"
+                         "    record Lanes { v: real32x4; }\n    record TwoLanes { v: array of: real32x4 by: [0 to: 1]; }\n"
+                         "    @[union] record Row { one: real32x4; both: array of: real32x4 by: [0 to: 1]; }\n    record Rows { row: Row; }\n"
                          "    class C { @[extern: \"C\"" + signature + " }\n"
                          "    msg main: (args: array) -> int32 { return 0; }\n}\n");
-        return buildFor(target, "app.bob", output, [](bob::driver::DriverOptions& options) { options.compileOnly = true; }) == 0;
+        return buildFor(target, "app.bob", output, [&](bob::driver::DriverOptions& options) {
+                   options.compileOnly = true;
+                   options.cpu = cpu;
+               }) == 0;
     };
     std::string output;
-    for (const char* signature : {"] msg f: (p: Pair);", "] msg f -> Pair;", "] msg f: (n: int8);", "] msg f -> uint16;",
-                                  "] msg f: (p: pointer to: Flags);", "] msg f: (g: cFunction { Pair -> int32 });"}) {
-        EXPECT_TRUE(compiles(bob::TargetSystem::windows, signature, output)) << signature << output;
-        EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output)) << signature;
+    for (const auto& [signature, message, cpu] : {std::tuple{"] msg f: (p: pointer to: Flags);", "a record with bit-fields", "baseline"},
+                                                  std::tuple{"] msg f: (p: Flags);", "'Flags', a record with bit-fields", "baseline"},
+                                                  std::tuple{"] msg f: (g: cFunction { Flags -> int32 });", "'Flags', a record with bit-fields", "baseline"},
+                                                  std::tuple{"] msg f: (p: Nothing);", "'Nothing', an empty record", "baseline"},
+                                                  std::tuple{"] msg f: (p: Odds);", "'Odds', a record with unaligned parts", "baseline"},
+                                                  std::tuple{"] msg f -> Lowered;", "'Lowered', a record with unaligned parts", "baseline"},
+                                                  std::tuple{"] msg f: (p: Row);", "'Row', a union of a vector and a larger array", "v3"},
+                                                  std::tuple{", variadic: 1] msg f: (n: int32) p: (Rows);", "'Rows', a union of a vector", "v3"}}) {
+        EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu)) << signature;
+        EXPECT_NE(output.find(message), std::string::npos) << signature << output;
         EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+        if (std::string(signature).find("Nothing") == std::string::npos) {
+            EXPECT_TRUE(compiles(bob::TargetSystem::windows, signature, output, cpu)) << signature << output;
+        }
     }
-    for (const char* signature : {"] msg f: (n: int32) -> int64;", "] msg f: (b: bool) -> bool;", "] msg f: (p: pointer to: Pair);", "] msg f: (s: string);",
-                                  ", variadic: 1] msg f: (s: string) n: (n: int16);"}) {
-        EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output)) << signature << output;
+    for (const auto& [signature, cpu] : {std::pair{"] msg f: (p: Pair) n: (int8) -> uint16;", "baseline"}, std::pair{"] msg f: (g: cFunction { Pair -> Pair });", "baseline"},
+                                         std::pair{"] msg f: (b: bool) -> bool;", "baseline"}, std::pair{"] msg f: (p: pointer to: Odds);", "baseline"},
+                                         std::pair{"] msg f: (p: Unevens) o: (Odd);", "baseline"}, std::pair{"] msg f: (p: Row) r: (Rows);", "baseline"},
+                                         std::pair{"] msg f: (p: TwoLanes) l: (Lanes);", "v3"}, std::pair{", variadic: 1] msg f: (s: string) n: (int16) p: (Lanes);", "baseline"}}) {
+        EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu)) << signature << output;
     }
 }
 

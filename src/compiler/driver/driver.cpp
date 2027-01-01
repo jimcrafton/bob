@@ -126,7 +126,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
         }
         return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LX-12); "
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LD6); "
                                                               "pass the library's .a file");
     }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
@@ -700,6 +700,7 @@ int Driver::runBobSource(const DriverOptions& options)
     generate.target = options.target;
     generate.debugSource = options.debugInfo ? &file : nullptr;
     generate.optimized = options.optLevel > 0;
+    generate.vectorSize = static_cast<uint64_t>(targetProcessor(options.target, options.cpu).vectorSize);
     for (const auto& imported : model.modules) {
         if (!imported->dll.empty()) {
             generate.dllUnits.insert(imported->name);

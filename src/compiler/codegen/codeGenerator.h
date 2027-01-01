@@ -31,6 +31,8 @@ struct GenerateOptions {
     // `bobc -g`: the unit's source, for debug info. Null: none.
     const SourceFile* debugSource = nullptr;
     bool optimized = false;
+    // The widest vector register (TargetProcessor), which decides how C on Linux passes a record of one vector.
+    uint64_t vectorSize = 16;
 };
 
 // Lowers an analyzed unit (no semantic errors) to an LLVM module. The module

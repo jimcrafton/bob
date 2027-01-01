@@ -1,9 +1,14 @@
 # expect-exit: 0
 # expect-stderr: bob->C
-# Records by value, and integers and `bool` smaller than 32 bits, come with LX-12.
 program externC, 0.1.0
 {
+    # 8 bytes: in one register. 12 bytes: in two. 24 bytes: a copy on the stack, and returned through a hidden pointer.
+    record Pair { a: int32; b: int32; }
     record Triple { a: int32; b: int32; c: int32; }
+    record Wide { a: int64; b: real64; c: int64; }
+    # One half with an integer, one with reals only.
+    record Mixed { id: int16; low: real32; middle: real32; high: real32; }
+    record Lanes { v: real32x4; }
     type Combine := cFunction { int32, int32 -> int32 };
 
     # Real C: glibc's, and bobrt's C runtime.
@@ -14,7 +19,18 @@ program externC, 0.1.0
     }
 
     # Exports: bob code that C can call under these names.
-    @[extern: "C"] msg bobSpread: (t: pointer to: Triple) by: (by: int32) { unsafe { t.a := t.a + by; t.b := t.b + by; t.c := t.c + by; } }
+    @[extern: "C"] msg bobSwap: (p: Pair) -> Pair { return Pair a: p.b b: p.a; }
+    @[extern: "C"] msg bobSpread: (t: Triple) by: (int32) -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
+    @[extern: "C"] msg bobFlip: (flag: bool) -> bool { return flag isFalse; }
+    @[extern: "C"] msg bobNarrow: (a: int8) b: (uint8) c: (int16) d: (uint16) -> int16 { return (a asInt32 + b asInt32 + c asInt32 + d asInt32) asInt16; }
+    @[extern: "C"] msg bobDouble: (big: Wide) m: (Mixed) v: (Lanes) -> Wide {
+        return Wide a: big.a * 2 + m.id asInt64 b: big.b * 2.0 + m.low asReal64 + m.middle asReal64 + m.high asReal64 c: big.c * 2 + (v.v at: 3) asInt64;
+    }
+    @[extern: "C"] msg bobMixed: (m: Mixed) -> Mixed { return Mixed id: 0 - m.id low: m.high middle: m.middle high: m.low; }
+    # Five registers are taken, so `pair` doesn't fit in the one that's left and goes on the stack whole; `last` gets it.
+    @[extern: "C"] msg bobCrowd: (a: int64) b: (int64) c: (int64) d: (int64) e: (int64) pair: (t: Triple) last: (f: int64) -> int64 {
+        return a + b + c + d + e + t.a asInt64 * 100 + t.b asInt64 * 1000 + t.c asInt64 * 10000 + f * 100000;
+    }
     @[extern: "C"] msg bobApply: (f: Combine) x: (x: int32) y: (y: int32) -> int32 { return unsafe (f run: [x, y]); }
     # More than the six integers and eight reals that registers hold.
     @[extern: "C"] msg bobMix: (a: int64) b: (b: real64) c: (c: int32) d: (d: real32) e: (e: uint64) f: (f: int64) g: (g: int64) h: (h: int64) i: (i: int64) j: (j: real64) k: (k: int32) -> real64 {
@@ -22,15 +38,30 @@ program externC, 0.1.0
     }
 
     # The same symbols imported back, so these calls go through the C ABI both ways.
-    @[extern: "C", symbol: "bobSpread"] msg cSpread: (t: pointer to: Triple) by: (by: int32);
+    @[extern: "C", symbol: "bobSwap"] msg cSwap: (p: Pair) -> Pair;
+    @[extern: "C", symbol: "bobSpread"] msg cSpread: (t: Triple) by: (int32) -> Triple;
+    @[extern: "C", symbol: "bobFlip"] msg cFlip: (flag: bool) -> bool;
+    @[extern: "C", symbol: "bobNarrow"] msg cNarrow: (a: int8) b: (uint8) c: (int16) d: (uint16) -> int16;
+    @[extern: "C", symbol: "bobDouble"] msg cDouble: (big: Wide) m: (Mixed) v: (Lanes) -> Wide;
+    @[extern: "C", symbol: "bobMixed"] msg cMixed: (m: Mixed) -> Mixed;
+    @[extern: "C", symbol: "bobCrowd"] msg cCrowd: (a: int64) b: (int64) c: (int64) d: (int64) e: (int64) pair: (t: Triple) last: (f: int64) -> int64;
     @[extern: "C", symbol: "bobApply"] msg cApply: (f: Combine) x: (x: int32) y: (y: int32) -> int32;
     @[extern: "C", symbol: "bobMix"] msg cMix: (a: int64) b: (b: real64) c: (c: int32) d: (d: real32) e: (e: uint64) f: (f: int64) g: (g: int64) h: (h: int64) i: (i: int64) j: (j: real64) k: (k: int32) -> real64;
 
     msg main: (args: array) -> int32 {
         unsafe {
-            t := Triple a: 1 b: 2 c: 3;
-            self cSpread: t address by: 10;
+            swapped := self cSwap: (Pair a: 1 b: 2);
+            check that: swapped.a = 2 and swapped.b = 1;
+            t := self cSpread: (Triple a: 1 b: 2 c: 3) by: 10;
             check that: t.a = 11 and t.b = 12 and t.c = 13;
+            check that: (self cFlip: false) and (self cFlip: true) isFalse;
+            check that: (self cNarrow: -100 b: 200 c: -30000 d: 60000) = 30100;
+            mixed := Mixed id: 7 low: 1.5 middle: 2.5 high: 4.0;
+            doubled := self cDouble: (Wide a: 10 b: 0.5 c: -4) m: mixed v: (Lanes v: (real32x4 x: 1.0 y: 2.0 z: 3.0 w: 9.0));
+            check that: doubled.a = 27 and doubled.b = 9.0 and doubled.c = 1;
+            turned := self cMixed: mixed;
+            check that: turned.id = -7 and turned.low = 4.0 and turned.middle = 2.5 and turned.high = 1.5;
+            check that: (self cCrowd: 1 b: 2 c: 3 d: 4 e: 5 pair: (Triple a: 6 b: 7 c: 8) last: 9) = 987615;
             check that: (self cApply: { [a, b] return a * b; } x: 6 y: 7) = 42;
             check that: (self cMix: 1 b: 2.0 c: 3 d: 4.0 e: 5 f: 6 g: 7 h: 8 i: 9 j: 10.0 k: 11) = 506.0;
 

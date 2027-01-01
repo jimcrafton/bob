@@ -2793,9 +2793,69 @@ static bool holdsVector(const Type* type)
     }
 }
 
-// A signature bob can't pass as C does is an error, not code that passes garbage. On Linux that's all records and
-// small integers until its rules are built (docs/bob-proposal-linux-port.md §3.5, LX-12 to LX-14); on macOS, where
-// they are, only a record laid out in another way there, one C can't have, or one that clang itself passes wrongly.
+// Whether Linux's C compilers disagree about a `type` by value: a union with a vector and an array of over 16 bytes.
+// clang (21 and 23) leaves the array out of account and uses an AVX register, where GCC and the ABI use the stack.
+static bool isDisputedUnion(const Type* type, uint64_t vectorSize)
+{
+    type = canonical(type);
+    const uint64_t size = sizeOf(type);
+    if (size <= 16 || size > vectorSize) {
+        return false;
+    }
+    if (type->kind == TypeKind::fixedArray) {
+        return type->count == 1 && isDisputedUnion(type->inner, vectorSize);
+    }
+    if (type->kind != TypeKind::record) {
+        return false;
+    }
+    bool hasArray = false;
+    for (const FieldInfo& field : type->record->fields) {
+        const Type* member = canonical(field.type);
+        if (isDisputedUnion(member, vectorSize)) {
+            return true;
+        }
+        while (member->kind == TypeKind::fixedArray && member->count == 1) {
+            member = canonical(member->inner);
+        }
+        hasArray = hasArray || (member->kind == TypeKind::fixedArray && sizeOf(member) > 16);
+    }
+    return type->record->isUnion && hasArray && holdsVector(type);
+}
+
+// Whether a part of `type`, `offset` bytes into a record, isn't aligned: as the ABI and clang see it, or as GCC does, which
+// looks at the first element of an array and not at the alignment a record was given.
+static bool hasUnalignedPart(const Type* type, uint64_t offset, bool asGcc)
+{
+    type = canonical(type);
+    if (!asGcc && offset % alignmentOf(type) != 0) {
+        return true;
+    }
+    if (type->kind == TypeKind::record) {
+        for (size_t i = 0; i < type->record->fields.size(); ++i) {
+            if (hasUnalignedPart(type->record->fields[i].type, offset + fieldOffset(type->record, i), asGcc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (type->kind == TypeKind::payloadEnum) {
+        return std::any_of(type->enumInfo->members.begin(), type->enumInfo->members.end(), [&](const auto& member) {
+            return member.payload != nullptr && hasUnalignedPart(member.payload, offset + payloadOffset(type), asGcc);
+        });
+    }
+    if (type->kind == TypeKind::fixedArray) {
+        for (uint64_t i = 0; i < (asGcc ? std::min<uint64_t>(type->count, 1) : type->count); ++i) {
+            if (hasUnalignedPart(type->inner, offset + i * sizeOf(type->inner), asGcc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return offset % alignmentOf(type) != 0;
+}
+
+// A signature bob can't pass as C does is an error, not code that passes garbage: a record laid out in another way
+// there, one C can't have, or one that C compilers there disagree about.
 void Analyzer::checkCTypes()
 {
     std::set<std::pair<uint32_t, uint32_t>> reported;   // a type may be read more than once
@@ -2804,11 +2864,12 @@ void Analyzer::checkCTypes()
         std::set<const RecordInfo*> seen;
         const bool hasBitFields = reachesBitFields(passed, seen);
         std::string problem;
-        if (*options_.target == TargetSystem::macos) {
-            if (passed->kind == TypeKind::record && sizeOf(passed) == 0) {
-                problem = "', an empty record, can't be in a C function's signature on macos";
-            }
-            else if (hasBitFields) {
+        bool unfinished = false;
+        if (passed->kind == TypeKind::record && sizeOf(passed) == 0) {
+            problem = std::string("', an empty record, can't be in a C function's signature on ") + targetName(*options_.target);
+        }
+        else if (*options_.target == TargetSystem::macos) {
+            if (hasBitFields) {
                 problem = "', a record with bit-fields, can't be in a C function's signature on macos: C lays bit-fields out in another way there; "
                           "use an integer and its bits";
             }
@@ -2817,20 +2878,22 @@ void Analyzer::checkCTypes()
                 problem = "', a record with vectors, can't be a variadic argument on macos: C compilers there don't agree on where it goes; pass a pointer to it";
             }
         }
-        else if (passed->kind == TypeKind::record || passed->kind == TypeKind::payloadEnum) {
-            problem = "', a record by value";
-        }
         else if (hasBitFields) {
+            unfinished = true;
             problem = "', a record with bit-fields";
         }
-        else if ((passed->kind == TypeKind::integer || passed->kind == TypeKind::enumType || passed->kind == TypeKind::ioPort) && sizeOf(passed) < 4 &&
-                 !use.isVariadic) {
-            problem = "', an integer smaller than 32 bits";   // C's promotion widens a variadic one
+        else if (isDisputedUnion(passed, static_cast<uint64_t>(options_.processor.vectorSize))) {
+            problem = "', a union of a vector and a larger array, can't be in a C function's signature on linux for a processor with AVX: "
+                      "C compilers there don't agree on where it goes; pass a pointer to it";
+        }
+        else if (sizeOf(passed) <= 16 && hasUnalignedPart(passed, 0, false) != hasUnalignedPart(passed, 0, true)) {
+            problem = "', a record with unaligned parts in an array or under '@[align:]', can't be in a C function's signature on linux: "
+                      "C compilers there don't agree on where it goes; pass a pointer to it";
         }
         if (problem.empty() || !reported.insert({static_cast<uint32_t>(use.range.begin), use.range.copy}).second) {
             continue;
         }
-        if (*options_.target == TargetSystem::macos) {
+        if (!unfinished) {
             error(use.range, "sema.unsupported", "'" + typeName(use.type) + problem);
         }
         else {

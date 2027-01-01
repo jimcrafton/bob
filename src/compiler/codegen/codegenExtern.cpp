@@ -1,9 +1,13 @@
 // C functions (design §6.6): imports, exports, C function pointers made from
-// capture-free blocks, and calls through them, on the C ABI of Windows x64 or
-// Apple's arm64. bob's own functions pass records as LLVM aggregates; at the
+// capture-free blocks, and calls through them, on the C ABI of Windows x64,
+// Linux x86-64 (System V) or Apple's arm64. bob's own functions pass records as LLVM aggregates; at the
 // boundary cPassing says how each travels:
 // - Windows: a record of 1, 2, 4 or 8 bytes as an integer of that size, any
 //   other by reference to a copy (a result through a hidden sret pointer).
+// - Linux, as clang lowers it: a record of up to 16 bytes in one or two registers,
+//   a real one for each half of 8 bytes that holds only reals, when there are
+//   enough left for all of it; any other as a copy on the stack (byval).
+//   Integers under 32 bits are widened.
 // - macOS, as clang lowers it: one to four equal reals or vectors in as many
 //   registers, any other record of up to 16 bytes in integers, a larger one by
 //   reference. Integers under 32 bits are widened. LLVM does the rest: the
@@ -13,6 +17,8 @@
 #include "layout.h"
 
 #include <algorithm>
+#include <functional>
+#include <type_traits>
 
 namespace bob::codegen::detail {
 
@@ -53,6 +59,141 @@ bool isHomogeneous(const Type* type, const Type*& base, uint64_t& count)
     return (base->kind == TypeKind::vector) == isVector && sema::sizeOf(base) == sema::sizeOf(type);
 }
 
+}
+
+namespace {
+
+// What System V's rules call the class of each 8 bytes of a record. `vectorRest` continues a vector.
+enum class Eightbyte : uint8_t { none, integer, real, vectorRest };
+
+class SystemVRecord {
+public:
+    // `vectorSize` is the widest vector that may be in a register, in bytes.
+    SystemVRecord(const Type* type, uint64_t vectorSize) : vectorSize_(vectorSize), size_(sema::sizeOf(type))
+    {
+        add(type, 0);
+        if (halves_[1] == Eightbyte::vectorRest && halves_[0] != Eightbyte::real) {
+            halves_[1] = Eightbyte::real;
+        }
+        if (size_ > 16 && halves_[1] != Eightbyte::vectorRest) {
+            isInMemory_ = true;
+        }
+    }
+
+    bool isInMemory() const { return isInMemory_; }
+    Eightbyte half(int index) const { return halves_[index]; }
+    int count(Eightbyte kind) const { return (halves_[0] == kind ? 1 : 0) + (halves_[1] == kind ? 1 : 0); }
+
+private:
+    void merge(uint64_t index, Eightbyte kind)
+    {
+        Eightbyte& half = halves_[index];
+        if (half == Eightbyte::none) {
+            half = kind;
+        }
+        else if (half != kind) {
+            half = half == Eightbyte::integer || kind == Eightbyte::integer ? Eightbyte::integer : Eightbyte::real;
+        }
+    }
+
+    void addPart(const Type* type, uint64_t offset, uint64_t wholeSize)
+    {
+        // Over 16 bytes only a vector can be in a register, however deep it is.
+        if (offset % sema::alignmentOf(type) != 0 || (wholeSize > 16 && sema::sizeOf(type) != wholeSize)) {
+            isInMemory_ = true;
+            return;
+        }
+        add(type, offset);
+    }
+
+    void add(const Type* type, uint64_t offset)
+    {
+        type = sema::canonical(type);
+        const uint64_t size = sema::sizeOf(type);
+        if (isInMemory_ || size == 0) {
+            return;
+        }
+        if (size > std::max<uint64_t>(vectorSize_, 16)) {
+            isInMemory_ = true;
+            return;
+        }
+        switch (type->kind) {
+        case TypeKind::record:
+            for (size_t i = 0; i < type->record->fields.size(); ++i) {
+                const Type* field = type->record->fields[i].type;
+                addPart(field, offset + sema::fieldOffset(type->record, i), type->record->isUnion ? sema::sizeOf(field) : size);
+            }
+            return;
+        case TypeKind::payloadEnum:
+            if (size > 16) {
+                isInMemory_ = true;
+                return;
+            }
+            merge(offset / 8, Eightbyte::integer);   // the tag
+            for (const sema::EnumMemberInfo& member : type->enumInfo->members) {
+                if (member.payload != nullptr) {
+                    addPart(member.payload, offset + sema::payloadOffset(type), size);
+                }
+            }
+            return;
+        case TypeKind::fixedArray:
+            for (uint64_t i = 0; i < type->count && !isInMemory_; ++i) {
+                addPart(type->inner, offset + i * sema::sizeOf(type->inner), size);
+            }
+            return;
+        case TypeKind::vector:
+            merge(0, Eightbyte::real);
+            merge(1, Eightbyte::vectorRest);
+            return;
+        case TypeKind::real:
+            merge(offset / 8, Eightbyte::real);
+            return;
+        default:
+            merge(offset / 8, Eightbyte::integer);
+            return;
+        }
+    }
+
+    uint64_t vectorSize_;
+    uint64_t size_;
+    Eightbyte halves_[2] = {Eightbyte::none, Eightbyte::none};
+    bool isInMemory_ = false;
+};
+
+}
+
+// A parameter's passing by System V's rules for x86-64. LLVM would put half of a record in the last register and the
+// rest on the stack, so the registers are counted here. A wide vector as a variadic argument is never in one.
+CPassing Generator::cPassingSystemV(const Type* type, bool isVariadic, CRegisters& left)
+{
+    type = sema::canonical(type);
+    if (type->kind != TypeKind::record && type->kind != TypeKind::payloadEnum) {
+        int& registers = type->kind == TypeKind::real ? left.reals : left.integers;
+        registers = std::max(registers - 1, 0);
+        return cPassing(type);
+    }
+    const SystemVRecord record(type, isVariadic ? 16 : shared_.vectorSize);
+    const int integers = record.count(Eightbyte::integer);
+    const int reals = record.count(Eightbyte::real);
+    if (record.isInMemory() || integers > left.integers || reals > left.reals) {
+        return {CPassing::Kind::onStack, builder_.getPtrTy()};
+    }
+    left.integers -= integers;
+    left.reals -= reals;
+    const uint64_t size = sema::sizeOf(type);
+    if (record.half(1) == Eightbyte::vectorRest) {
+        return {CPassing::Kind::coerced, llvm::FixedVectorType::get(builder_.getFloatTy(), static_cast<unsigned>(size / 4))};
+    }
+    const auto typeOf = [&](int half) -> llvm::Type* {
+        if (record.half(half) != Eightbyte::real) {
+            return builder_.getInt64Ty();
+        }
+        return size - static_cast<uint64_t>(half) * 8 <= 4 ? builder_.getFloatTy() : builder_.getDoubleTy();
+    };
+    if (record.half(1) == Eightbyte::none) {
+        return {CPassing::Kind::coerced, typeOf(0)};
+    }
+    return {CPassing::Kind::coerced, llvm::StructType::get(typeOf(0), typeOf(1))};
 }
 
 // A record's passing by Apple's arm64 rules.
@@ -101,13 +242,17 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
     signature.fixed = fixed;
     signature.paramTypes = params;
     signature.resultType = result;
-    signature.widensIntegers = shared_.target == TargetSystem::macos;
+    signature.widensIntegers = shared_.target != TargetSystem::windows;
+    const bool isSystemV = shared_.target == TargetSystem::linuxGnu;
+    CRegisters left;
     std::vector<llvm::Type*> types;
     llvm::Type* returnType = builder_.getVoidTy();
     if (result->kind != TypeKind::voidType) {
-        signature.result = cPassing(result);
-        if (signature.result.kind == CPassing::Kind::indirect) {
+        CRegisters forResult;
+        signature.result = isSystemV ? cPassingSystemV(result, false, forResult) : cPassing(result);
+        if (signature.result.kind == CPassing::Kind::indirect || signature.result.kind == CPassing::Kind::onStack) {
             signature.sret = true;
+            --left.integers;
             types.push_back(builder_.getPtrTy());
         }
         else {
@@ -115,8 +260,9 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
         }
     }
     for (size_t i = 0; i < params.size(); ++i) {
-        signature.params.push_back(cPassing(params[i]));
-        if (fixed < 0 || i < static_cast<size_t>(fixed)) {
+        const bool isVariadic = fixed >= 0 && i >= static_cast<size_t>(fixed);
+        signature.params.push_back(isSystemV ? cPassingSystemV(params[i], isVariadic, left) : cPassing(params[i]));
+        if (!isVariadic) {
             types.push_back(signature.params.back().type);
         }
     }
@@ -149,7 +295,8 @@ llvm::Attribute::AttrKind widening(const Type* type, const CSignature& signature
 }
 
 template <class Target>
-void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMContext& context, llvm::Type* resultType)
+void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMContext& context, llvm::Type* resultType,
+                    const std::function<llvm::Type*(const Type*)>& llvmType)
 {
     unsigned offset = signature.sret ? 1 : 0;
     if (signature.sret) {
@@ -165,18 +312,28 @@ void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMConte
             target->addParamAttr(static_cast<unsigned>(i) + offset, widened);
         }
     }
+    // A call says it for its variadic arguments too.
+    const size_t described = std::is_same_v<Target, llvm::CallInst> ? signature.params.size() : named;
+    for (size_t i = 0; i < described; ++i) {
+        if (signature.params[i].kind == CPassing::Kind::onStack) {
+            const Type* type = signature.paramTypes[i];
+            const unsigned index = static_cast<unsigned>(i) + offset;
+            target->addParamAttr(index, llvm::Attribute::getWithByValType(context, llvmType(type)));
+            target->addParamAttr(index, llvm::Attribute::getWithAlignment(context, llvm::Align(std::max<uint64_t>(sema::alignmentOf(type), 8))));
+        }
+    }
 }
 
 }
 
 void Generator::applyCAttributes(llvm::Function* function, const CSignature& signature)
 {
-    addCAttributes(function, signature, context_, signature.sret ? llvmType(signature.resultType) : nullptr);
+    addCAttributes(function, signature, context_, signature.sret ? llvmType(signature.resultType) : nullptr, [this](const Type* type) { return llvmType(type); });
 }
 
 void Generator::applyCAttributes(llvm::CallInst* call, const CSignature& signature)
 {
-    addCAttributes(call, signature, context_, signature.sret ? llvmType(signature.resultType) : nullptr);
+    addCAttributes(call, signature, context_, signature.sret ? llvmType(signature.resultType) : nullptr, [this](const Type* type) { return llvmType(type); });
 }
 
 // Room for a record that travels as `passing.type`, which may be the larger (12 bytes go as two i64).
@@ -186,7 +343,9 @@ llvm::AllocaInst* Generator::cSlot(const Type* type, const CPassing& passing, co
     const llvm::DataLayout& layout = module_->getDataLayout();
     const bool isLarger = passing.kind == CPassing::Kind::coerced && layout.getTypeAllocSize(passing.type) > layout.getTypeAllocSize(stored);
     llvm::AllocaInst* slot = entryAlloca(isLarger ? passing.type : stored, name);
-    slot->setAlignment(llvm::Align(std::max<uint64_t>({slot->getAlign().value(), layout.getABITypeAlign(stored).value(), 8})));
+    // A packed record of a vector is less aligned than the vector it travels as.
+    const uint64_t passedAlign = passing.kind == CPassing::Kind::coerced ? layout.getABITypeAlign(passing.type).value() : 8;
+    slot->setAlignment(llvm::Align(std::max<uint64_t>({slot->getAlign().value(), layout.getABITypeAlign(stored).value(), passedAlign, 8})));
     return slot;
 }
 
@@ -214,6 +373,7 @@ llvm::Value* Generator::fromC(llvm::Value* value, const Type* type, const CPassi
         return builder_.CreateLoad(llvmType(type), slot);
     }
     case CPassing::Kind::indirect:
+    case CPassing::Kind::onStack:
         return builder_.CreateLoad(llvmType(type), value);
     }
     return value;

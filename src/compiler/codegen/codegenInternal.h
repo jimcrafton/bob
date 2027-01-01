@@ -32,15 +32,22 @@ using sema::SendKind;
 using sema::Type;
 using sema::TypeKind;
 
-// How one value crosses the C ABI (Windows x64, design §6.6).
+// How one value crosses the C ABI (design §6.6).
 struct CPassing {
     enum class Kind : uint8_t {
         direct,    // in its own LLVM type
-        coerced,   // a record whose bytes travel as `type`: an integer, or on arm64 also a few integers or reals
+        coerced,   // a record whose bytes travel as `type`: an integer, or but for Windows also a few integers or reals, or a vector
         indirect,  // any other record: a pointer to a copy (for a result: a hidden sret pointer)
+        onStack,   // Linux: the same, but the copy itself is the argument (byval)
     };
     Kind kind = Kind::direct;
     llvm::Type* type = nullptr;
+};
+
+// The registers Linux has left for a signature's next parameters.
+struct CRegisters {
+    int integers = 6;
+    int reals = 8;
 };
 
 struct CSignature {
@@ -53,7 +60,7 @@ struct CSignature {
     // A C variadic function: how many parameters are fixed (-1: all of them). The others
     // get C's default promotions (small integers and bool to int, real32 to double).
     int fixed = -1;
-    // Apple's arm64: integers under 32 bits are widened by the caller, or for a result by the callee.
+    // Linux and Apple's arm64: integers under 32 bits are widened by the caller, or for a result by the callee.
     bool widensIntegers = false;
 };
 
@@ -552,6 +559,7 @@ private:
     // ---- C functions (codegenExtern.cpp) ----
     CPassing cPassing(const Type* type);
     CPassing cPassingArm64(const Type* type);
+    CPassing cPassingSystemV(const Type* type, bool isVariadic, CRegisters& left);
     llvm::AllocaInst* cSlot(const Type* type, const CPassing& passing, const char* name);
     CSignature cSignature(const std::vector<const Type*>& params, const Type* result, int fixed = -1);
     llvm::Value* promoteVariadic(llvm::Value* value, const Type* type);

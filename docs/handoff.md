@@ -13,19 +13,20 @@ Written 2026-12-30 to carry on from another machine. The roadmap (`roadmap.md`),
 - **TG-04 is done** (2026-12-31): platform folders (`semantics.md`). `sema::findModule` chooses for the analyzer, `--make` and the editor. No program with a `platform/apple/` module has been built on a Mac: `PlatformFolders.MacosHasTwoFamilies` asks only the search.
 - **TG-06 is done** (2026-12-31), for Linux and macOS: `ThreadOptions apartment:` is `sema.notOnTarget` there. It's the only Windows-only feature: native handles and refused priorities already work as LD4 says. A new one goes in `Analyzer::refuseWindowsOnly`.
 - **TG-07 is done** (2026-12-31): `bobc --check-targets=windows,linux,macos` (`semantics.md`, "Checking for several systems"). `tools/check.py` runs it on the sample modules. Anything new that a caller can write, such as an attribute of a message, needs a line in `Surface` (`src/semantic/versionCompare.cpp`), or a difference in it goes unnoticed. On a Mac, look at `DriverOptions.MacosProgramsAreForAnM1`: the processor features it lists are what an LLVM without arm64 answers with, and no LLVM with arm64 has confirmed them.
+- **LX-12 is done** (2026-12-31): records by value and small integers to and from C on Linux (`semantics.md`, "ABI"; `cPassingSystemV`). GCC and clang differ on two kinds of record, which `Analyzer::checkCTypes` refuses (`isDisputedUnion`, `hasUnalignedPart`). The 40,000 signatures tried came from a scratch copy of `tests/cSignatureTests.cpp` with both compilers, which isn't in the repository. For LX-14, its generator must not make those records, its C code can only call what's in the libc stub (so `write`, not `printf`), and GCC needs `-fno-stack-protector`.
 - **`linux-debug` is merged into `main`** (`16135eb`, 2026-12-31): LX-18 to LX-20 and the rest of LX-07. MX-10 had done the same for macOS, so the two are one now: `codegen/debugInfo.h` asks the target, and `src/shared/bobDebug.py` serves gdb and lldb on both systems. **On a Mac, run all of `tests/lldbTests.cpp`:** neither has run there. In place of that, 13 of its 15 tests were asked of lldb 21 in WSL, about Linux programs, and passed. Look first at:
   - `BobLibraries` and `OnlyWithTheOption`, the two that couldn't be asked: the script in the `.dSYM`, and an object whose class is in another image;
   - `BreaksInADeferAtEveryExit`: the hidden variable that keeps each copy's scope has no name now, as gdb listed it;
   - breakpoints by name and names in the stack, which depend on the linkage name that only macOS gets;
   - `ShowsBuiltInTypes`: `suits` is `clubs | hearts (0x5)` now.
-- Last checks (2026-12-31, after TG-07; not on macOS): bobTests has 1603 tests, debug and release. With gdb and lldb in WSL, 1584 pass and 19 are skipped; without lldb, its 9 are skipped too. The 19: 5 for want of QEMU and the bundled Python, 14 that need macOS or an LLVM with arm64. bobToolingTests 159/159 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 76 programs, once each, no reports.
+- Last checks (2026-12-31, after LX-12; not on macOS): bobTests has 1605 tests, debug and release. With gdb and lldb in WSL, 1586 pass and 19 are skipped; without lldb, its 9 are skipped too. The 19: 5 for want of QEMU and the bundled Python, 14 that need macOS or an LLVM with arm64. bobToolingTests 159/159 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 77 programs, once each, no reports.
 
 ## What comes next, in the user's order
 Decided 2026-12-30. One task at a time; stop and report after each.
 
 TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, and TG-01, TG-02, TG-04, TG-06 and TG-07 are done.
 
-1. **LX-12 to LX-14**: step 4 of the Linux port, C signatures with records by value.
+1. **LX-13 and LX-14**: the rest of step 4 of the Linux port, C signatures. LX-12 is done. `@[links:]` on Linux waits for the user's decision LD6 and has no task.
 2. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
 ## Rules that came up in conversation
