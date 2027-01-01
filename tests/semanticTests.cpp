@@ -2171,6 +2171,39 @@ TEST(Semantic, EnumsAreDistinctAndCasesExhaustive)
     EXPECT_NE(a->text().find("missing: green"), std::string::npos) << a->text();
 }
 
+TEST(Semantic, SetsOfEnumsHoldZeroTo63)
+{
+    const std::string items = "enum Fits { a; z := 63; }\nenum Wide { a; b := 64; c := 200; }\nenum Signed : int8 { low := -1; high := 2; }\n"
+                              "enum Huge : uint64 { a; top := 18446744073709551615; }\n";
+    const std::string wide = "a set of an enum holds values 0 to 63, and 'Wide b' is 64; use 'hashtable keys: Wide values: bool' instead";
+    struct Case {
+        const char* body;
+        const char* items;
+        std::string expected;
+    };
+    const Case cases[] = {
+        {"s: set of: Fits := [Fits a, Fits z];\nt: set;\nt := [Fits z];\nh: hashtable keys: Wide values: bool;\nh at: Wide b put: true;", "", ""},
+        {"s: set of: Wide := [Wide b];\nn := s count;", "", wide},
+        {"s: set;\ns add: Wide b;", "", wide},
+        {"s: set;\ns := [Wide b];", "", wide},
+        {"s: set := [Wide a];", "", wide},
+        {"s := (set of: Wide) fromValue: 1;", "", wide},
+        {"", "record Holder { seen: set of: Wide; }", wide},
+        {"s: set of: Signed;", "", "'Signed low' is -1; use 'hashtable keys: Signed values: bool' instead"},
+        {"s: set of: Huge;", "", "'Huge top' is 18446744073709551615;"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string(c.body) + "\nreturn 0;", "", items + c.items);
+        if (c.expected.empty()) {
+            EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.body << a->text();
+            continue;
+        }
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << c.items << a->text();
+        EXPECT_TRUE(a->hasCode("sema.enumSetRange")) << c.body << c.items << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << a->text();
+    }
+}
+
 TEST(Semantic, SubrangesCheckConstantsAndDistinctTypesDontMix)
 {
     auto a = analyzeMain("p: Percent := 150;\nq: Percent := 50;\nwide := q + 1;\nphys := PhysAddr fromValue: 1u64;\nv: VirtAddr := phys;\nreturn 0;", "",

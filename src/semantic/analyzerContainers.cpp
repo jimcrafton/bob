@@ -86,6 +86,10 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
             error(site, "sema.invalidKeyType", whyNotKey(element));
             return false;
         }
+        if (!fitsEnumSet(site, element)) {
+            const_cast<Type*>(current)->resolved = types_.error();
+            return false;
+        }
         concrete = types_.setOf(canonical(element));
         break;
     default:
@@ -301,11 +305,17 @@ const Type* Analyzer::checkArrayLiteral(const ArrayLiteral* literal, const Type*
         return types_.error();
     }
     if (wantsSet) {
-        const Type* type = types_.setOf(element);
         if (!canBeKey(element)) {
             error(literal, "sema.invalidKeyType", whyNotKey(element));
             return types_.error();
         }
+        if (!fitsEnumSet(literal, element)) {
+            if (want->pending) {
+                const_cast<Type*>(want)->resolved = types_.error();
+            }
+            return types_.error();
+        }
+        const Type* type = types_.setOf(element);
         addSend(literal, isBitSet(type) ? SendKind::bitSetLiteral : SendKind::setLiteral, "", type, type);
         return type;
     }

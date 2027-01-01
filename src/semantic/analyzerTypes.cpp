@@ -761,6 +761,25 @@ std::string Analyzer::whyNotKey(const Type* type)
     return refusal + "; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
 }
 
+// A set of an enum is a mask of at most 64 bits, one for each value.
+bool Analyzer::fitsEnumSet(const Node* site, const Type* element)
+{
+    element = canonical(element);
+    if (!isEnum(element)) {
+        return true;
+    }
+    for (const EnumMemberInfo& member : element->enumInfo->members) {
+        if (member.value > 63) {
+            const std::string name = typeName(element);
+            const std::string value = element->isSigned ? std::to_string(signedValue(member.value, element)) : std::to_string(member.value);
+            error(site, "sema.enumSetRange",
+                  "a set of an enum holds values 0 to 63, and '" + name + " " + member.name + "' is " + value + "; use 'hashtable keys: " + name + " values: bool' instead");
+            return false;
+        }
+    }
+    return true;
+}
+
 const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::string& name)
 {
     auto receiver = nodeCast<TypeName>(message->receiver);
@@ -924,7 +943,7 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
     }
     if (container == "set" && message->selector == "of:") {
         const Type* type = element(message->arguments[0], "a set element");
-        if (type == types_.error() || !hashable(message->arguments[0], type)) {
+        if (type == types_.error() || !hashable(message->arguments[0], type) || !fitsEnumSet(message->arguments[0], type)) {
             return types_.error();
         }
         return types_.setOf(type);

@@ -13,6 +13,8 @@ program enums, 0.1.0
 
     enum Perm : uint32 { read; write; exec; }
 
+    enum Edge { low; high := 63; }
+
     type Weekday := Day mon to: Day fri;
     enum Day { mon; tue; wed; thu; fri; sat; sun; }
 
@@ -90,6 +92,9 @@ program enums, 0.1.0
         check that: p = [Perm write, Perm exec] and p isEmpty isFalse;
         q := (set of: Perm) fromValue: 8;
         check that: q = nil;
+        edges: set of: Edge := [Edge low, Edge high];
+        check that: edges count = 2 and (edges includes: Edge high) and edges value = 0x8000_0000_0000_0001u64;
+
         bits := 0;
         for m in p {
             bits := bits + m ordinal;

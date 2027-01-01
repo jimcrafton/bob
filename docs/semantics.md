@@ -595,6 +595,7 @@ onPress := {
 - A variable of an enum type with no initializer starts as the **first member**, not 0.
 
 **Sets of enums** (`p: set of: Perm := [Perm read, Perm write];`) are bitmasks: bit *n* is the member whose value is *n*. The width is the smallest of 8/16/32/64 bits that holds the largest value, or the storage if that's wider.
+- **Values 0 to 63** (P33-13): a set of an enum with a member outside them is `sema.enumSetRange`, wherever the set type is written or inferred. The error names the first such member and its value, and suggests `hashtable keys: Perm values: bool`.
 - `+` union, `-` difference, `*` intersection, `=`, `<>`.
 - `includes:`, `count` (`int32`), `isEmpty`, and `value` (the raw mask, unsigned).
 - `add:`/`remove:` change a variable or field in place.

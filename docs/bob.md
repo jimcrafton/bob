@@ -879,7 +879,7 @@ perms: set of: Perm := [Perm read, Perm write];
 perms add: Perm execute;
 canWrite := perms includes: Perm write;
 ```
-`+` is union, `-` difference and `*` intersection. It's stored in the smallest integer that holds every member's bit, and `perms value` gives the raw mask.
+`+` is union, `-` difference and `*` intersection. It's stored in the smallest integer that holds every member's bit, and `perms value` gives the raw mask. Every member's value must be 0 to 63; for other enums, use `hashtable keys: Perm values: bool`.
 
 ### What are subranges, and when are they checked?
 A subrange is an integer type with bounds (or an enum's members from one to another: `type Weekday := Day mon to: Day fri;`):
