@@ -2,13 +2,15 @@
 
 `tests/programs/boot/` holds a UEFI bootloader and a kernel, both written in bob, that boot together under QEMU. The test `Freestanding.BootLoaderStartsTheKernel` builds and boots them at `-O0` and `-O2`. It's a sketch: the smallest real path from firmware to a kernel taking hardware interrupts, not a finished OS.
 
+All of this is built on Windows: only the Windows build of bob has the freestanding runtime, `bobrtFreestanding.lib`, and the kernel's DLLs are Windows DLLs. On macOS the tests named here are skipped.
+
 ## The files
 | File | What it is |
 |---|---|
 | `bootLoader.bob`, `kernel.bob` | the two programs |
 | `bootInfo.bob` | the contract between them: `BootInfo`, `Module`, the magic number, the kernel heap's address and size |
-| `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` and `freePages:count:` hooks). `pageHeapCheck.bob` tests the page heap as an ordinary Windows program |
-| `peLoader.bob` | the PE loader. `peLoaderCheck.bob` tests it as an ordinary Windows program, over damaged images |
+| `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` and `freePages:count:` hooks). `pageHeapCheck.bob` tests the page heap as an ordinary Windows program (`Freestanding.PageHeapReusesAndJoinsPages`) |
+| `peLoader.bob` | the PE loader. `peLoaderCheck.bob` tests it as an ordinary Windows program, over damaged images (`Freestanding.PeLoaderRefusesDamagedImages`) |
 | `pluginApi.bob`, `tally.bob`, `doubler.bob` | the plugin protocol and the two bob DLLs the kernel loads |
 
 `extends Platform` can't be in a module, so each program has its own, with one-line hooks that call `pcBoot`. A hook may call another module's message only when that message is `@[noalloc]`, so `Serial`, `Qemu` and `PageHeap` are.
@@ -79,11 +81,13 @@ $LASTEXITCODE
 ```
 `esp` and `modules` are scratch; delete them afterwards.
 
+`-g` writes a PDB for these images, as for any other. Stepping through the loader and the kernel with `gdb` under QEMU needs DWARF, which was tried and isn't built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)).
+
 ## The loader (bootLoader.bob)
 - **UEFI tables as records.** `SystemTable` and `BootServices` (up to `ExitBootServices`) in `pcBoot`, and the loader's own `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields, called without unwrapping: a nil one traps. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
 - **Protocols** come from `HandleProtocol` with the GUID as a two-word record. `Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b"` makes one from the usual text while compiling, and a malformed GUID is a compile error.
 - **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
-- **Failures** are a `LoadError` that says why: `notFound: 14` carries the firmware's error number (14 is `EFI_NOT_FOUND`), `shortRead:` the bytes that came, and `badImage:` the PE loader's reason. The loader prints it and exits QEMU with 3 for the kernel or 9 for a DLL.
+- **Failures** are a `LoadError` that says why: `notFound: 14` carries the firmware's error number (14 is `EFI_NOT_FOUND`), `shortRead:` the bytes that came, and `badImage:` the PE loader's reason. The loader prints it and exits QEMU with 3 for the kernel or 9 for a DLL. `Freestanding.BootLoaderRefusesADamagedKernel` boots it with half a kernel, and with none.
 - **Cleanup** is `defer`, next to what it undoes: the volume and the file are closed and the file's pages freed on every path, and `defer ifFailed` gives back the pages of a read or an image that didn't work out.
 - **PE loading** is `peLoader`, in two steps, so the loader can allocate in between:
   - `PeLoader inspect: file size: n` checks the file and writes nothing. It answers a `PeImage` (size, entry, sections, relocations) or fails with a `BadImage`: `truncated`, `notPe`, `notX64`, `badHeaders`, `badSection`, `badRelocation` or `fixedAddress`.

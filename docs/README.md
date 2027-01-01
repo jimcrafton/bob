@@ -10,12 +10,14 @@ bob is a statically typed, compiled language whose syntax reads like Smalltalk-8
 | know how the compiler and runtime work | [How bob is implemented](implementation.md) |
 | understand generics, or compare them with C++, Swift and Rust | [Generics](generics.md) |
 | run bob programs on Linux | [Linux port status](#linux-port-status), below |
+| build and use bob on a Mac | [macOS port status](#macos-port-status), below |
 | look up an exact rule | [semantics.md](semantics.md), or [grammar.md](grammar.md) for syntax |
 | find out what an error means | [Appendix B of the book](bob.md#appendices), then search `semantics.md` for the code |
 | know why something is the way it is | [design.md](design.md) |
 | see what's done and what's next | [roadmap.md](roadmap.md) |
 
 ## Getting started
+These steps are for Windows. On a Mac with Apple silicon, [building.md](building.md#macos) has what to install and the same commands with the preset `mac-release`; steps 3 and 4 are the same but for the paths.
 
 ### 1. Install the tools
 - **Windows on x64** and **Visual Studio 2026** with the C++ tools. CMake 3.30 and Ninja come with it.
@@ -33,7 +35,7 @@ cmake --preset x64-release
 cmake --build --preset x64-release
 out\build\x64-release\bin\bobTests.exe
 ```
-The first configure needs the internet, for GoogleTest and the Win32 metadata. Tests that need QEMU, Python or a debugger are skipped when those are missing. If something goes wrong here, [building.md](building.md) covers it.
+The first configure needs the internet, for GoogleTest and the Win32 metadata. Tests that need QEMU, Python, WSL or a debugger are skipped when those are missing. If something goes wrong here, [building.md](building.md) covers it.
 
 ### 3. Run a program
 Save this as `hello.bob`:
@@ -64,11 +66,22 @@ No LLVM yet? The `x64-tooling-release` preset builds and tests the parser, the a
 
 | | |
 |---|---|
-| **Works** | the language and its runtime, threads, files, console input, clocks, static libraries of modules |
-| **Next** | records by value and small integers to C |
-| **Later** | `bobc` on Linux, debugging, shared libraries |
+| **Works** | the language and its runtime, threads, files, console input, clocks, static libraries of modules, calls to C with records by value and small integers, `-g` for gdb and lldb |
+| **Next** | `@[links:]`, which finds C libraries by name |
+| **Later** | `bobc` on Linux, shared libraries and `Library load:` |
 
 [porting.md](porting.md#linux-port-status) has the details, and [building.md](building.md#linux) the commands.
+
+## macOS port status
+`bobc` builds and runs on macOS 14.4 or later on Apple silicon, and makes programs for it. Every task of the port is done.
+
+| | |
+|---|---|
+| **Works** | the language and its runtime, threads, files, console input, clocks, calls to C, `@[links:]`, static libraries of modules, bob libraries as `.dylib`, `Library load:`, `-g` for lldb, `bobTests` |
+| **Not there** | what needs an x86-64 processor (`Cpu cpuid:`, `@[interrupt]`), Windows-only features such as COM apartments, the benchmarks. |
+| **Not tried** | an Intel Mac |
+
+[porting.md](porting.md#macos-port-status) has the details, and [building.md](building.md#macos) the commands.
 
 ## Working on bob
 A typical change goes like this:
@@ -108,7 +121,7 @@ New source files go in the `CMakeLists.txt` of their folder.
 | Document | What's in it |
 |---|---|
 | [building.md](building.md) | building bob; `bobc`'s options; make mode; tests and fuzzing |
-| [debugging.md](debugging.md) | `bobc -g`, WinDbg and other debuggers |
+| [debugging.md](debugging.md) | `bobc -g`, with WinDbg, gdb, lldb and other debuggers |
 | [bobimport.md](bobimport.md) | using C libraries, Win32 and COM from bob |
 | [boot.md](boot.md) | a boot loader and a kernel in bob |
 
@@ -117,7 +130,7 @@ New source files go in the `CMakeLists.txt` of their folder.
 |---|---|
 | [implementation.md](implementation.md) | the compiler's stages, the C++ libraries, LLVM, the runtime, dependencies |
 | [design.md](design.md) | decisions and their reasons, phase by phase; older examples keep older syntax |
-| [porting.md](porting.md) | what another operating system or processor needs; the state of the Linux port |
+| [porting.md](porting.md) | what another operating system or processor needs; the state of the Linux and macOS ports |
 | [roadmap.md](roadmap.md) | phases, decisions and the backlog |
 | [project-tracker.xlsx](project-tracker.xlsx) | every task and its state |
 | [handoff.md](handoff.md) | where the work stands, for carrying on from another machine |
@@ -142,6 +155,6 @@ Working papers, kept for their reasoning. They describe bob on the day they were
 | Debugging | [part 1](bob-proposal-debugging.md), [part 2, ideas from the RAD Debugger](bob-proposal-debugging-raddbg.md) |
 | Editors and tools | [tooling libraries](bob-proposal-tooling.md), [crash containment](bob-tooling-crash-containment.md), [changes for the IDE](bob-bobc-changes-for-ide.md) |
 | Security | [security review](bob-security-review-2026-12-31.md) (partial; it lists what it didn't reach), [plan for test tools](bob-security-test-tools-plan-2026-12-31.md) for the areas it didn't reach |
-| Platforms | [Linux port](bob-proposal-linux-port.md) and [macOS port](bob-proposal-macos-port.md) (being built), [targets and build options](bob-proposal-target-and-build-options.md) |
+| Platforms | [Linux port](bob-proposal-linux-port.md) (being built), [macOS port](bob-proposal-macos-port.md) (built), [targets and build options](bob-proposal-target-and-build-options.md) (built in part) |
 | Plans | [phases 31 on](bob-roadmap-31-onward.md) (where the roadmap's came from), [layers for the core](bob-plan-core-layers.md), [porting the newui framework](bob-newui-port-plan.md) |
 | History | [the first idea](bob-plan.txt), [the book's outline](bob-outline.md), [progress review](bob-progress-review-2026-12-26.md), [full review](bob-full-review-2026-12-28.md), [documentation review](bob-docs-review-2026-12-29.md), book reviews of [2026-12-09](bob-book-review-2026-12-09.md) and [2026-12-26](bob-book-review-2026-12-26.md) |

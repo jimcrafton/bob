@@ -1,6 +1,6 @@
 # bob — Language & Implementation Design (draft 0.1)
 
-Status (2026-12-28): the record of what was decided and why. Phases 0–30 and generics are built, and `semantics.md` and `grammar.md` say what the compiler does today. Older examples here keep the syntax of their time, such as `msg at: i:int64` for `msg at: (i: int64)`. Items marked **[Proposed]** are recommendations; items marked **[Open]** need a decision.
+Status (2027-01-01): the record of what was decided and why. Phases 0–33 and generics are built, `bobc` and its programs run on Windows x64 and on macOS arm64 (§11.8), and `bobc --target=linux` builds hosted Linux x86-64 programs (§11.7; `bobc` itself doesn't run on Linux yet). `roadmap.md` has what comes next, and `semantics.md` and `grammar.md` say what the compiler does today. Older examples here keep the syntax of their time, such as `msg at: i:int64` for `msg at: (i: int64)`. Items marked **[Proposed]** are recommendations; items marked **[Open]** need a decision.
 Source material: `docs/bob-plan.txt`, `D:\code\scratch-lang` (grammar_ideas.txt, syntax_ideas.txt, tests/*.scratch, src/scratch_runtime.*).
 
 ---
@@ -73,7 +73,7 @@ A unit has a header, `import`s, then a `{ ... }` body with namespaces, classes, 
 - Statement terminator: `;`. (Smalltalk uses `.`, but bob uses `.` for qualification `core.io.out` and field access `p.x`.)
 - Assignment: `:=`. Equality: `=`. **[Decided]** Not equal is Pascal's `<>`. Shifts are Pascal's word operators `shl` and `shr` (`x shl 2`), reserved words that bind like `*`. **[Decided 2026-11-27]** Bitwise operations are Pascal's words too: `and`, `or` and `xor` are logical on `bool` and bitwise on integers (`(flags and 0xFF) = 0`, `a xor b`). There are no `&`, `|`, `^`, `<<`, `>>`, `==`, `~=` or `??` operators, and `|` isn't used anywhere in the language (block parameters are bracketed, §3.5).
 - Literals: `123`, `0x7F`, `0b1010`, `1_000_000`, `3.25`, `1e-9`, `"utf-8 string"`, `'é'` (unicode scalar / `char`), `true`, `false`, `nil`, array `[1, 2, 3]`.
-- Suffix-typed literals **[Proposed]**: `10u8`, `3.0r32`. Otherwise literals are polymorphic and take their type from context, defaulting to `int32`/`real64`.
+- Suffix-typed literals **[Proposed; built, `grammar.md`]**: `10u8`, `3.0r32`. Otherwise literals are polymorphic and take their type from context, defaulting to `int32`/`real64`.
 - String interpolation **[Decided and built 2026-11-29, P12-15]**: Swift's `"n = \(n), next \(n + 1)"`. Each value converts as `printString` does, and the whole string is one concatenation. Chosen over Python's `f"{x}"`: braces already mean blocks, so `{` inside a string would read two ways, and it needs no prefix. `\(` was an unknown escape before, so no existing string changed meaning. No format specifiers (width, precision) yet.
 
 ### 3.3 Declarations
@@ -90,7 +90,7 @@ A statement that begins with `identifier ':'` is an explicit declaration. Expres
 Rules that stop typos from silently creating variables:
 - The right-hand side can't use the variable being declared (`cuont := cuont + 1;` is "undeclared identifier `cuont`").
 - An implicit declaration can't shadow a field, parameter or outer local. That's an error, and you use an explicit declaration if you really mean it.
-- A variable that is assigned but never read is a warning (an error under `--strict`). This catches `cuont := 5;`.
+- A variable that is assigned but never read is a warning (an error under `--strict`). This catches `cuont := 5;`. **[Built 2026-12-30, P33-01 and P33-10, §13 "Phase 33 decisions"]** The warning is `sema.unusedLocal`, and the option is `bobc --warnings-as-errors`; there's no `--strict`.
 - The inferred type must be unambiguous. Untyped literals take their default (`int32`, `real64`), and `nil` alone can't be inferred (`p: Foo? := nil;`).
 - Fields, parameters and return types are always written explicitly. Inference is for locals only.
 
@@ -177,7 +177,7 @@ case c of {                    # Pascal case, see 4.6
   - **Why it's small:** the syntax review wanted `case` as an expression to flatten window procedures, but under D4 a statement `case` whose arms `return` already does that. What's left is choosing a value inline, the job of `ifTrue:ifFalse:`.
   - **Consequence (option C, now taken with D17):** `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:` and `ifFalse:ifTrue:` leave the language, with fix-its to `if` statements and `if` expressions; D4's option-B error for `return` in their blocks goes with them, since the trap can't be written. `ifNil:`, `ifNotNil:` and `ifNil: default` stay: they unwrap fields (flow narrowing skips fields) and give an "or else" value, which `if` can't. **Built 2026-12-20 (P19-04c):** `sema.oldIfTrue` and `sema.oldNot` (`isFalse` replaces `not`), both with fix-its; the repository was converted with `bobc --fix`.
   - **Settled 2026-12-20 (the user's calls, P19-04):** an `if`/`case` expression may stand anywhere an expression may, but as an operand (`a + (if …)`, `(if …) foo`) it's parenthesised (a parse error with a fix-it otherwise). `bool`'s negation is spelled `isFalse`, replacing `not`: bob's unary messages follow their receiver, so `done not` reads backwards while `done isFalse` is a predicate like `isEmpty`; there's one spelling (no `isTrue`, which would just be the value itself). `not` becomes a migration error with a fix-it in 04c, and `c ifFalse: { … }` is fixed to `if c isFalse { … }`. Research consulted: words over symbols (Stefik & Siebert 2013), negation costs comprehension whatever its spelling (Clark & Chase 1972); nothing compares `not` with `isFalse`, so this is taste shaped by bob's word order.
-  - Open: whether an `ifFailed { }` handler may likewise be a single expression (`x := f ifFailed { [e] 0 };`), with statements and `return` only to leave.
+  - Open: whether an `ifFailed { }` handler may likewise be a single expression (`x := f ifFailed { [e] 0 };`), with statements and `return` only to leave. **Decided 2026-12-17: yes (§3.5a, E1), and built (`sema.clauseValueAfterStatements`).**
   - Rejected: the last expression of each arm as its value (A, brings back the rule D4 removed); a `yield` keyword for an arm's value (C, Java 14; almost-`return` and a third way out of braces); no expressions, keeping `ifTrue:ifFalse:` (D, `{ return a; }` in every branch).
 
 **What stays as messages.**
@@ -720,6 +720,8 @@ Modelled on `objc_msgSend` (see the zhengdong.me article):
 
 Written in MASM (`src/runtime/platform/win64/msgSend.asm`, CMake `enable_language(ASM_MASM)`). scratch-lang already has an `.asm` file for memcpy. Variants: `bob_msgSend` and `bob_msgSendSuper`. Struct returns go through a hidden pointer arg on Win64, so no `_stret` variant is needed.
 
+**[Ports, 2026-12-29 and 2026-12-30]** The same algorithm is written once more for each system: `platform/linux/msgSend.S` (LX-05; `self` in RDI and the selector in RSI, by the System V ABI) and `platform/macos/msgSend.S` (MX-02; arm64, `self` in x0 and the selector in x1).
+
 ### 5.4 Closed class hierarchies **[Decided]**
 
 **Problem.** For `s area` where `s: Shape`, the compiler can only make a direct call if it knows *every* class that could be behind `s` and which `area` each one uses. If any module compiled later, or any DLL, can subclass `Shape` and override `area`, that knowledge is never complete. Every send of an overridable message through a class-typed reference then has to be dynamic. Java's JIT works around this at runtime by speculating and deoptimising. We're ahead-of-time compiled and have no such safety net.
@@ -779,8 +781,6 @@ Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`seal
   - Capture is always **by reference**, so a block behaves the same whether it escapes or not. A mutable variable captured by a heap closure lives in a shared heap box; read-only captures are copied. Each pass of a loop declares a new variable.
   - Block values are reference counted.
   - Details are in `docs/semantics.md`.
-
-  Details are in `docs/semantics.md`.
 
 ### 5.6 Blocks as a unifying concept **[Notes, to be designed]**
 Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{ ... }`**, and blocks are used for many purposes. scratch-lang already modelled some of these (`PreConditionBlock`, `PostConditionBlock` and `ThreadBlock` in `compiletime.h`).
@@ -955,6 +955,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
 - `weak` (zeroing, yields an optional) and `unowned` reference modifiers break cycles. No cycle collector. **[Built in phase 8]** as the attributes `@[weak]`/`@[unowned]` on fields and variable declarations (`@[weak] me := self;` breaks a closure cycle). Weak and unowned references count in the header's flags. A destroyed object's memory stays until they're gone, so no side table is needed. Reading an unowned reference to a destroyed object traps.
 - Value semantics with copy-on-write for `string`, `array`, `dictionary`, `set`. Assignment copies the reference and bumps the count, and mutation copies only if the count is > 1.
 - Refcounts are atomic by default (correct across threads). Later optimisation: non-atomic for objects proven thread-local.
+- **[Built 2026-12-30, P33-03 and P33-11]** The counts stop at a limit and don't wrap. A reference count that reaches 2^31 stays there, and the object is never freed. The count of weak and unowned references stops at 2^23, and the object's memory then stays. `semantics.md`, "Reference counting (ARC)" and "Weak and unowned references".
 - **[Built in phase 4]** The first implementation uses a deliberately simple, safe scheme:
   - owned variables and fields;
   - borrowed parameters;
@@ -1008,7 +1009,7 @@ extends Platform {
    - no `write:`: output is thrown away.
    - no `halt:` (or one that returns): `cli; hlt` forever.
 2. **Hooks must not allocate or touch reference counting.** They run inside the allocator and inside traps, so they get 9e's inferred check through everything they call statically (`sema.platformUnsafe`, with the call chain).
-3. **The program supplies pages, not a `malloc`.** The runtime has its own allocator over them (`platform/freestanding/freestandingMemory.cpp`): size classes from 32 bytes to 4 KB carved from 16-page chunks, and page runs for anything bigger. It assumes one processor; interrupt handlers can't allocate (§6.8), so nothing re-enters it.
+3. **The program supplies pages, not a `malloc`.** The runtime has its own allocator over them (`platform/freestanding/freestandingMemory.cpp`): size classes from 32 bytes to 4 KB carved from 16-page chunks, and page runs for anything bigger. It assumes one processor; interrupt handlers can't allocate (§6.8), so nothing re-enters it. **[Changed since]** That file is gone: freestanding programs use the allocator every platform shares, `platform/common/pageHeap.cpp` (§6.2), over the same hooks, which `platform/freestanding/freestandingPlatform.cpp` calls.
 4. **No `main`.** A freestanding image starts at the C export that `--entry=<symbol>` names. The analyzer checks that it exists (`sema.noEntry`), and a `main` is `sema.invalidMain`. `--profile=uefi` is freestanding with `efi_main` as the entry, linked with `/subsystem:efi_application` into a `.efi`. UEFI uses the Windows x64 calling convention, so 9c's exports fit it as they are.
 5. **Rejected:**
    - Well-known C symbols (Embedded Swift's `posix_memalign`/`putchar`): unchecked signatures, runtime names in user code, and no allocation rule.
@@ -1123,6 +1124,8 @@ unsafe {
 
 **As built (Windows x64 C ABI).** A record of 1, 2, 4 or 8 bytes crosses as an integer of that size; any other record by reference to a copy, and a returned one through a hidden pointer. `bool` crosses zero-extended. An import compiles to a small internal wrapper around the C call, so bob call sites stay static calls; an export gets a C-named thunk around the bob function. A module's interface keeps its imports (`@[extern: "C", symbol: …]`); exports appear as ordinary messages. Not yet: `void*` (opaque pointers), strings and arrays passed to C, variadic functions, conventions other than the platform's C one (interrupt entry is `@[interrupt]`, §6.8), and linking DLLs beyond the runtime's `kernel32.def` (`--import-def`; built in phase 12 as `.def` inputs and `@[links:]`, §11.2).
 
+**[Ports]** Each system has its own C rules, chosen by the target in `codegen/codegenExtern.cpp`. Linux follows the System V x86-64 ABI (LX-12, 2026-12-31, `cPassingSystemV`): a small record crosses in registers by the class of each half, and 8- and 16-bit integers are extended. The few kinds of record that GCC and clang pass differently are refused, and so are records with bit-fields (LX-13) (`Analyzer::checkCTypes`). macOS follows Apple's arm64 rules (MX-07 and MX-08, 2026-12-30, `cPassingArm64`). `semantics.md`, "ABI (Windows x64, and the differences on the other systems)".
+
 **What other languages do**
 
 | | Import declaration | Function-pointer type | Nullable | Capturing closures | Call safety |
@@ -1176,7 +1179,7 @@ Code that needs real assembly (context switch, trampolines, SMP start-up) goes i
 5. **Assembly files go through the linker, not the language.** bobc takes `.obj`/`.lib` inputs. A module packs its `.obj` files into its own library, so a module with assembly helpers is used like any other.
 6. **A general `asm` expression may come later**, if a real need shows up that these don't cover. It would follow Rust's `asm!` (named `in`/`out` operands, options such as `nomem`/`nostack`), not GCC's constraint strings. Interrupt entry, the usual reason for inline asm in a kernel, is `@[interrupt]` (§6.8).
 
-Left out for now: `cpuid` on other leaves' records (one `CpuidResult` for all), `xgetbv`, `wbinvd`, `swapgs`, `lgdt` from a pointer, string port I/O (`rep insw`), and other architectures.
+Left out for now: `cpuid` on other leaves' records (one `CpuidResult` for all), `xgetbv`, `wbinvd`, `swapgs`, `lgdt` from a pointer, string port I/O (`rep insw`), and other architectures. **[macOS port, 2026-12-30]** For a target whose processor is arm64, a port's `contents`, `@[interrupt]` (§6.8) and every `Cpu` message but `pause` are compile errors, `sema.notOnTarget`.
 
 **What other languages do**
 
@@ -1314,7 +1317,7 @@ Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the
 
 **The tool: `bobimport`**, the idea behind newui's `reflectgen` (libclang over the real headers) aimed at bob. **[Built 2026-11-29 (P12-01), stage 1: the generator, with `LPCWSTR` as `[pointer to: WCHAR]?` until strings into C exist. `examples/win32/hello.bob` opens a window, runs a message loop and paints GDI text through it. See docs/bobimport.md. Macro constants are written untyped and adapt to each use as literals do (P12-10, the user's call 2026-11-29). Handles are opaque types used as `HWND?` (P12-02).]**
 - **It uses libclang from bob's own LLVM build.** LLVM 23.1.2 ships `libclang.dll` and `clang-c/Index.h`, so there's no new toolchain. Clang 23 also parses current MSVC and Windows SDK headers without reflectgen's STL-version workaround.
-- **It's written in C++ over the libclang C API**, as a `tools/bobimport` executable. It's tested in `bobTests` like everything else, and built so the Python layer (§11.4) can drive it later.
+- **It's written in C++ over the libclang C API**, as a `tools/bobimport` executable (as built: the library `src/import` and a thin main in `src/tools/bobimport`). It's tested in `bobTests` like everything else, and built so the Python layer (§11.4) can drive it later.
 - **It reads a small manifest**: the headers, the defines (`WIN32_LEAN_AND_MEAN`, `UNICODE`, `_WIN32_WINNT`), and name filters for what to take (`CreateWindowExW`, `WM_*`, `WS_*`, …). It follows the type dependencies of what's selected, so a binding is the closure of what you asked for, not all of `windows.h`.
 - **It writes ordinary bob.** The output is a `module win32` whose `interface { }` holds records, enums, named types and `@[extern: "C", symbol: …]` messages. That's reviewable source, compiled into a `.bobi` and `.lib` like any module. Programs then `import win32;`.
 - **It writes a `.def` for each DLL** the selected functions come from. `bobc` turns it into an import library with `llvm-dlltool`, as it already does for `kernel32` (§11.2). The module's interface records which libraries it needs (`@[links: "user32"]`), so a program that imports it links them without being told. **[Built 2026-11-29 (P12-05): bobimport writes `@[links: …]` on the module; `bobc win32.bob` makes the libraries from the `.def` files beside it.]**
@@ -1351,7 +1354,7 @@ Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the
 ### 6.10 Vectors (SIMD) **[Decided and built 2026-11-29 (P12-23), the user's call]**
 - **Built-in vector value types** `real64x2`, `real64x4`, `real32x4` and `real32x8`, lowered to LLVM fixed vectors. The name gives the lane type and count, so the width (128 or 256 bits) is in the type: no annotation says which instructions to use.
 - **Element-wise operations:** `+ - * /`, with a scalar of the lane type (or one that widens to it) going to every lane (`v * 0.5`, `dt / v`); `negated`, `abs`, `sqrt`, `min:`, `max:`. Plus `sum`, `reciprocalSqrtEstimate` (SSE's `rsqrtps`, about 12 bits), the lanes (`v x … w`, `v at: i`), the halves of a 256-bit vector (`low`, `high`), and conversions between the vectors with the same lane count (`asReal64x4`). Made with `all:`, `x:y:`, `x:y:z:w:` or `low:high:`; `v: real64x2;` is all zeros.
-- **The instruction set is a build choice, not a type annotation:** `bobc --cpu=baseline|v2|v3|v4|native` picks the target CPU (baseline x86-64 with SSE2 is the default, so programs run anywhere). A `real64x4` is one AVX instruction with `--cpu=v3` and two SSE ones without, with the same results. MMX is left out: 64-bit, integer only, replaced by SSE2, and gone from LLVM.
+- **The instruction set is a build choice, not a type annotation:** `bobc --cpu=baseline|v2|v3|v4|native` picks the target CPU (baseline x86-64 with SSE2 is the default, so programs run anywhere). A `real64x4` is one AVX instruction with `--cpu=v3` and two SSE ones without, with the same results. MMX is left out: 64-bit, integer only, replaced by SSE2, and gone from LLVM. **[macOS port]** `v2` to `v4` are levels of x86-64, so `--target=macos` (arm64) takes only `baseline` and, on a Mac, `native`.
 - **Deferred:** integer vectors (`int32x4` …), comparisons and masks, lane shuffles, `at:put:`, and per-function targets with a run-time CPU check (`Cpu hasAvx2`) for one binary that picks its code path. Each is the same kind of addition when a program needs it.
 
 ## 7. Strings
@@ -1402,6 +1405,12 @@ There are no implicit conversions between `string` and byte arrays or raw pointe
 @[constant] TABLE := self crc32Table;        # array of uint32, computed while compiling, embedded as data
 ```
 
+### 8.2 Implementation **[Built in phase 6]**
+JIT the compile-time code with LLVM ORC in the compiler process, linked against a *hosted* build of the runtime. That's the same codegen as runtime code, so the semantics are guaranteed identical. An AST interpreter would be a second implementation of the language to keep in sync.
+- Sandbox: compile-time code gets no filesystem/network access except through `compiler` (for example `compiler readFile:` relative to the module, recorded as a build dependency).
+- Values crossing from compile time to runtime must be serialisable: primitives, records, strings, arrays, dictionaries of those. Class instances that are *not* pure data are an error.
+- Cross-compilation: compile-time code runs for the host. Target-dependent queries (`pointerSize`) go through the built-in name `Target` (semantics.md "Target"), which replaced the planned `compiler target`.
+
 ### 8.3 Compile-time reflection: `meta` **[Decided]**
 Every variable, field, parameter, expression and type can be queried at compile time, in the spirit of C++26 static reflection (P2996, `^^x` / `std::meta::info`). In bob it's a message, `meta`:
 ```
@@ -1429,12 +1438,6 @@ Rules:
   # unrolled to: s print: "x"; ... (self.x) printString; s print: "y"; ...
   ```
 - `meta` and the `compiler` object (§8.1) share one underlying semantic-model API, which is also the one exposed to Python (§11.4).
-
-### 8.2 Implementation **[Built in phase 6]**
-JIT the compile-time code with LLVM ORC in the compiler process, linked against a *hosted* build of the runtime. That's the same codegen as runtime code, so the semantics are guaranteed identical. An AST interpreter would be a second implementation of the language to keep in sync.
-- Sandbox: compile-time code gets no filesystem/network access except through `compiler` (for example `compiler readFile:` relative to the module, recorded as a build dependency).
-- Values crossing from compile time to runtime must be serialisable: primitives, records, strings, arrays, dictionaries of those. Class instances that are *not* pure data are an error.
-- Cross-compilation: compile-time code runs for the host. Target-dependent queries (`pointerSize`) go through the built-in name `Target` (semantics.md "Target"), which replaced the planned `compiler target`.
 
 ---
 
@@ -1487,19 +1490,25 @@ c qualifiedName                     // "ui.Button" (introspect)
 - Not linked to the MSVC CRT: `/NODEFAULTLIB`, `/GS-`, no C++ exceptions or RTTI in the runtime, custom entry symbol (`bobStart`) that calls `Runtime_init` → `main:` → `Runtime_terminate` → `ExitProcess`.
 - The runtime provides what LLVM/MSVC codegen may call implicitly: `memcpy`, `memmove`, `memset`, `memcmp`, `_fltused`, `__chkstk` (needed for frames > 4 KB on Windows, in asm), and later 128-bit int helpers (`__divti3`, etc.) and float math (`sqrt` intrinsic is fine; `pow`, `sin` and friends need our own implementations or a vendored libm subset).
 - Imports only `kernel32`, listed in `kernel32.def` (§11.2). The runtime parses the command line itself (`GetCommandLineW` + its own splitter), so it doesn't need `shell32`'s `CommandLineToArgvW` the way scratch-lang did.
+- **[Ports]** The same holds on the other systems, with the system's C library in `kernel32`'s place, as the only way into the OS: `libc.so.6` on Linux (LD1, §11.7) and `libSystem` on macOS (MD3, §11.8). In a link a stub made from a list stands in for each (`platform/linux/libc.map`, `platform/macos/libSystem.tbd`), as the import library made from `kernel32.def` does.
+- **[Built 2026-12-31, P34-07]** Large frames are probed on every target. On Windows LLVM calls `__chkstk`, as above; for Linux and macOS the probe is in the function's own code (`codegen/stackProbes.cpp`). See §13, "Stack overflow".
 
 ### 10.2 Structure
 ```
 src/runtime/
   include/     bobRuntime.h: the C ABI that generated code calls
   core/        OS-independent: objects (ARC, classes, witness tables, msgSend's slow path), strings and Unicode
-               (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, locks,
-               executors, thread-locals, error traces, traps
-  platform/    platform.h (the OS contract), common/ (the page heap), win64/ (entry, console, files, memory, threads,
-               DLLs, kernel32.def, msgSend.asm, chkstk.asm), linux/ (the same over libc), macos/ (over libSystem), freestanding/
-               (Platform hooks, the PE loader)
+               (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, waiting on a
+               word, locks, executors, thread-locals, error traces, traps
+  platform/    platform.h (the OS contract), classRegistry.h, common/ (the page heap, the class registry's ends in
+               COFF, the stack overflow trap, and a debug heap and a malloc heap that no build uses yet), win64/
+               (entry, console, files, memory, threads, DLLs, the hash seed, kernel32.def, msgSend.asm, chkstk.asm),
+               linux/ (the same over libc, with libc.map and the stub, msgSend.S), macos/ (over libSystem, with
+               libSystem.tbd, msgSend.S), freestanding/ (Platform hooks, the PE loader)
   hosted/      the runtime inside bobc, for compile-time code
   crt/         memcpy/memset/memmove/memcmp, _fltused
+  linux/       the Linux runtime as a CMake project of its own, built with clang, and its tests
+  macos/       the same for macOS
 ```
 - The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h` and `core/intrinsics.h`. What a new platform implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
 - Written in a freestanding subset of C++20 (templates, constexpr; no STL, exceptions or RTTI), exposing a C ABI (`bob_*` functions) to generated code.
@@ -1521,7 +1530,7 @@ ns := Clock nanosecondsToRun: { work };
 5. **Strings stay valid UTF-8.** `readText:` fails with `invalidUtf8`; `Console readLine` replaces bad bytes with U+FFFD.
 6. **The OS work is behind `platform.h`:** open, read, write, seek, size, close, standard input, and two clocks. A port implements them once (`docs/porting.md`). Freestanding programs get `Console` through the `write:` hook and `Clock` through an optional `nanoseconds` hook. `File` needs an OS (`sema.platformHosted`).
 
-As built: `sema/analyzerIo.cpp`, `codegen/codegenIo.cpp`, `runtime/core/io.cpp`, `platform/win64/win64Io.cpp`. Semantics in `docs/semantics.md`; benchmark against `fstream` and `fopen`/`fread` in `docs/benchmarks.md`.
+As built: `semantic/analyzerIo.cpp`, `codegen/codegenIo.cpp`, `runtime/core/io.cpp`, `platform/win64/win64Io.cpp`, and since the ports `platform/linux/linuxIo.cpp` and `platform/macos/macosIo.cpp`. Semantics in `docs/semantics.md`; benchmark against `fstream` and `fopen`/`fread` in `docs/benchmarks.md`.
 
 | | Errors | Whole file | Streaming | Monotonic clock |
 |---|---|---|---|---|
@@ -1610,7 +1619,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - Not parameters, results or container elements, which would copy them. Share them inside an object.
    - **How such an object crosses [decided 2026-11-28]: inferred.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` is shareable, with no attribute. Its messages run on many tasks at once and take no turn; the fields can only be reached through atomic operations and `use:`. One plain field left makes passing the object to a task the usual `sema.notShareable`, naming the field. Not chosen: an explicit class attribute (`@[concurrent] class`), or allowing the fields only inside `@[shareable]` classes with turn-skipping messages.
    - **A `@[mutex]` field holds values only [decided 2026-11-28]:** anything already shareable (numbers, strings, containers, records, optionals, `@[shareable]` objects). Whatever leaves `use:` is then a copy, so nothing needs an escape check. Ordinary objects behind a mutex may come later, with escape checks on everything reached from the block parameter.
-8. **The runtime builds on threads plus a word to wait on, behind `platform.h`** (an event per task until 2026-12-28). Windows: `CreateThread` and `WaitOnAddress`. Linux: `clone`/pthreads and futexes. Once a second thread exists, the method caches take a lock; a single-threaded program pays one predictable branch. The allocator gives each thread its own heap (2026-11-29), so allocating takes no lock at all.
+8. **The runtime builds on threads plus a word to wait on, behind `platform.h`** (an event per task until 2026-12-28). Windows: `CreateThread` and `WaitOnAddress`. Linux: `clone`/pthreads and futexes (as built, LX-08: pthreads and a futex). macOS (MX-02): pthreads and `os_sync_wait_on_address`, which is why 14.4 is the oldest macOS (MD2, §11.8). Once a second thread exists, the method caches take a lock; a single-threaded program pays one predictable branch. The allocator gives each thread its own heap (2026-11-29), so allocating takes no lock at all.
 9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
    - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
    - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.** `startOnNewThread: (ThreadOptions name: …)` sets its name, stack, priority, processors and COM apartment (P26-02).
@@ -1679,17 +1688,19 @@ source → Lexer → Parser → AST
        → [later] BIR: mid-level IR with explicit ARC ops, for ARC optimisation & devirtualisation
        → LLVM IR → LLVM opt → object file
        → lld-link (+ bobrt.lib, kernel32.lib) → .exe
+         (for Linux: ld.lld, libbobrt.a and the libc stub; for macOS: ld64.lld, libbobrt.a and libSystem.tbd)
 ```
 **[Proposed]** Lower the typed AST straight to LLVM for the early phases. Design the typed AST's send annotations so a BIR (in the spirit of Swift SIL) can be inserted later, once ARC optimisation becomes the bottleneck.
 
 ### 11.2 Linking
 Drive `lld-link` (ships with LLVM) instead of MSVC `link.exe`.
 - **[Decided]** Import libraries are generated, not taken from the SDK. `src/runtime/platform/win64/kernel32.def` lists every OS function the runtime imports. At build time `llvm-dlltool` turns it into `kernel32.lib`, and `bobc` links against that. The `.def` file is the runtime's entire, reviewable dependency on Windows. The toolchain needs only LLVM + bob.
-- **Fallback:** if a generated lib is missing or `llvm-dlltool` fails, `bobc` falls back to the Windows SDK import libs (found via `vswhere`/registry), or to a path given with `--sdk-lib-path`.
+- **Fallback:** if a generated lib is missing or `llvm-dlltool` fails, `bobc` falls back to the Windows SDK import libs (found via `vswhere`/registry), or to a path given with `--sdk-lib-path`. As built, it looks in `--sdk-lib-path=` first, then in the newest SDK under `C:/Program Files (x86)/Windows Kits/10/Lib`; it doesn't ask `vswhere` or the registry.
 - User code that calls other Win32 APIs through `@[extern: "C"]` either adds its own `.def` file to the build (`bobc --import-def user32.def`) or links an SDK lib. **[Built 2026-11-29 (P12-05), without a flag: a `.def` is an input like an `.obj` (`bobc app.bob user32.def`), and `@[links: "user32"]` on a unit names its libraries. bobc makes each import library in process (LLVM's COFF import-library writer, no `llvm-dlltool` at run time), from a `.def` input or one beside the source, else finds a `.lib` (module paths, then the SDK). Interfaces keep a module's links, so its importers link them. See docs/semantics.md "Import libraries".]**
+- **[Ports]** For Linux `bobc` drives `ld.lld`, and for macOS `ld64.lld`, which also signs the program (MD3, §11.8). `--linker=` names another one, and `--runtime-dir=` says where the target's runtime is. Where `@[links:]` looks is one rule for every system (LD6, §11.7).
 
 ### 11.3 Diagnostics
-Errors carry a stable code, file/line/column ranges, notes and, where the fix is known, fix-its (`bobc --fix`); `--diagnostics=json` writes them for tools. `--explain-dispatch`, `--explain-effects`, `--explain-generics`, `--dump-ast` and `--dump-llvm` are flags on `bobc`. (Per CLAUDE.md, these are product features of the compiler, not test hooks. Tests live in `bobTests`.)
+Errors carry a stable code, file/line/column ranges, notes and, where the fix is known, fix-its (`bobc --fix`); `--diagnostics=json` writes them for tools. `--warnings-as-errors` makes every warning an error (P33-10). `--explain-dispatch`, `--explain-effects`, `--explain-generics`, `--dump-ast` and `--dump-llvm` are flags on `bobc`. (Per CLAUDE.md, these are product features of the compiler, not test hooks. Tests live in `bobTests`.)
 
 ### 11.4 Scriptability (Python)
 The semantic model (modules, types, classes, messages, send sites) is designed so it can be exposed to Python later (nanobind/pybind11) and to compile-time bob code through `compiler`:
@@ -1722,6 +1733,7 @@ import core, 1.0;
 - **Compiled output.**
   - `bobc geometry.bob` writes `geometry.lib`, a static library.
   - `bobc -c geometry.bob` writes `geometry.obj` instead.
+  - For Linux and macOS the names are the system's: `libgeometry.a` and `geometry.o`.
   - Either way it also writes `geometry.bobi`, the interface: the public declarations in bob syntax, without bodies, with every inferred type written out, plus the facts importers need:
     - constant values as literals;
     - which messages keep `self` or a parameter (escape summaries);
@@ -1729,7 +1741,7 @@ import core, 1.0;
 
   `.bobi` corresponds to Delphi's `.dcu`, except that it's text, and the code is in the `.lib`.
 - **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options or by another `bobc` (the interface's `built:` attribute, outside the fingerprint). Modules compile in parallel, each in its own `bobc` process (`-j`), starting once the interfaces they import are written; a program whose object still fits is only linked. `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
-- **Importing.** `import geometry, 1.4;` finds `geometry.bobi` in the importing file's directory, then in each `--module-path=` directory. `core.io` becomes `core.io.bobi`. Imports are transitive: an interface lists its own imports. Linking a program adds the `.lib` (or `.obj`) next to each interface it imported.
+- **Importing.** `import geometry, 1.4;` finds `geometry.bobi` in the importing file's directory, then in each `--module-path=` directory. **[Built 2026-12-31, TG-04]** In each of those, the target's platform folders (`platform/linux/` and the like) come before the folder itself (TD3, §13). `core.io` becomes `core.io.bobi`. Imports are transitive: an interface lists its own imports. Linking a program adds the `.lib` (or `.obj`) next to each interface it imported.
 - **Names.** Imported names are used unqualified (`p := Point x: 1 y: 2;`).
   - A unit's own declarations shadow imported ones, as in Pascal.
   - If two imports both declare a name, using it unqualified is an error, where Pascal let the last unit win. Write `geometry.Point` instead.
@@ -1782,39 +1794,44 @@ use rpc := io.net.rpc;              # an alias:               rpc.Call
 - **Interfaces** write each exported declaration inside its namespace block, and every reference fully qualified (`io.net.Socket`).
 - **The rule, stated once (decided 2026-12-12, D8.3, the user's call; built 2026-12-12, P19-06: the hints on `sema.unknownNamespace` and `sema.importNotFound`):** `import` brings a module into the program; `use` only shortens names. `use` never loads anything, and `import` never opens a namespace. The rule goes at the top of the book's modules chapter and next to both productions in grammar.md. Two diagnostics point the other way: `use x;` where no import provides `x` adds "did you mean `import x`?", and `import x;` where `x` is one of the unit's own namespaces adds "namespaces are opened with `use`". Not chosen: renaming `use` to `open` (OCaml, F#), which would give "open" two unrelated meanings next to `@[open]` (D15) and collide with `File open:`.
 - **Rejected:** opening a namespace for one message or block (C++'s block-scoped `using`): lookup that changes from message to message makes it hard to tell where a name comes from, and it can be added later without breaking anything. Reusing `import` to open a namespace: one statement would both load a module and change lookup, and `import kernel.mm` would be ambiguous between a dotted module and a namespace. Open by default (option (b)), which is how imports work: the user preferred C++'s explicit opening.
+
 ### 11.6 Repository layout
-As of 2026-12-28 (build instructions: `docs/building.md`):
+As of 2027-01-01 (build instructions: `docs/building.md`):
 ```
-CMakeLists.txt, CMakePresets.json, cmake/   the build, and scripts for the LLVM check, the compiler and front end ids
-src/shared/          abi.h, objectModel.h: names, ids and layouts the compiler and runtime share
+CMakeLists.txt, CMakePresets.json, cmake/   the build, and scripts for the LLVM check, the compiler and front end ids,
+                     and embedding the core
+src/shared/          abi.h, objectModel.h: names, ids and layouts the compiler and runtime share; target.h,
+                     targetFeatures.h: the systems bobc builds for; bobDebug.py: the display script for gdb and lldb
 src/core/            scalar.bob, containers.bob: the scalar types' messages and the arrays' sort in bob, compiled into the front end
 src/syntax/          bobSyntax (no LLVM): source, diagnostics, lexer, ast, parser, lint
 src/semantic/        bobSemantic (no LLVM): types, semantic model, analyzer, interface files, query API
 src/tooling/         bobTooling (no LLVM): open documents and what an editor asks about them
 src/serve/           bobServe: `bobc --serve`, JSON lines over bobTooling
 src/compiler/        bobCompiler: codegen/ (semantic model → LLVM IR), compiletime/ (ORC JIT), driver/ (options, make mode,
-                     object emission, linking, Natvis)
+                     object emission, linking, Natvis, `--check-targets`)
 src/import/          bobImport: C headers (libclang) and Windows metadata → bob modules
 src/runtime/         bobrt in its several builds (§10.2)
 src/python/          the `bob` Python module
-src/tools/           bobc.exe and bobimport.exe, thin mains
-tests/               bobTests and bobToolingTests; programs/ (bob programs they compile and run), fuzz/, python/
+src/tools/           bobc and bobimport, thin mains
+tests/               bobTests and bobToolingTests; programs/ (bob programs they compile and run, with runLinux/ and
+                     runMacos/ for the versions those systems need), fuzz/, runtimeFuzz/, python/, threadSanitizer.sh
 bench/               bob vs C++ benchmarks and bobBench
 examples/            Win32 and Direct2D programs
-tools/               unicodegen/ (generates the Unicode tables), python/ (example scripts)
+tools/               check.py (the local checks), unicodegen/ (generates the Unicode tables), bench/ (compile-time and
+                     IR measurements), python/ (example scripts), hooks/, serveFuzz.py
 3rdparty/            pybind11, winmd; Python and the Win32 metadata go here, untracked
 ```
 Still planned: more of the core in bob, and a standard library in modules (`bob-proposal-compiletime-core.md`, `bob-proposal-streams.md`).
 
-Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sources in a *hosted* configuration (same sources, a different platform shim). End-to-end tests cover the real freestanding build.
+Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sources in a *hosted* configuration (same sources, a different platform shim). End-to-end tests cover the real freestanding build. The Linux and macOS runtimes have tests of their own beside their builds (`src/runtime/linux/tests`, `src/runtime/macos/tests`).
 
 ---
 
 ### 11.7 Hosted Linux x86-64 **[Decided 2026-12-28, building: `bob-proposal-linux-port.md`, roadmap "Linux port (LX)"]**
-The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
+The plan is `bob-proposal-linux-port.md`. **State on 2027-01-01** (roadmap, "Linux port (LX)"): steps 0 to 3 are built (LX-01 to LX-11: the runtime over libc, `--target=linux`, files, threads), and so are C signatures (LX-12 to LX-14: records by value, and a generated test against GCC and clang) and `-g` with DWARF for gdb and lldb (LX-18 to LX-20). Not built: `@[links:]` (LX-23), `bobc` running on Linux (LX-15 to LX-17), and bob libraries as `.so` with `Library load:` (LX-21, LX-22). Its decisions, as the user took them:
 - **LD1 [Decided 2026-12-28, user]:** hosted Linux programs link libc, but only as the way into the OS. bob keeps its own allocator, strings, containers, number formatting and `memcpy`. Freestanding and UEFI stay libc-free and unchanged.
 - **LD2 [Decided 2026-12-28, user]:** the oldest supported glibc is 2.34 (Ubuntu 22.04, Debian 12, RHEL 9). From that version threads and `dlopen` are in `libc.so.6`, so one generated stub is enough. `tools/check.py` runs the runtime's tests in a glibc 2.34 container (AlmaLinux 9), where there's Docker, so nothing newer creeps in.
-- **LD3 [Decided 2026-12-28, user; revised the same day]:** one program supports both systems with a module per system, with the same name and interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on a new built-in name, `Target`. No `#if`. Designed in `bob-proposal-target-and-build-options.md`; `Target`, the `platform/` folder search and build options are built on main (TG-01 to TG-05) and merged into the Linux port, not built on its branch.
+- **LD3 [Decided 2026-12-28, user; revised the same day]:** one program supports both systems with a module per system, with the same name and interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on a new built-in name, `Target`. No `#if`. Designed in `bob-proposal-target-and-build-options.md`; `Target`, the `platform/` folder search and build options are built on main (TG-01 to TG-05) and merged into the Linux port, not built on its branch. **Built 2026-12-31:** `Target` (TG-01), conditions decided when compiling (TG-02), the folder search (TG-04, with `platform/macos/` and the families `apple` and `unix`, TD3 in §13) and `--check-targets=` (TG-07). Not built: TG-03 and build options (TG-05).
 - **LD4 [Decided 2026-12-28, user; revised the same day]:** Windows-only features on Linux.
   - A Windows-only feature, such as `ThreadOptions apartment:`, is a compile error on Linux (`sema.notOnTarget`, naming the systems that have it). It's an error only in code the target keeps (TG-02, built: `semantics.md` "Conditions decided when compiling"). Every "not available on this target" error, today's `sema.platformHosted` cases included, goes through one function, so that rule is added in one place (TG-02). Built for Linux and macOS with TG-06; `apartment:` is the only such feature.
   - `nativeHandle` answers the thread's `pthread_t`. To keep it valid as long as a Windows `HANDLE` would be, the runtime keeps each `startOnNewThread` thread joinable and joins it only when the task's last reference and every `NativeThread` from `duplicateNativeHandle` have gone. A `NativeThread` holds the same `pthread_t`; closing it does nothing else. **Built 2026-12-29 (LX-08)**, with `pthread_detach` in place of a join: it frees an ended thread just the same, and never waits for a running one.
@@ -1827,6 +1844,21 @@ The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
   4. the target system's own libraries, if this machine has them
 
   Only the file's name belongs to the system: `x.lib` on Windows; `libx.tbd`, `.dylib` or `.a` on macOS; `libx.so` or `.a` on Linux. So nothing is special about building for Linux from Windows: that machine just has no Linux libraries of its own. Windows and macOS work this way already; Linux is LX-23. `.def` files, which only Windows has today, are to work for all three (TG-08).
+
+### 11.8 Hosted macOS arm64 **[Decided 2026-12-30, built: `bob-proposal-macos-port.md`, roadmap "macOS port (MX)"]**
+The plan is `bob-proposal-macos-port.md`. All its steps are built (MX-01 to MX-11, 2026-12-30, on main since 2026-12-31): the runtime over `libSystem`, `bobc` running on a Mac, `--target=macos`, compile-time code, C calls by Apple's arm64 rules (§6.6), `-g` with DWARF in a `.dSYM` and a display script for lldb, and bob libraries as `.dylib` with `Library load:`. Its decisions, as the user took them:
+- **MD1 [Decided 2026-12-30, user]:** arm64 only. No Intel Macs.
+- **MD2 [Decided 2026-12-30, user]:** the oldest supported macOS is 14.4, the first with a public call for sleeping on a word (`os_sync_wait_on_address`, §10.4 decision 8).
+- **MD3 [Decided 2026-12-30, user]:** programs are linked by `ld64.lld` against bob's own `libSystem.tbd`, so no Xcode is needed. The linker also signs them (ad hoc), which arm64 requires.
+- **MD4 [Decided 2026-12-30, user]:** `bobc` is built against Homebrew's `llvm` and `lld`, 23.1, for now.
+- **MD5 [Decided 2026-12-30, user]:** `ThreadOptions processors:` works when it names all the processors, and traps (`threadNotStarted`) when it names some, as LD4 does with a priority the system refuses. Apple's arm64 can't keep a thread on chosen processors.
+- **MD6 [Decided 2026-12-30, user]:** priorities: `idle`, `low` and `high` are the quality-of-service classes background, utility and user-interactive, and `realtime` is `SCHED_FIFO` at its highest. None needs special rights.
+
+What follows from the processor and from decisions taken elsewhere:
+- What only x86-64 has is `sema.notOnTarget` (§6.7), and so is `ThreadOptions apartment:`, as on Linux (LD4).
+- `macos` and `arm64` are members of `TargetOs` and `TargetArchitecture`, and `Target isApple` is there (TD2, §13).
+- `@[links:]` follows LD6's rule. Only a program looks for its libraries; a module records their names.
+- `Library load:` with a bare name follows the same rule as on Windows (P33-07, done here 2027-01-01): beside the program, then in the system's folders. bob looks itself, and gives `dlopen` the full path.
 
 ## 12. Phased plan
 
@@ -1864,11 +1896,24 @@ The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
 | 29 ✅ | The core: the scalar types' messages declared in bob (`src/core/scalar.bob`) | **Done 2026-12-27** (`docs/roadmap.md`, phase 29; tracker P29) |
 | 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, threads that C started. `@[threadLocal]` in freestanding programs is postponed | **Done 2026-12-27** (`docs/roadmap.md`, phase 30; tracker P30) |
 | Generics ✅ | `generic [T: type] { … }` blocks: classes, records, enums and extensions, `requires`, value blanks (§4.5), outside the phases | **Done 2026-12-28** (`bob-proposal-generics.md`; tracker GN) |
+| 31 ✅ | Solid ground: local checks (`tools/check.py`), sanitizers for the front end, a hash check on the metadata download, the licence (MIT) | **Done 2026-12-29** (`docs/roadmap.md`, phase 31; tracker P31) |
+| 32 ✅ | Finish what's decided: a generic class constructed in an expression, `(Box of: string) v: "x"` (§4.5) | **Done 2026-12-29** (`docs/roadmap.md`, phase 32; tracker P32) |
+| 33 ✅ | Cheap fixes: `sema.unusedLocal` and `_ := …`, `--warnings-as-errors`, `sema.alwaysTraps`, counts that stop at a limit, a seed for table hashes, where `Library load:` looks, number checks in `bobc --serve`, `sema.blockHoldsSelf` (§13) | **Done 2026-12-31** (`docs/roadmap.md`, phase 33; tracker P33) |
+
+Phases 34 to 49 are planned in `docs/roadmap.md`; of phase 34, P34-07 is built (§13, "Stack overflow"). Beside the phases run tracks with ids of their own:
+
+| Track | What | State on 2027-01-01 |
+|---|---|---|
+| LX | Hosted Linux x86-64 (§11.7) | Steps 0 to 3, LX-12 and LX-18 to LX-20 are built; the rest isn't |
+| MX | Hosted macOS arm64 (§11.8) | **Done 2026-12-30**, MX-01 to MX-11 |
+| TG | `Target`, platform folders and build options (§13) | TG-01, TG-02, TG-04, TG-06 and TG-07 are built (2026-12-31); TG-03, TG-05 and TG-08 aren't |
+| DBG | Debugging (`bob-proposal-debugging.md`) | Step 1 is built (`bobc -g`, Natvis), and DWARF for Linux and macOS; DBG-2 to DBG-8 aren't |
+| CS | Compiler speed | CS-01 and CS-02 are built; CS-03 to CS-06 aren't |
 
 ---
 
 ## 13. Open questions (summary)
-The paragraphs below were written phase by phase, and some of it has changed since. The current state: a program's messages need no `@[static]` (D6); results are written with `->`; a setter is `p x := v`; records still can't hold references, but protocol messages can return records; classes are closed unless `@[open]` (D15); generics are built.
+The paragraphs below were written phase by phase, and some of it has changed since. The current state: a program's messages need no `@[static]` (D6); results are written with `->`; a setter is `p x := v`; records still can't hold references, but protocol messages can return records; classes are closed unless `@[open]` (D15); generics are built. The decisions of the ports are in §11.7 (Linux, LD1 to LD6) and §11.8 (macOS, MD1 to MD6).
 
 Decided 2026-11-29: results are written `-> T` after the selector, for messages, block types and `cFunction` types, replacing `[T]`; brackets after the arrow only group or form a tuple; `^T` rejected; old spelling is `parse.oldResultType` (§3.6, built the same day).
 
@@ -1878,13 +1923,19 @@ Phase 33 decisions **[Decided]** (user, 2026-12-30):
 - **Variables nobody reads** (`sema.unusedLocal`, P33-01) are a warning, not an error. Reported when nothing reads the variable at all, not for a last value that nobody reads. Left out: loop variables, parameters, block parameters, and variables whose value does something when it's let go. `_ := e;` lets a value go on purpose, and `_` is no longer a variable. `bobc --warnings-as-errors` (P33-10) makes every warning an error. There's no way to silence one warning.
 - **Constant expressions that must trap** (`sema.alwaysTraps`, P33-02) are an error, like a literal that doesn't fit. Named constants count, but code that a constant condition rules out isn't looked at, so `if SHARDS > 0 { n / SHARDS }` compiles when `SHARDS` is 0. Value blanks of generics never count.
 - **Table hashes get a seed for each process** (P33-04), so the order of iteration may differ from run to run: tables have no fixed order. `BOB_HASH_SEED=n` repeats a run exactly. Freestanding programs keep a fixed seed.
-- **"Kept by `self`"** (P33-09), for the warning about a block that holds `self` or one of its fields: the block is (a) stored in a field of `self`, (b) added to a container in a field of `self`, or (c) passed to an object in a strong field of `self`, to a message that stores it in that object. Case (c) needs a summary of what a message keeps in its receiver, in module interfaces too. As built, (c) goes further down: an object held by such an object, or in a container of `self`, counts too, since that's the same cycle. No warning for tasks and pools, for `@[weak]` and `@[unowned]` fields, or when the code that will run can't be seen.
+- **"Kept by `self`"** (P33-09), for the warning about a block that holds `self` or one of its fields: the block is (a) stored in a field of `self`, (b) added to a container in a field of `self`, or (c) passed to an object in a strong field of `self`, to a message that stores it in that object. Case (c) needs a summary of what a message keeps in its receiver, in module interfaces too. As built, (c) goes further down: an object held by such an object, or in a container of `self`, counts too, since that's the same cycle. No warning for tasks and pools, for `@[weak]` and `@[unowned]` fields, or when the code that will run can't be seen. Built 2026-12-31 as `sema.blockHoldsSelf`.
+- **Built in phase 33 without a decision of their own:** counts that stop at a limit (P33-03, P33-11, §6.1); `Library load:` with a bare name looks only beside the program and in the system's directories, on Windows and macOS (P33-07); `bobc --serve` checks `line`, `column` and `version` before it converts them (P33-08).
+
+Stack overflow (P34-07, built 2026-12-31; the user put it before TG-01, after `bob-security-review-2026-12-31.md`):
+- **Every target probes a large frame**, so a function can't step over the guard page below the stack onto other memory. On Windows, and in freestanding and UEFI code, LLVM calls `__chkstk` (§10.1). For Linux and macOS the probe is in the function's own code (`"probe-stack"="inline-asm"`, `codegen/stackProbes.cpp`), and a new target has to choose one or the other (`probesStackInCode`, `shared/target.h`).
+- **On Linux and macOS running out of stack is a trap**, `bob: runtime trap: stack overflow` with exit 101, on the program's first thread and on those bob starts: a signal handler on a stack of its own (`platform/common/stackOverflow.cpp`). A library doesn't set it, as signals belong to the program that loads it.
+- **On Windows it isn't a trap yet** (P34-10): the process ends with `0xC00000FD` and no message.
 
 `Target` and build options **[Decided]** (`bob-proposal-target-and-build-options.md` §7):
 - **A system's name arrives with its port** (TD2; user, 2026-12-31, against the proposal's first pick). `TargetOs` and `TargetArchitecture` hold only what this `bobc` can build for, so a `case` on them follows the ordinary rule: cover every member, or write `else`. When a port adds a name, each `case` that misses it becomes an error. `windows`, `linux`, `none` and `x64` are there from the start; `macos` and `arm64` came with the macOS port (merged 2026-12-31), and `Target isApple` with them, so TG-01 starts with all of these.
 - **Among platform folders the most specific wins, and a tie is an error** (TD3; user, 2026-12-31; built with TG-04). `platform/<os>/<architecture>/`, then `<os>`, `apple`, `unix`, then the plain folder. A processor's folder (`platform/arm64/`) is neither more nor less specific than a system's or a family's: when both have the module, and `platform/<os>/<architecture>/` doesn't, it's an error that names the two files. Each searched folder is finished, its platform folders included, before the next `--module-path`.
 - **`@[noalloc]` is checked on both sides of a decided condition** (TD4; user, 2026-12-31), so the promise is the same on every target. Only "not on this target" errors are held back in the unused side. Effects are worked out once, over both sides: a message that allocates only in its unused side keeps its reference counting, which is correct but slower. Revisit that if a benchmark shows it.
-- **A build option is a constant marked `@[constant, buildOption]`** (TD5; user, 2026-12-31). Both words are written, since it's a constant in every other way; `buildOption` alone is an error with a fix-it. Its type is `bool`, a whole number, a range (`1 to: 10000`), `string` or a plain enum. Built with TG-05.
+- **A build option is a constant marked `@[constant, buildOption]`** (TD5; user, 2026-12-31). Both words are written, since it's a constant in every other way; `buildOption` alone is an error with a fix-it. Its type is `bool`, a whole number, a range (`1 to: 10000`), `string` or a plain enum. To be built with TG-05; it isn't built yet, so `bobc` has no `buildOption` and no `--option=`.
 - **Versions of a platform module must match in everything a caller can write** (TD6; user, 2026-12-31).
   - **The same in each:** the exported names and what kind of thing each is, message signatures as written (`CLong` matches `CLong`), public fields, superclass, protocols, a constant's type, the promises (`@[noalloc]`, `@[async]`, `@[open]`, what a message fails with), and the module's version number. An extra export in one of them is an error too.
   - **May differ:** what a type name stands for, a constant's value, private fields, whether a message keeps a parameter, and the code.

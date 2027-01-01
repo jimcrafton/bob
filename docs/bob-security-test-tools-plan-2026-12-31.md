@@ -1,5 +1,11 @@
 # bob: a plan for security / robustness test tools — 2026-12-31
 
+> **Status, checked against the code 2027-01-01.** The text below is as written.
+> - **In the tree since 2026-12-31 (`7bd3ad3`), as files only:** `src/runtime/platform/common/debugHeap.cpp` and `mallocHeap.cpp`, `tests/runtimeFuzz/containerFuzz.cpp` and `tools/serveFuzz.py`. No CMake file builds the first three and `tools/check.py` runs none of the four. `fuzzStubs.cpp`, `build.sh` and a `tests/runtimeFuzz/CMakeLists.txt` aren't there. So P34-02 and P34-03 aren't built.
+> - **Not built:** `tests/parserFuzz/` (the `.bobi`, metadata and `--serve` JSON fuzzers), `bobConcurrencyStress`, the soak suite and `check.py --soak`.
+> - **`tests/threadSanitizer.sh` is a `tools/check.py` step on macOS** (MX-09, 2026-12-30), not in the Linux part.
+> - `tools/check.py` has a macOS part as well, which the table below doesn't list.
+
 Companion to `bob-security-review-2026-12-31.md`. It covers the three areas that review didn't reach —
 tables & the heap allocator, tasks/locks/executors, and the untrusted-input parsers — by saying what
 testing already exists, what each new tool is, whether it's C++ or Python and why, and how it all ties

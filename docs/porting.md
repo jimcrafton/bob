@@ -1,11 +1,11 @@
 # Porting bob
 
-bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); `bobc` and its programs also run on [macOS arm64](#34-macos-arm64), in part. This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
+bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uefi`), and in part on [Linux x86-64](#linux-port-status); `bobc` and its programs also run on [macOS arm64](#macos-port-status). This page explains what a new platform has to provide, how to write it, and what that looks like on Linux, macOS and Android. The last section covers microcontrollers (Arduino, ESP32) and FPGA soft cores.
 
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
 ## Linux port status
-As of 2026-12-31. Steps 0 to 3 of the plan's 8 are done, and so is most of step 4, calls to C. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
+As of 2027-01-01. Steps 0 to 3 of the plan's 8 are done, and so are step 6, debugging, and the first task of step 4, calls to C. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
 
 **In one sentence:** `bobc` on Windows makes Linux programs that run on glibc 2.34 or later, threads included; `bobc` doesn't run on Linux yet.
 
@@ -16,7 +16,7 @@ flowchart LR
     S2 --> S3["3: threads"]:::done
     S3 --> S4["4: C calls"]:::next
     S4 --> S5["5: bobc<br/>on Linux"]
-    S5 --> S6["6: debugging"]
+    S5 --> S6["6: debugging"]:::done
     S5 --> S7["7: shared<br/>libraries"]
     classDef done fill:#d5f0d9,stroke:#2e7d32,color:#000
     classDef next fill:#fff0c2,stroke:#b27a00,color:#000
@@ -44,12 +44,32 @@ flowchart LR
 | `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
 | Calls to C | works, records by value included. Records with bit-fields are refused (`sema.unsupported`), and so are a few that GCC and clang pass differently ([semantics.md](semantics.md)) |
 | `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux-and-macos)) |
-| `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, with the task that brings them |
+| `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, which names the roadmap entry that brings them. The rule for `@[links:]` is decided (LD6) and not built (LX-23); until then a C library's `.a` file can be given to `bobc` |
 | Windows-only features, such as COM apartments | refused when compiling (`sema.notOnTarget`, `Analyzer::refuseWindowsOnly`); `platformApartmentOpen` answers false |
 
 **How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. All of them are meant to pass. A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).
 
 To try it, see [building.md](building.md#linux). How the platform layer works is in [§3.3](#33-linux-x86-64-built-in-part).
+
+## macOS port status
+As of 2027-01-01. All of the plan's steps, MX-01 to MX-11, are done and on main. The plan, with what each step found, is [bob-proposal-macos-port.md](bob-proposal-macos-port.md), and the tasks are in [roadmap.md](roadmap.md) under "macOS port (MX)".
+
+**In one sentence:** `bobc` runs on a Mac with Apple silicon and makes programs for macOS 14.4 or later, bob libraries and debug information included.
+
+| Feature | On macOS |
+|---|---|
+| The language, strings, containers, bob's own allocator, the leak report, traps | works |
+| Files, console, clocks, `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities, processors and native handles |
+| Modules, and compile-time code | work; compile-time code runs in `bobc`, on the Mac |
+| Calls to C, `@[links:]` | work, by Apple's arm64 rules. Records with bit-fields are refused, and so is a record with vectors as a variadic argument (`sema.unsupported`) |
+| `-g` | works: DWARF in a `.dSYM`, which needs `dsymutil`, and `lldb` shows bob's types ([debugging.md](debugging.md#on-linux-and-macos)) |
+| `--dll`, `--dll=bob`, `Library load:` | work, as `.dylib` files. A bare name is looked for beside the program, then in the system's folders, and nowhere else |
+| What needs x86-64: a port's `contents`, `@[interrupt]`, every `Cpu` message but `pause` | refused when compiling (`sema.notOnTarget`, `Analyzer::refuseX64Only`) |
+| Windows-only features: `ThreadOptions apartment:`, `.def` files, `--subsystem=windows` | refused: the first when compiling (`sema.notOnTarget`), the others by `bobc` |
+
+**How it's tested.** `bobTests` on a Mac runs the `run` programs but two, which need x86-64 (`notOnMacos` in `tests/runProgramTests.cpp`). A program that calls Windows has a version in `tests/programs/runMacos`, or in `tests/programs/runLinux` when one does for both. `python3 tools/check.py` has a macOS part ([building.md](building.md#checks-before-pushing)).
+
+To try it, see [building.md](building.md#macos). How the platform layer works is in [§3.4](#34-macos-arm64).
 
 ## 1. The layers
 
@@ -93,7 +113,7 @@ A port touches the bottom layer (always) and the compiler's target description (
 | `platformThreadHandle`, `platformThreadHandleDuplicate`, `platformThreadHandleClose`, and `platformThreadStart`'s `handle` | `nativeHandle`, `NativeThread` (`core/tasks.cpp`) | The native handle of the calling thread, open until it ends; a new handle to the same thread; closing one. 0 on failure, which traps. `platformThreadStart` leaves the new thread's handle open when asked for it. Windows: `DuplicateHandle`, fiber-local storage, `CloseHandle`. Linux: `pthread_self`, and a count of holders (§3.3). With no threads: 0. |
 | `platformThreadNumber` | `Thread current` (`core/tasks.cpp`) | A nonzero number for the calling thread that no other thread gets, before or after: a thread-local value, taken from a counter when the thread first asks. It must work on threads the runtime didn't start, and keep the OS's error value. With no threads: 1. |
 | `int64_t platformMonotonicNanoseconds()`, `int64_t platformWallNanoseconds()` | `Clock` | Monotonic nanoseconds from any start, and nanoseconds since 1970 UTC. Windows: `QueryPerformanceCounter`, `GetSystemTimePreciseAsFileTime`. Linux: `clock_gettime(CLOCK_MONOTONIC / CLOCK_REALTIME)` (syscall 228 on x86-64). Freestanding: the `nanoseconds` hook, or timestamp ticks, and 0. |
-| `void* platformAllocatePages(uint64_t count)`, `void platformFreePages(void*, uint64_t count)`, `void* platformReallocatePages(void*, uint64_t oldCount, uint64_t newCount)`, `bool platformDecommitPages(void*, uint64_t count)`, `bool platformRecommitPages(void*, uint64_t count)` | only `platform/common/pageHeap.cpp` | Optional, and recommended. Runs of `abi::platformPageSize` (4096) bytes, at least 16-byte aligned and **zeroed** (fresh OS pages are). Resizing keeps the contents and zeroes new pages, in place when the OS can. Decommit gives the memory behind whole pages inside a run back to the OS while keeping the addresses (`VirtualFree MEM_DECOMMIT`, `madvise(MADV_DONTNEED)`); recommit makes them usable again, zeroed. A platform that can't decommits nothing (return false) and recommits trivially (true). A platform that provides these gets the shared size-class allocator instead of writing the four block functions: blocks up to 256 KB come from 52 size classes in 64 KB-aligned regions (asked for 1 MB at a time, growing to 16 MB, and just what's needed when a bigger run fails), found again through a 64 KB slot map per 4 GB of addresses; larger ones are page runs. Empty chunks are pooled and, past an adaptive limit, decommitted. Windows and freestanding both use it (docs/benchmarks.md "The object heap"). |
+| `void* platformAllocatePages(uint64_t count)`, `void platformFreePages(void*, uint64_t count)`, `void* platformReallocatePages(void*, uint64_t oldCount, uint64_t newCount)`, `bool platformDecommitPages(void*, uint64_t count)`, `bool platformRecommitPages(void*, uint64_t count)` | only `platform/common/pageHeap.cpp` | Optional, and recommended. Runs of `abi::platformPageSize` bytes (4096; 16384 on macOS), at least 16-byte aligned and **zeroed** (fresh OS pages are). Resizing keeps the contents and zeroes new pages, in place when the OS can. Decommit gives the memory behind whole pages inside a run back to the OS while keeping the addresses (`VirtualFree MEM_DECOMMIT`, `madvise(MADV_DONTNEED)`); recommit makes them usable again, zeroed. A platform that can't decommits nothing (return false) and recommits trivially (true). A platform that provides these gets the shared size-class allocator instead of writing the four block functions: blocks up to 256 KB come from 52 size classes in 64 KB-aligned regions (asked for 1 MB at a time, growing to 16 MB, and just what's needed when a bigger run fails), found again through a 64 KB slot map per 4 GB of addresses; larger ones are page runs. Empty chunks are pooled and, past an adaptive limit, decommitted. Every platform in the tree uses it: Windows, freestanding, Linux and macOS (docs/benchmarks.md "The object heap"). |
 
 ### 2.2 The entry point (hosted platforms)
 
@@ -108,7 +128,7 @@ The image starts at `abi::entrySymbol` (`bobStart`, named by the linker's entry 
 A freestanding image has no such entry: it starts at the program's own C export (`--entry=`).
 
 ### 2.3 Rules every implementation follows
-- **No C runtime.** The runtime is built `/GS- /Zl /GR- /EHs-c-` (MSVC) or `-ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector` (GCC/Clang). It may call only the OS's own interface: kernel32 on Windows, libSystem on Apple, where that is the only stable interface, and libc on hosted Linux, used only as the way into the OS and only from `platform/linux` (`bob-proposal-linux-port.md`, LD1). `crt/crtSupport.cpp` builds with both compilers; with GCC/Clang its functions are `no_builtin`, so their loops aren't turned back into calls to themselves.
+- **No C runtime.** The runtime is built `/GS- /Zl /GR- /EHs-c-` (MSVC) or `-fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics` (clang, for Linux and macOS). It may call only the OS's own interface: kernel32 on Windows, libSystem on Apple, where that is the only stable interface, and libc on hosted Linux, used only as the way into the OS and only from `platform/linux` and `platform/common/stackOverflow.cpp` (`bob-proposal-linux-port.md`, LD1). `crt/crtSupport.cpp` builds with both compilers; with GCC/Clang its functions are `no_builtin`, so their loops aren't turned back into calls to themselves.
 - **What threads share without a lock** is read and written through `core/atomics.h` (`load`, `store`, `peek`), never as a plain `volatile`: MSVC orders those between threads by default, and clang doesn't. `tests/threadSanitizer.sh` finds one that was missed.
 - **Threads.** Interrupt handlers can't allocate (§6.8), so nothing re-enters `pageHeap.cpp`. Each thread allocates from its own heap without a lock, and a block freed on another thread goes back to its owner through a lock-free list. One `SpinLock` guards the shared regions, slot map and heap registry, and it's taken at most once per 64 KB chunk. The ARC counts use atomics. A platform that writes its own block functions instead also implements `platformReleaseThreadHeap(heap)`, which is called as a thread ends; it can do nothing if its heap is shared.
 - **`@[threadLocal]`** values hang off the runtime's per-thread state (`core/threadLocals.cpp`), so they need nothing from the platform beyond its one thread value. As a program exits, its entry calls `bobThreadLocalsRelease` and then `bobTasksQuiesce`, before the leak report.
@@ -116,7 +136,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 
 ### 2.4 ABI glue, per CPU and calling convention (assembly)
 - **`bob_msgSend`:** the trampoline for dynamic sends. It probes the receiver class's method cache (`BobClass.cache` at offset 48, `{mask, entries[{selector, imp}]}`). On a miss it saves every argument register, calls `bobMsgSendLookup(isa, selector)`, restores them and **tail-jumps** to the implementation, so the callee sees the caller's arguments unchanged. One per calling convention (§3).
-- **The class registry** (`platform/classRegistry.h`), per object format: the linker gathers a pointer to each class at `invoke` in one section, and the header gives the core its range. COFF brackets `.bobcls$m` with sections that sort before and after it (`platform/common/coffClassRegistry.cpp`); ELF linkers define `__start_bobcls` and `__stop_bobcls`. A Mach-O port adds its own.
+- **The class registry** (`platform/classRegistry.h`), per object format: the linker gathers a pointer to each class at `invoke` in one section, and the header gives the core its range. COFF brackets `.bobcls$m` with sections that sort before and after it (`platform/common/coffClassRegistry.cpp`); ELF linkers define `__start_bobcls` and `__stop_bobcls` around the section `bobcls`; Mach-O linkers define `section$start$__DATA$__bobcls` and `section$end$__DATA$__bobcls`. Another object format adds its own.
 - **Stack probe:** a frame larger than a page must touch each page as it's taken, or it can step over the guard page. A new target needs one of two:
   - `__chkstk`, which LLVM calls unasked on Windows, freestanding and UEFI included.
   - Probes in the code itself, for the targets that `probesStackInCode` names (`shared/target.h`): Linux and macOS. They're 4 KB apart, so the guard has to be at least that. The runtime's own C++ needs them too: `-fstack-clash-protection` on Linux; Apple's clang does it unasked.
@@ -125,7 +145,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 ### 2.5 Steps for a new platform
 1. Create `src/runtime/platform/<os>/` with memory, console and entry files implementing §2.1 and §2.2. Reuse `platform/common/pageHeap.cpp` if the OS gives you pages.
 2. Add the `msgSend` for the platform's calling convention.
-3. In `src/runtime/CMakeLists.txt`, add `BOB_RUNTIME_<OS>_SOURCES`. Build a `bobrt` variant from `BOB_RUNTIME_CORE_SOURCES` + `core/trap.cpp` + the CRT list + yours, using the right compiler flags.
+3. In `src/runtime/CMakeLists.txt`, add `BOB_RUNTIME_<OS>_SOURCES`. Build a `bobrt` variant from `BOB_RUNTIME_CORE_SOURCES` + `core/trap.cpp` + the CRT list + yours, using the right compiler flags. A system with another compiler has a project of its own, which lists the same core files: `src/runtime/linux/CMakeLists.txt`, and `src/runtime/macos/bobrt.cmake`, which `bobc`'s build on a Mac includes.
 4. Teach the compiler the target (§4): triple, linker invocation, C ABI, and the CPU-specific features.
 5. Run `bobTests`. The run programs in `tests/programs/run` are the conformance suite.
 
@@ -136,7 +156,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 - `win64Memory.cpp`: the page source for `pageHeap.cpp`, which is `VirtualAlloc`. Each run reserves twice its size and commits what's asked; resizing commits more in place while the run's own reservation has room (checked with `VirtualQuery`), else moves. Decommit and recommit are `VirtualFree(MEM_DECOMMIT)` and `VirtualAlloc(MEM_COMMIT)`.
   - `bobrtHosted` runs compile-time code on worker threads, so it uses `win64HeapBlocks.cpp` instead: the four block functions straight on the locked process heap.
 - `win64Console.cpp`: `WriteConsoleW` (UTF-8 → UTF-16 chunks) or `WriteFile`.
-- `win64Entry.cpp`: `bobStart`, its own `CommandLineToArgvW`-compatible splitter, `ExitProcess`.
+- `win64Entry.cpp`: `bobRunProgram`, with its own `CommandLineToArgvW`-compatible splitter and `ExitProcess`. `bobStart`, which calls it, is in `win64Start.cpp`; a program that shares `bobrt.dll` has a `bobStart` of its own.
 - `msgSend.asm`: `rcx`=self, `rdx`=selector; saves `rcx rdx r8 r9 xmm0–3`.
 - `chkstk.asm`, plus `kernel32.def` turned into an import library.
 
@@ -169,7 +189,7 @@ The compiler generates the `bobPlatform*` C functions from `extends Platform { �
 Build: the project in `src/runtime/linux`, with clang on Linux. Link: `ld.lld -pie`, with `-z relro -z now` and `--gc-sections` (`driver/linker.cpp`, `buildElfArguments`). Tests: the runtime's own, and the `run` programs through WSL (building.md, "Linux"). Compiler side: §4. The C ABI: §4.
 
 ### 3.4 macOS arm64
-`bobc` runs on a Mac and makes programs for it; 203 of the 205 `run` programs pass in `bobTests` (`bob-proposal-macos-port.md`, §7); the other two need x86-64. `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). `--dll`, `--dll=bob` and `Library load:` make and load `.dylib` files (semantics.md, "bob DLLs"). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
+[macOS port status](#macos-port-status) says what's done. `bobc` runs on a Mac and makes programs for it; `bobTests` runs all the `run` programs there but two, which need x86-64 (`bob-proposal-macos-port.md` has what each step found). `-g` writes DWARF, and `lldb` shows bob's types (debugging.md). `--dll`, `--dll=bob` and `Library load:` make and load `.dylib` files (semantics.md, "bob DLLs"). Apple supports neither raw system calls nor static executables, so programs link libSystem, only as the way into the OS.
 
 `platform/macos/`:
 - `macosEntry.cpp`: `bobRunProgram`, which `main` calls (`macosStart.cpp`, or the program's own when it shares the runtime). dyld calls `main` once C libraries are ready. Otherwise as on Linux.
@@ -204,7 +224,7 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 | Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux, Darwin's for macOS |
 | C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Windows x64, Linux x86-64 (`cPassingSystemV`) and Apple's arm64 (`cPassingArm64`). `Analyzer::checkCTypes` refuses what would be passed wrongly, such as records with bit-fields, or what C compilers pass differently. `tests/cSignatureTests.cpp` compares random signatures with clang on macOS, and with GCC and clang for Linux. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
-| `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
+| `port of:`, `Cpu` messages | `semantic/builtinMessages.cpp` (the `Cpu` table), `semantic/analyzerHardware.cpp` (`checkCpuSend`), `codegen/codegenHardware.cpp` | x86 only: `Analyzer::refuseX64Only` refuses the rest of `Cpu` but `pause` on macOS. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |
 
 The syntax library (`src/syntax`) and the analyzer (`src/semantic`) are target-independent, apart from the hardware tables above.
@@ -239,7 +259,7 @@ The 9e rule (no allocation and no ARC in interrupt handlers) and freestanding `P
    - triple and 32-bit pointers;
    - the AAPCS / RISC-V C ABI;
    - ELF output and linker scripts (a vector table at a fixed address, `.data` copied from flash, `.bss` zeroed by a reset handler);
-   - `abi.h` layouts, which assume 8-byte pointers in places: object header, `BobClass` offsets, the 48-byte cache offset used by `msgSend`.
+   - the layouts of `src/shared/objectModel.h`, which assume 8-byte pointers in places: object header, `BobClass` offsets, the 48-byte cache offset used by `msgSend`.
 2. **The allocator's page size.** `pageHeap.cpp` works in slots of 16 pages, 64 KB with 4 KB pages (a 64 KB slot map, chunks of at least one slot, regions of at least one slot plus up to 60 KB of alignment slack), far more than many microcontrollers have. The page size and chunk size need to be per target, for example 256-byte pages and a 4 KB chunk, or a single fixed arena from the linker script.
 3. **Per-CPU hardware messages.**
    - **Cortex-M:** `Cpu` becomes `wfi`, `cpsid i`/`cpsie i`, `dsb`/`isb`. `@[interrupt]` needs no stub, because the hardware saves registers and handlers are plain AAPCS functions placed in the vector table.

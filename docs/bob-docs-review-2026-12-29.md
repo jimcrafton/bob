@@ -1,5 +1,7 @@
 # Documentation review, 2026-12-29
 
+> **Applied 2026-12-29 (`a5e7afd`),** the commit that added this file: the corrections went into `bob.md`, `generics.md`, `features.md`, `implementation.md`, `benchmarks.md`, `building.md` and `debugging.md`, and `tests/docTests.cpp` was added, which compiles or parses the documents' bob examples and checks their links, the index in `docs/README.md`, the diagnostic codes and `bobc`'s options. Checked 2027-01-01: C1 to C6, C8, B1, B2, B4 to B7, B13 to B15 and the LLVM version read as this review asks. The gap behind B10 is closed in the compiler since: `sema.unusedLocal` (P33-01, 2026-12-30). The text below is as written.
+
 A check of the documents that explain bob, at `d5c72a8`: `README.md`, `docs/README.md`, `features.md`, `bob.md`, `generics.md`, `implementation.md`, `benchmarks.md`, `building.md`, `debugging.md`, `boot.md`, `porting.md` and `python.md`, with the language comparisons in `design.md` and `semantics.md`. Dated `bob-*` and `proposals*` files were left out: they're history.
 
 **Verdict.** The documents are in good shape. Every link and anchor works, and the numbers, versions, options and error codes I checked match the source. `generics.md` is the best of the comparisons, with one real gap: its running example, `<`, is the one kind of message a record can't have. The Book of Bob has the most errors. Four of its comparisons with other languages are wrong, and a few passages describe bob before `@[open]` and before the December benchmarks.

@@ -6,6 +6,8 @@ First written 2026-12-26 against `4678a92`. **Redone 2026-12-27 against `main` a
 
 > **2026-12-28.** `block { … }` types have landed and the book uses them ("Still worth doing", item 3). `abstract` is in Appendix C. Item 1, testing the book's examples and lists, is still open.
 
+> **2027-01-01.** Item 1 is built in part, since 2026-12-29 (`a5e7afd`): `tests/docTests.cpp` compiles or parses the book's examples, and checks that every diagnostic code in `src/` is explained and that none is explained that's gone. It doesn't compare Appendix B's traps with `trap.cpp`, nor Appendix C with the compiler's list of attributes.
+
 ## Verdict
 The book is in good shape. Each phase updates its own section, so phases 25–27 are already in it. What goes stale is the text around them: the generics answer, the reference lists and the "not built" appendix.
 

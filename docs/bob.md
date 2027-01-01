@@ -30,7 +30,7 @@ Everything marked **not yet** is designed or proposed but not built. The last ap
 ### What is bob?
 bob is a statically typed, compiled language whose syntax reads like Smalltalk-80: most of what you write is a message sent to something. `3 + 4`, `list add: x` and `window close` are all message sends. Control flow is the exception: `if`, `while`, `for` and `case` are part of the language, not messages, for reasons Part 4 explains. The difference from Smalltalk is what happens next. bob's compiler looks at every send and resolves it at compile time when it can, which is nearly always. Adding two integers becomes one machine instruction, a message that nobody overrides becomes a direct call, and only the rest is dispatched through a vtable, a protocol table, or (for reflection) a runtime lookup like Objective-C's `objc_msgSend`.
 
-The compiler is written in C++20 and generates code with LLVM. Programs link against bob's own runtime. On Windows they use no C runtime; on Linux they link glibc, only as the way into the OS.
+The compiler is written in C++20 and generates code with LLVM. Programs link against bob's own runtime. On Windows they use no C runtime; on Linux they link glibc and on macOS libSystem, only as the way into the OS.
 
 ### Where does bob come from?
 - **Smalltalk-80** gives the syntax: unary, binary and keyword messages, blocks, and the idea that `true`, `3` and a window all receive messages.
@@ -48,7 +48,7 @@ The same language is meant to be pleasant for ordinary programs: real strings, b
 - It isn't dynamically typed. Every variable has a static type, usually inferred. There is no `doesNotUnderstand:`-driven programming.
 - It has no tracing garbage collector, and no image-based environment like Smalltalk's.
 - Not everything is a heap object. An `int32` is 4 bytes in a register; it only *looks* like an object because you can send it messages.
-- It isn't finished. It runs on Windows x64 (plus UEFI and freestanding x86-64, and partly Linux), and several features are still proposals.
+- It isn't finished. It runs on Windows x64 and on macOS on Apple silicon (plus UEFI and freestanding x86-64, and partly Linux), and several features are still proposals.
 
 ### How fast is bob compared to C++?
 On balance faster, but not everywhere. `docs/benchmarks.md` has 29 pairs of programs that do the same work in bob and C++, checked to give the same answer and timed as whole processes. Six of them, from both ends (bob's time divided by C++'s, so below 1 means bob is faster):
@@ -76,6 +76,7 @@ bob builds on Windows x64 with Visual Studio's C++ tools, CMake and an LLVM inst
 cmake --preset x64-release
 cmake --build --preset x64-release
 ```
+It builds on macOS 14.4 or later on Apple silicon too, with Xcode's command line tools, CMake and Homebrew's LLVM (`building.md`, "macOS"). The presets there are `mac-release` and `mac-debug`.
 
 ### What does the build produce? What is `bobc`?
 Everything lands in `out/build/<preset>/bin`. The parts you'll use:
@@ -93,6 +94,8 @@ Everything lands in `out/build/<preset>/bin`. The parts you'll use:
 
 `bobc` finds the runtime next to itself, and links with `lld-link`.
 
+On macOS the tools have no `.exe`, the runtime is `libbobrt.a` (and `libbobrt.dylib` for bob libraries), and the linker is `ld64.lld`. The benchmarks are built on Windows only.
+
 ### What does "Hello, world" look like?
 ```bob
 program hello, 1.0.0
@@ -108,6 +111,7 @@ Save it as `hello.bob`, then:
 bobc hello.bob
 hello.exe
 ```
+This book shows the file names of Windows. On macOS and Linux a program has no extension (`hello`, run as `./hello`), a module's library is `libgeometry.a` where Windows has `geometry.lib`, and an object file is `.o`.
 
 ### Where is main?
 A program is a `program` unit. A `msg` written directly in it is the program's own message, sent to the program itself (there's no object of it), and the entry point is the message `main:`:
@@ -125,7 +129,7 @@ bobc -c prog.bob               # just the object file
 Building one that uses modules is in Part 3. `building.md` lists the options, and so does `bobc --help`.
 
 ### How do I run the tests?
-`out\build\x64-release\bin\bobTests.exe` runs everything: unit tests, and every program in `tests/programs/run`, each compiled at `-O0` and at `-O2`. Each of those programs states what should happen in a header comment:
+`out\build\x64-release\bin\bobTests.exe` (on macOS `out/build/mac-release/bin/bobTests`) runs everything: unit tests, and every program in `tests/programs/run`, each compiled at `-O0` and at `-O2`. Each of those programs states what should happen in a header comment:
 ```bob
 # expect-exit: 101
 # expect-stderr: bob: runtime trap: integer overflow
@@ -207,7 +211,7 @@ In about fifty lines, that shows most of what makes bob bob:
 - **UEFI** (`--profile=uefi`): an EFI application, tested under QEMU.
 - **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 15).
 - **Linux x86-64** (`--target=linux`), in part: `bobc` on Windows makes programs for it, but `bobc` itself doesn't run on Linux yet. `porting.md` ("Linux port status") says what works.
-- **macOS 14.4 or later on Apple silicon** (`--target=macos`), in part: `bobc` runs there and makes programs. `porting.md` ([macOS](porting.md#34-macos-arm64)) says what's missing.
+- **macOS 14.4 or later on Apple silicon** (`--target=macos`): `bobc` runs there and makes console programs, static libraries, C libraries and bob libraries. What needs an x86-64 processor (ports, interrupt handlers, most of `Cpu`) or Windows (COM, the Win32 examples) isn't for it. `porting.md` ([macOS](porting.md#34-macos-arm64)) has the details.
 
 `porting.md` also sketches Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer; none of those ports exists yet.
 
@@ -238,7 +242,7 @@ There are three kinds of unit, named by the first word:
 |---|---|---|
 | `program name, 1.0.0` | an executable | the application |
 | `module name, 1.0.0` | a static library plus an interface file | reusable code |
-| `lib name, 1.0.0` | the same as a module; also what `bobc --dll` builds into a DLL | libraries meant to be shipped |
+| `lib name, 1.0.0` | the same as a module; `bobc --dll` builds either into a DLL | libraries meant to be shipped |
 
 bob's modules work the way Turbo Pascal and Delphi's **units** did. Each one is compiled on its own. Its compiled form carries a description of what it exports, so a unit that imports it never reads its source, and nobody writes a header file by hand. As in Pascal, a module's body is split into two sections:
 ```bob
@@ -380,7 +384,7 @@ count incr;                # adds 1; `count decr` takes 1 away
 ```
 Assigning to a name that doesn't exist yet declares it, with the type of the value. The type is then fixed: `count := "hi"` later is a type error. So a misspelt name can create a variable. These rules catch that:
 - a variable that nothing reads is a warning: `cuont := 5;` gives "'cuont' is never read" (`sema.unusedLocal`);
-- the right side can't use the variable it declares, so `cuont := cuont + 1;` is "undeclared `cuont`";
+- the right side can't use the variable it declares, so `cuont := cuont + 1;` is "undeclared identifier 'cuont'";
 - a name can't be redeclared in the same scope;
 - fields, parameters and results always have written types. Only locals are inferred.
 
@@ -482,7 +486,7 @@ case n of {
     return "many";
 }
 ```
-Labels are constants, comma-separated lists of them, or parenthesised ranges, and they can't overlap. An integer can never be fully covered, so a `case` over one needs `else`. A `case` over an enum or a subrange can cover every value, and then `else` isn't needed:
+Labels are integer literals or enum members, comma-separated lists of them, or parenthesised ranges, and they can't overlap. An integer can never be fully covered, so a `case` over one needs `else`. A `case` over an enum or a subrange can cover every value, and then `else` isn't needed:
 ```bob
 enum Day { mon; tue; wed; thu; fri; sat; sun; }
 
@@ -530,7 +534,7 @@ Division by zero always traps, as does a shift by a negative amount or by the wi
 As in C, with the undefined cases made defined:
 - **Integer `/` truncates toward zero**, and **`%` takes the sign of the dividend**: `-7 / 2` is `-3`, `-7 % 2` is `-1`, `7 % -2` is `1`. There's no floored `div`/`mod` pair. `%` is for integers only.
 - **Division by zero** traps, for `/` and `%` alike, in every overflow mode.
-- **The one overflowing division**, the most negative value divided by `-1`, follows the overflow mode: it traps by default, gives the most negative value under `@[overflow: wrap]` and the most positive under `saturate`. Its remainder traps by default and is `0` in the other two modes.
+- **The one overflowing division**, the most negative value divided by `-1`, follows the overflow mode: it traps by default, gives the most negative value under `@[overflow: wrap]` and the most positive under `saturate`. Its remainder is `0` in every mode.
 - **Real to integer** (`x asInt32`, `asUInt8` …) truncates toward zero and traps (`conversion out of range`) if the result doesn't fit. A NaN never fits, so it traps too.
 - **Integer to real** (`n asReal64`) never traps, and rounds to the nearest representable value when the integer is too big to be exact.
 - **Reals** are IEEE 754: `1.0 / 0.0` is infinity, `=` on reals is IEEE equality (a NaN equals nothing, not even itself), and nothing about reals traps.
@@ -624,7 +628,7 @@ A block **escapes** when it outlives the message that made it: returned, stored,
 
 `--explain-dispatch` says which each block became and why:
 ```text
-blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', captures n (copied) -> heap closure (returned)
+blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', captures n (copied) -> heap closure (returned) [heapClosure]
 ```
 
 ### What does `return` do inside a block?
@@ -801,7 +805,7 @@ bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
   traces.bob:18:21 in 'Parser term:': passes it on
-  traces.bob:25:18 in 'traces main:': caught
+  traces.bob:25:9 in 'traces main:': caught
 ```
 `Console trace` gives the same steps as an array. Traces cost nothing on the success path, and they're off at `-O1` and above unless you ask.
 
@@ -819,12 +823,12 @@ class Stack {
 }
 ```
 - `pre { }` runs on entry and `post { [result] }` on every normal return. Locals declared in `pre` are visible in `post`, which is how you compare against the old state.
-- A false check traps with the condition's text and where it is:
+- A false check traps with the condition's text, or the `because:` text when there is one, and where it is:
   ```text
   bob: precondition failed in 'Stack push:': v >= 0 (stack.bob:6:42)
   ```
 - They must not change anything, since they can be switched off: `@[contracts: off]` on a message, class or unit, or `bobc --contracts=off`.
-- Contracts on a protocol message apply to every implementation.
+- Contracts on a protocol message apply to every implementation. An override, or an implementation of a protocol's message, can't have a `pre` of its own (`sema.preOnOverride`): it would demand more of callers than the message it stands in for. Check in the body and fail instead.
 
 A **guard** turns a precondition into a failure instead of a trap, for checks that callers are expected to handle. Guards are always on:
 ```bob
@@ -835,7 +839,7 @@ msg pop -> int32 {
 ```
 The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { fail; }` passes the failed check itself to the caller. It works across modules like any other error type.
 
-`check that: cond because: "…"` also works in ordinary code, as an assertion.
+`check that: cond because: "…"` also works in ordinary code, as an assertion. The switches that turn contracts off turn it off too.
 
 ### What is a trap, and what happens when one fires?
 A trap is a bug the program can't continue past: overflow, a bad index, a failed check. It isn't a failure (`ifFailed { }` doesn't catch it). A hosted program prints the reason to stderr and exits with code 101:
@@ -878,7 +882,7 @@ canWrite := perms includes: Perm write;
 `+` is union, `-` difference and `*` intersection. It's stored in the smallest integer that holds every member's bit, and `perms value` gives the raw mask.
 
 ### What are subranges, and when are they checked?
-A subrange is an integer type with bounds:
+A subrange is an integer type with bounds (or an enum's members from one to another: `type Weekday := Day mon to: Day fri;`):
 ```bob
 type Percent := 0 to: 100;
 pct: Percent := 40;
@@ -913,7 +917,7 @@ if next <> nil { … }
 ```
 `maybe ifNil: 7` is like `??` in Swift or C#: the default is only worked out when `maybe` is nil, so `cache ifNil: self load` loads only on a miss.
 
-Any type can be optional. A class optional is a pointer that may be null; any other optional carries a flag next to the value.
+Any type can be optional. A class optional is a pointer that may be null, and so is an optional pointer, handle or task; any other optional carries a flag next to the value.
 
 ### What is flow narrowing?
 After a test proves an optional local or parameter isn't nil, the compiler lets you use it as the value:
@@ -1002,7 +1006,7 @@ p.position := p.position + p.velocity * dt;
 - **Making one:** `all:` fills every lane; `x:y:` and `x:y:z:w:` name them; `low:high:` joins two 128-bit halves into a 256-bit vector. A vector variable starts at zero.
 - **Lanes:** `x`, `y`, `z`, `w` and `at:` read them. A literal index past the end is a compile error, and a computed one is checked. There's no `at:put:`: build a new vector.
 - **Arithmetic:** `+ - * /` work lane by lane, with a vector of the same type or a scalar that goes to every lane (`v * 2.0`). Also `negated`, `abs`, `sqrt`, `min:`, `max:`, `sum`, `reciprocalSqrtEstimate`, `low`/`high`, and conversions between types with the same number of lanes (`asReal64x4`).
-- **`--cpu=`** picks the instruction set for the whole program: `baseline` (SSE2, the default), `v2`, `v3` (AVX2, FMA), `v4` (AVX-512) or `native`. A `real64x4` is one AVX instruction with `--cpu=v3` and two SSE instructions without it. A program built for `v3` won't start on a CPU without AVX2.
+- **`--cpu=`** picks the instruction set for the whole program: `baseline` (SSE2, the default), `v2` (SSE4.2), `v3` (AVX2, FMA), `v4` (AVX-512) or `native`. A `real64x4` is one AVX instruction with `--cpu=v3` and two SSE instructions without it. A program built for `v3` won't run on a CPU without AVX2. These levels are x86-64's: for macOS, which is arm64, `--cpu=` takes only `baseline`, or `native` on a Mac.
 - **Not yet:** integer vectors, comparisons and masks, shuffles, printing, vectors in C signatures, and choosing the instruction set at run time.
 
 In the n-body benchmark written with `real64x2`, the vector loop compiles to the same instructions MSVC gives the C++ version's SSE intrinsics. The whole program takes 7% longer than that version.
@@ -1103,7 +1107,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
 
 ### What are messages? Are they Smalltalk's or Objective-C's messages?
-Syntactically they're Smalltalk's: a receiver, a selector (the message's name, `at:put:`) and arguments. Semantically they're closer to methods in a statically typed language. The compiler checks every send against the receiver's static type, so sending something a value doesn't understand is a compile error, never a runtime surprise, and then it picks the cheapest way to deliver it. A run-time lookup, `bob_msgSend`, built the way Objective-C's `objc_msgSend` is, remains for the one case that needs it: reflection (`perform:`, Part 13).
+Syntactically they're Smalltalk's: a receiver, a selector (the message's name, `at:put:`) and arguments. Semantically they're closer to methods in a statically typed language. The compiler checks every send against the receiver's static type, so sending something a value doesn't understand is a compile error, never a runtime surprise, and then it picks the cheapest way to deliver it. A run-time lookup by the selector's text remains for the one case that needs it: reflection (`perform:`, Part 13). The runtime also has `bob_msgSend`, built the way Objective-C's `objc_msgSend` is, but compiled code doesn't call it today.
 
 ### How do I declare a class? What are public and private sections?
 ```bob
@@ -1434,13 +1438,14 @@ class Money {
 total := (Money cents: 150) + (Money cents: 275);
 ```
 It keeps the operator's precedence, so `a + b * c` still multiplies first. Two exceptions:
-- **`=` and `<>` can't be redefined** (`sema.reservedSelector`). On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality (next question).
+- **`=` and `<>` can't be redefined** (`sema.reservedSelector`), and nor can `and`, `or`, `xor`, `shl` and `shr`. On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality (next question).
 - **Records and the other value types can't have operators of their own**, because they'd need an extension, and only an extension of a class in its own unit can declare one. A record has no `=` at all yet.
 
 ### How do equality and hashing work for my own types?
 | Type | `=` | Can be a hashtable key or set element |
 |---|---|---|
-| numbers, `bool`, `char`, enums, `string` | by value | yes |
+| integers, `bool`, `char`, enums, `string` | by value | yes |
+| reals | by value (IEEE) | no |
 | enums with payloads | same member, equal payloads (when every payload can be compared) | yes |
 | objects | identity, always | no |
 | records | not yet | no |
@@ -1721,7 +1726,7 @@ Every send is checked at compile time. Then the compiler picks one of these, per
 | 1, static | a record, a class-side message, an extension, `super`, or a message nobody below the receiver's class overrides | a direct call |
 | 1v, vtable | a message overridden somewhere below the receiver's static class; for `self` in a class-side message, one a subclass overrides | one load from the class's vtable, an indirect call |
 | 2, protocol | the receiver's static type is a protocol | a load from the class's table for that protocol, an indirect call |
-| 3, dynamic | `perform:` through reflection | `bob_msgSend`, a hashed method-cache lookup |
+| 3, dynamic | `perform:` through reflection | a run-time lookup by the selector's text, checked against the message's signature, then an indirect call |
 
 Code you write without reflection never reaches tier 3. In the `Animal` example, `self sound` in `speak` is tier 1v (overridden below `Animal`), `super sound` is tier 1, and `a speak` is tier 1 (`speak` has one implementation).
 
@@ -1759,7 +1764,7 @@ Overriding anything else, such as `show`, is `sema.closedMessage`. Each open mes
 - it can only fail with what its `@[fails:]` declares, and so can its overrides;
 - objects and blocks passed to it go on the heap, because an override nobody has seen might keep them.
 
-A message without a body in an open class is open without saying so, and so is an override of an open message.
+A message without a body in an open class is open without saying so, and so is an override of an open message. `@[open]` is for a class in a module's `interface` section, and not for a protocol or a class in a `generic` block (`sema.invalidOpen`).
 
 ### How do I see how the compiler dispatched each send?
 `bobc --explain-dispatch prog.bob` prints a line for every send, block and allocation, saying how it was compiled and why:
@@ -1786,7 +1791,7 @@ Each object has a reference count in its header. The compiler inserts the increm
 - assigning releases the old value and retains the new one;
 - a local is released when the braces that declare it end, however they're left.
 
-The counts are atomic, so objects can be shared between tasks safely. The cost is the retain and release calls where references are copied. Much of that never happens, because of the next answer.
+The counts are atomic, so objects can be shared between tasks safely. A count can't overflow: an object whose count reaches 2^31 stops being counted and is never freed. The cost is the retain and release calls where references are copied. Much of that never happens, because of the next answer.
 
 ### When does an object live on the stack instead of the heap?
 When the compiler can prove it doesn't outlive the message that creates it. It isn't returned, stored in a field or container, captured by an escaping block, or passed to a message that keeps it. The analysis covers the whole program, including recursion and modules (their interfaces record what each message keeps). Such an object goes in the stack frame, with **no reference counting at all**: no retains, no releases, no free.
@@ -1991,10 +1996,10 @@ line := Console readLine;            # string?, nil at the end of input
 Output is UTF-8. A Windows console's input is converted from UTF-16, and invalid bytes become U+FFFD.
 
 ### What does a program get from its environment?
-- **Arguments:** `main: (args: array)` gets the command-line arguments after the program's name, split by the Windows rules and converted to UTF-8.
+- **Arguments:** `main: (args: array)` gets the command-line arguments after the program's name. On Windows they're split by the Windows rules and converted to UTF-8. On Linux and macOS they're as the system passes them, with bytes that aren't UTF-8 replaced by U+FFFD.
 - **Exit code:** what `main:` returns. A trap exits with 101.
 - **Standard input:** text only, a line at a time with `Console readLine`. There's no binary stdin yet; to read bytes, read a file.
-- **Environment variables:** none yet. A C import of `GetEnvironmentVariableW` works in the meantime (Part 15).
+- **Environment variables:** none yet. A C import of `GetEnvironmentVariableW`, or of C's `getenv` on macOS, works in the meantime (Part 15).
 - **Stack overflow** always ends the program: deep enough recursion, or a local value near the size of the stack. On Linux and macOS it's a trap, `stack overflow`. On Windows it isn't one yet: Windows ends the process with `0xC00000FD` and no bob message. There the first thread and task threads have 1 MB, unless `ThreadOptions stackSize:` says otherwise.
 
 ### How do I read from and write to disk?
@@ -2034,7 +2039,7 @@ spent := Clock nanosecondsToRun: { self work; };
 A `Duration` is a distinct `int64` of nanoseconds, made by naming a unit: `5 milliseconds`, `2 seconds`, `500 microseconds`. Being distinct, it doesn't mix with plain numbers, so `t wait: 5` is an error that asks for a unit. `d asNanoseconds` gets the number back.
 
 ### What is in the bob runtime, and why doesn't it use the C runtime?
-The runtime (`src/runtime`) is bob's own: reference counting, the allocator, strings and Unicode, containers, the dispatch and reflection tables, tasks and locks, console, files and clock, traps and the leak report. It's written in C++ without exceptions, RTTI or the standard library, and on Windows it links with no C runtime at all. A Windows program imports only `kernel32`, and only the functions listed in one reviewable file, `kernel32.def`.
+The runtime (`src/runtime`) is bob's own: reference counting, the allocator, strings and Unicode, containers, the dispatch and reflection tables, tasks and locks, console, files and clock, traps and the leak report. It's written in C++ without exceptions, RTTI or the standard library, and on Windows it links with no C runtime at all. A Windows program imports only `kernel32`, and only the functions listed in one reviewable file, `kernel32.def`. On Linux the runtime calls glibc, and on macOS libSystem, as the way into the OS; those functions are listed too, in `libc.map` and `libSystem.tbd`.
 
 There are three reasons. Programs are small and start fast (an empty program runs in about 2 ms). Every dependency on the OS is in one thin platform layer, which is what makes freestanding programs and ports possible. And the same core runs inside the compiler, so compile-time code behaves exactly as it will at run time.
 
@@ -2171,10 +2176,10 @@ audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" pri
 | `name` | `"audio"`, for debuggers and profilers |
 | `stackSize` | `1048576` (bytes) |
 | `priority` | `ThreadPriority idle`, `low`, `normal`, `high` or `realtime` |
-| `processors` | `[0, 1]`: run only on these |
+| `processors` | `[0, 1]`: run only on these. On macOS only all of them are taken: Apple's arm64 can't keep a thread on some |
 | `apartment` | `ComApartment sta` or `mta`: COM is set up before the block runs and closed after its last object is gone. Only on Windows: elsewhere it's an error outside `if Target os = TargetOs windows { … }` |
 
-Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that Windows can't create.
+Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that the system can't create.
 
 ### A C function wants the thread's handle. How do I get it?
 ```bob
@@ -2318,7 +2323,7 @@ w: int32 := c get: "w" of: box;            # the result type comes from context
 ```
 
 ### What is a `Reflector`, and why do I need one to call `perform:`?
-Reading through reflection is harmless; acting through it (`perform:`, `set:of:to:`, `new`, `Class named:`) can do anything. Those four only compile in a program whose `main:` declares a `Reflector` parameter:
+Reading through reflection is harmless; acting through it (`perform:`, `set:of:to:`, `new`, `Class named:`) can do anything. Those four, and `Library load:` and `Library loadImage:` (Part 15), only compile in a program whose `main:` declares a `Reflector` parameter:
 ```bob
 msg main: (args: array) reflector: (r: Reflector) -> int32 {
     c set: "w" of: box to: 5i32;
@@ -2357,12 +2362,14 @@ Not by leaving one where the program happens to run. Windows, asked for `plugin.
 
 With a path you decide: `Library load: "C:\\tools\\plugin.dll"`. Prefer a full path. A relative one still depends on the current directory and `PATH`, and so do the DLLs needed by one you load by path. A loaded DLL can do anything the program can, so load only what you trust.
 
+That's Windows. On macOS a bare name is looked for in the same two kinds of place: beside the program, then in the system's folders (`/usr/lib` and `/System/Library/Frameworks`). A relative path there starts from the current directory.
+
 ### What does `unsafe` unlock?
 `unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
 - make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
 - make a slice from a pointer (`slice:`); using a slice is safe;
 - read a field of a `@[union]` record (writing one is safe);
-- call a C function or a `cFunction` pointer, and call the generated COM wrappers;
+- call a C function or a `cFunction` pointer, and ask a task for its thread's `nativeHandle`;
 - forge a handle from a number (`HWND fromValue: n`), make a `cFunction` from an address (`Op fromValue: n`), or turn C text back into a `string` (`string fromCString:`, `fromUtf16:`);
 - use I/O ports and the privileged `Cpu` instructions (`cli`, `hlt`, control registers, MSRs …). User-mode ones such as `cpuid:` and `timestamp` need no `unsafe`.
 
@@ -2398,7 +2405,7 @@ Declare the C function as a message without a body:
 - Calls need an unsafe region: bob can't check what C does.
 - Parameters must be C types: numbers, `bool`, enums, records, pointers, C function pointers and opaque handles. A `string` argument is converted to a NUL-terminated copy for the call (UTF-16 with `@[extern: "C", strings: utf16]`).
 - That copy is gone after the call. When C keeps the text, as a record's field does, write it into a buffer of your own: `"BobHello" utf16Into: nameBuffer;`, with `nameBuffer: array of: uint16 by: [0 to: 63];`. It adds the NUL, and traps if the text doesn't fit.
-- `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file.
+- `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file. On macOS `@[links: "z"]` is `libz.tbd`, `libz.dylib` or `libz.a`, and there are no `.def` files. For Linux `@[links:]` isn't built yet: pass the library's `.a` file to `bobc`.
 - With a body, the same declaration exports a bob message to C under that name.
 - **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.
 
@@ -2468,7 +2475,7 @@ bob builds two kinds of DLL:
   ```
   A bare name like `"doubler.dll"` means a DLL beside the program (or one of Windows' own). For any other place, give the path (Part 14 says why).
 
-  On macOS both make `libapi.dylib` instead, with no import library, and the plugin above is `"libdoubler.dylib"`. There a bare name is looked for beside the program first, and then wherever macOS looks, so give the full path of a library that isn't beside the program.
+  On macOS both make `libapi.dylib` instead, with no import library, and the plugin above is `"libdoubler.dylib"`. There too a bare name is looked for only beside the program and in the system's folders, so give the full path of a library that's anywhere else.
 
   Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
@@ -2612,7 +2619,7 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ### Where does bob run, and where is it going?
 - **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications. Linux programs, made on Windows. On macOS (Apple silicon), programs, static libraries, C libraries and bob libraries.
 - **A small OS, as a sketch:** `tests/programs/boot` holds a UEFI boot loader and a kernel, both in bob (`boot.md`). The loader reads the kernel and two bob DLLs from disk, relocates the kernel, leaves the firmware and jumps to it. The kernel loads a plugin from a DLL, builds its interrupt table, handles timer interrupts in bob and reports over the serial port. The test suite boots it under QEMU. There's no C in it, and no assembly beyond what the compiler generates.
-- **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. Linux is built in part, and `porting.md` sketches macOS and Android.
+- **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. macOS is built and Linux in part; `porting.md` describes both, and sketches Android.
 - **Microcontrollers:** not yet, but the freestanding profile is the model. `porting.md` §5 rates the targets: ARM Cortex-M (Arduino Uno R4, STM32) and RISC-V (ESP32-C3) fit well; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR could take only a subset with no heap objects.
 
 ---
@@ -2783,7 +2790,7 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `a 'do:' ran a for loop's body after the loop stopped` | a class's own `do:`, driving a `for`, that kept going after its block answered `false`, or ran it after the loop |
 | `a string passed to C contains a NUL` | a `string` argument to C with a NUL byte in it |
 | `a string doesn't fit the buffer it's written into` | `utf16Into:` with too small a buffer |
-| `couldn't start a thread` | `startOnNewThread` when Windows can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
+| `couldn't start a thread` | `startOnNewThread` when the system can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
 | `no native thread handle` | asking for the handle of a task that has no thread of its own, such as one on a pool |
 | `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
 | `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:`; `ui assume:` on another thread |
@@ -2834,7 +2841,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abstract`, `private`, `lines`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `runs`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them. `intrinsic` is for bob's own core (`sema.coreOnly`).
+`keeps`, `holds`, `initialized`, `default`, `abstract`, `private`, `lines`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `layouts`, `runs`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them. `intrinsic` is for bob's own core (`sema.coreOnly`).
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2866,11 +2873,11 @@ In canonical order (the order `--lint=fix` writes them):
 ### F. bob for Swift and Objective-C programmers
 - **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, enums with payloads, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`). Swift's optimizer also puts some objects on the stack; bob does it at every level, tells you (`--explain-dispatch`), and lets you require it (`@[stack]`).
 - **Unlike Swift:** generics are written in `generic` blocks and ask for messages (`requires`), not protocols, and are always specialized; no associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and `@[open]` is on the class and on each message, as in Swift, with everything else closed to its module.
-- **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (used for reflection), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
+- **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (in the runtime; reflection's `perform:` looks messages up by name), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linux port. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+As of 2027-01-01, after phase 30, generics, sorting, the macOS port, `Target` and platform folders, and steps 0 to 3 of the Linux port. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; mutable globals (by design, maybe never).
 - **Classes (proposed, Part 8):** user-defined `=` and hashing; forwarding a protocol to a field; class-side messages in protocols.
 - **Generics:** what Part 8 lists under "What do generics cost, and what can't they do?"; inheriting a class of another module's generic block.
@@ -2882,4 +2889,4 @@ As of 2026-12-29, after phase 30, generics, sorting and steps 0 to 3 of the Linu
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
 - **Tools:** DWARF for freestanding and UEFI programs, so no source debugging of those; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
-- **Platforms:** the rest of the Linux port (C calls with records, shared libraries, `bobc` itself); macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
+- **Platforms:** the rest of the Linux port (`@[links:]`, shared libraries and `Library load:`, `bobc` itself); a `stack overflow` trap on Windows; Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

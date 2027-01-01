@@ -1,5 +1,7 @@
 # Review: The Book of Bob (`docs/bob.md`) against the code
 
+> **2027-01-01.** A later review of the book is `bob-book-review-2026-12-26.md`. The verdict's "compile the book's examples as tests" is built: `tests/docTests.cpp` (2026-12-29, `a5e7afd`). The text below is as written.
+
 Reviewed 2026-12-09 against `main` at `4531dab` ("phase 13 part 3 done"). The book was last changed at `2b558be` (phase gap 4), so it is three commits behind. I checked claims against `src/`, `docs/semantics.md`, `tests/programs` and `docs/benchmarks.md`. Nothing was compiled: the toolchain is Windows/LLVM and wasn't available.
 
 ## Verdict

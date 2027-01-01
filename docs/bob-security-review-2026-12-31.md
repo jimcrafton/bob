@@ -1,5 +1,12 @@
 # bob: security-focused review — 2026-12-31 (`0bb4c7c`)
 
+> **Status, checked against the code 2027-01-01.** The findings are in `docs/roadmap.md` (cited there as SEC #n). The text below is as written.
+> - **Finding 1 is fixed for Linux and macOS** (P34-07, 2026-12-31, `0263e72`): every function `bobc` makes for a target other than Windows has `probe-stack` (`codegen/stackProbes.cpp`), the Linux runtime's own C++ is built with `-fstack-clash-protection`, and an overflow is the trap `stack overflow` (`platform/common/stackOverflow.cpp`; `runLinux/trapStackOverflow.bob`, `runLinux/trapDeepRecursion.bob`). It's P34-07 and not a part of P44-02. On Windows an overflow still isn't a bob trap (P34-10).
+> - **Findings 2 to 6 aren't fixed:** P35-04 (2), P34-08 (3), P35-05 (4), P34-09 (5), P49-02 (6).
+> - **"macOS: doesn't apply to bob yet" is out of date.** `--target=macos` was merged the same day (MX-01 to MX-11), and the probe rule covers it.
+> - Records by value in C signatures work on Linux now (LX-12). `@[links:]` on Linux is still refused (LX-23).
+> - The guard-page heap is in the tree as `src/runtime/platform/common/debugHeap.cpp`, but no build uses it: P34-02 and P34-03 aren't built. There's no `docs/security.md` yet (P35-01).
+
 Partial. A safety system on my side stopped me partway through testing the stack finding (#1), so that
 one is backed by code reading and a crash observation, not a finished exploration, and several areas
 below went unreviewed. Everything here is from reading the code and from running bob's own test corpus

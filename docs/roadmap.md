@@ -16,7 +16,7 @@ Phases 31–49 were added 2026-12-29 from `bob-roadmap-31-onward.md` (**R31 §n*
 
 The findings of `bob-security-review-2026-12-31.md` (**SEC #n**) were added 2026-12-31, as P34-07 to P34-09, P35-04, P35-05 and a part of P49-02.
 
-**Status 2026-12-29:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is done (2026-12-31). The Linux port, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, TG, DBG, CS); §4 has the backlog.
+**Status 2027-01-01:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-19). Not built: P28-04, P29-02 and P30-03, each put off by decision. Phases 31 and 32 are done, with local checks (`tools/check.py`) and no hosted CI. Phase 33 is done (2026-12-31). Of phase 34, P34-07 is done. The Linux and macOS ports, targets, debugging and compiler speed run beside the phases as tracks with ids of their own (LX, MX, TG, DBG, CS): the table after the phases says where each is. §4 has the backlog.
 
 ## 1. Phases
 
@@ -39,9 +39,9 @@ The findings of `bob-security-review-2026-12-31.md` (**SEC #n**) were added 2026
 | 28 ✅ | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 ✅ | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
-| 31 (S) | Solid ground: local checks (`tools/check.py`), sanitizers for the front end, download hash, licence | RV step 0; S9, I6, I8 | — | — |
-| 32 (S) | Finish what's decided: generic classes constructed in an expression | RV step 1; L3 | — | 31 |
-| 33 (S–M) | Cheap fixes: unused locals, constant traps, counts, hash seed, load order, block warning | RV step 2; L1, L4, L8, S4, S7, S8, S10 | §3 | 31 |
+| 31 (S) ✅ | Solid ground: local checks (`tools/check.py`), sanitizers for the front end, download hash, licence | RV step 0; S9, I6, I8 | — | — |
+| 32 (S) ✅ | Finish what's decided: generic classes constructed in an expression | RV step 1; L3 | — | 31 |
+| 33 (S–M) ✅ | Cheap fixes: unused locals, constant traps, counts, hash seed, load order, block warning | RV step 2; L1, L4, L8, S4, S7, S8, S10 | §3 | 31 |
 | 34 (M–L) | Check what the compiler trusts: `--check-escapes`, a debug heap, runtime sanitizers, leaks that name their cycle | RV step 3; L2, S3, S6, I4, I5; R31 §2a | — | 31 |
 | 35 (M) | The trust boundary: what compile-time code and imported libraries may do | RV step 4; S1, S2 | §3 | 34 |
 | 36 (M) | The value protocol: `=`, `hash`, `<`, operators on records | RV step 5.1; L6; newui P32 | §3 | 32 |
@@ -67,11 +67,11 @@ Tracks beside the phases, each with its own section in §2:
 
 | Track | What | When |
 |---|---|---|
-| TG | Targets and build options | TG-01 to TG-03 any time; TG-04 before the Linux port's step 4 |
-| LX | Linux x86-64 | Under way: steps 0 to 3 are done and on main, and LX-12 to LX-14 of step 4; LX-23 is next |
+| TG | Targets and build options | TG-01, TG-02, TG-04, TG-06 and TG-07 are done (2026-12-31). Left: TG-03 and TG-05, any time; TG-08 after LX-23 |
+| LX | Linux x86-64 | Under way: steps 0 to 3 and 6 are done and on main, and LX-12 to LX-14 of step 4; LX-23 is next |
 | MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
-| DBG | Debugging, steps 2–8 | Steps 2 and 4 any time; the rest as listed |
-| CS | Compiler speed | CS-01 to CS-03 any time |
+| DBG | Debugging, steps 2–8 | None started. Steps 2 and 4 any time; the rest as listed |
+| CS | Compiler speed | CS-01 and CS-02 are done; CS-03 any time, the rest as listed |
 
 Why this order for 14–19:
 - **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
@@ -278,8 +278,8 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | ID | Task | Source |
 |---|---|---|
 | P34-01 | `--check-escapes`: objects placed on the stack get real counts, and leaving the scope traps if anything still refers to one. The `run` corpus and the examples run with it in `tools/check.py`. **Done when:** an escape bug planted by a switch only the tests have is caught | RV step 3; S3, I4 |
-| P34-02 | A debug heap: poison on free, a short quarantine, traps for a double free and a bad pointer. It makes P34-01's failures visible | RV step 3; S6 |
-| P34-03 | A host build of `runtime/core` and `pageHeap` under ASan, UBSan and TSan with tests of its own: arrays, tables, strings, Unicode decoding, frees across threads, task queues. LX-11 runs the task tests under TSan on Linux, so agree on one harness | RV step 3; I5 |
+| P34-02 | A debug heap: poison on free, a short quarantine, traps for a double free and a bad pointer. It makes P34-01's failures visible. The security review's prototype is in the tree, `platform/common/debugHeap.cpp` (guard pages, with `mmap`), but no build uses it yet | RV step 3; S6 |
+| P34-03 | A host build of `runtime/core` and `pageHeap` under ASan, UBSan and TSan with tests of its own: arrays, tables, strings, Unicode decoding, frees across threads, task queues. LX-11 runs the task tests under TSan on Linux, so agree on one harness. In the tree from the security review, built by nothing yet: `platform/common/mallocHeap.cpp`, blocks from the C allocator so ASan sees them, and `tests/runtimeFuzz/containerFuzz.cpp` | RV step 3; I5 |
 | P34-04 | The two `@[mutating]` cases from L2 added to `run/mutating.bob`: a block that assigns the receiver's variable while the message runs, for a record and for a payload enum inside `case self`. Tried 2026-12-29: both are accepted, and the enum case prints the right text | RV step 3; L2 |
 | P34-05 | **Cycles, part 1 (R31 §2a): the exit report names the cycle.** In debug builds each class has a table of its reference fields. At exit the runtime finds the loops in what's left and prints each by class and field (`Window.button → Button.onClick → block → Window (self)`), with where `@[weak]` would break it | R31 §2a; L8 |
 | P34-06 | **Cycles, part 4 (R31 §2a): `Heap leaks`,** a query a debug build can make at any time. The check for each test is P43-05 | R31 §2a; L8 |
@@ -409,7 +409,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). LX-12 to LX-14 of step 4 are done; LX-23 is next. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). Step 6, LX-18 to LX-20, came from the branch `linux-debug` on 2026-12-31 (`ced970b`). LX-12 to LX-14 of step 4 are done; LX-23 is next. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
@@ -502,7 +502,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 - P12-43: `bobc --make` rebuilds what another `bobc` built, and keeps bob DLLs DLLs (`building.md`, "Make mode").
 - P12-44: `sema.otherCompiler` warns about an imported module that another `bobc` built.
 - P12-38: debug information, `bobc -g` (`debugging.md`).
-- P12-40: Natvis for bob's types, embedded in the PDB. `.bobmeta`, the `.bobdb` sidecar (`bob-proposal-debugging.md`) and DWARF are open.
+- P12-40: Natvis for bob's types, embedded in the PDB. `.bobmeta` and the `.bobdb` sidecar (`bob-proposal-debugging.md`) are open (DBG-2). DWARF is built for Linux and macOS programs (LX-18, LX-19, MX-10), not for freestanding ones (DBG-8).
 
 **Open in the server** (P12-28, P12-29, `serve.md` "Not yet"):
 - Dispatch and effects views; refactorings other than rename (change signature, extract, move).
@@ -547,7 +547,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
 | LD6 | Finding C libraries | LX-23 | **Decided 2027-01-01** (user): one rule for every target, whatever machine `bobc` runs on. `links: "x"` is looked for in the source's folder (or the imported module's own), `--module-path=`, `--sdk-lib-path=`, then the target system's own libraries if this machine has them. Only the file name differs: `x.lib`, `libx.tbd`/`.dylib`/`.a`, `libx.so`/`.a`. `.def` files for Linux and macOS are TG-08 |
 
-**From phase 31 on**, all open:
+**From phase 31 on**, open but for those marked decided:
 
 | Phase | Decisions | Written up in |
 |---|---|---|

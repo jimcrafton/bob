@@ -4,16 +4,17 @@
 
 ```text
 cmake --build --preset x64-release
-out\build\x64-Release\bin\bobBench.exe                    # all benchmarks, 5 runs each
-out\build\x64-Release\bin\bobBench.exe --runs=11 dictionary hashtable
-out\build\x64-Release\bin\bobBench.exe --markdown=results.md
+out\build\x64-release\bin\bobBench.exe                    # all benchmarks, 5 runs each
+out\build\x64-release\bin\bobBench.exe --runs=11 dictionary hashtable
+out\build\x64-release\bin\bobBench.exe --markdown=results.md
 ```
 
-- `bobBench` compiles every `bench/programs/<name>.bob` with `bobc -O2`. It then runs the bob program and every `bench/cpp/<name>.<variant>.exe`: one warm-up run, then N timed runs, taking turns.
+- `bobBench` compiles every `bench/programs/<name>.bob`, and each `<name>.<variant>.bob` beside it, with `bobc -O2`. It then runs the bob programs and every `bench/cpp/<name>.<variant>.exe`: one warm-up run, then N timed runs, taking turns.
 - It prints median and minimum wall-clock time, `bob time / this` (above 1 means bob is slower), peak working set and the checksum. If the checksums differ it says so and exits 1.
 - Times are for the whole process, start-up included. `empty` shows what start-up costs on each side.
 - The C++ side is always built `/O2 /Ob2` with the static release CRT and `_ITERATOR_DEBUG_LEVEL=0`, in every preset. Use the release preset so `bobrt.lib` is optimised too; a Debug `bobBench` warns about this.
 - It isn't part of `bobTests`, because timing assertions would be flaky. Nothing here goes into the app.
+- It's built on Windows only (CMake's `BOB_BUILD_BENCHMARKS`, off elsewhere): the runner uses the Windows API, and the C++ side MSVC's options.
 
 **Adding a benchmark:** write `bench/programs/<name>.bob` with a `# bench: <what it does>` line, and one or more `bench/cpp/<name>.<variant>.cpp` (or `<name>.cpp`). Re-run CMake (the C++ files are globbed) and build. A program with a `# bench-input: json` line gets the path of a generated 20 MB file as its argument, the same bytes on every run (`bench/runner/jsonInput.h`).
 
@@ -111,7 +112,7 @@ Three things the first run showed, all fixed 2026-12-28:
 The other rows of the first three tables, run again with this build, are within about 10% of their 2026-12-29 columns, except `dictionary` (73.8 ms, but the C++ side also moved, so the ratio is 0.91x against 0.85x).
 
 ## Sorting
-2026-12-29 (P12-60). MSVC's `std::sort` ported to bob line by line (`_Sort_unchecked` and what it calls: median of three or nine, partition, insertion sort up to 32 elements, heap sort when the depth limit is reached), as a generic `@[mutating]` message on `array of: T`: then `bench/programs/sortInts.introsort.bob` and `sortStrings.introsort.bob`, now the core's `sort` (below). Same input and checksum as the other versions. Whole program, in ms: the minimum of 31 runs for `std::sort` and for bob after the fixes, of 11 for the others.
+2026-12-29 (P12-60). MSVC's `std::sort` ported to bob line by line (`_Sort_unchecked` and what it calls: median of three or nine, partition, insertion sort up to 32 elements, heap sort when the depth limit is reached), as a generic `@[mutating]` message on `array of: T`: then `bench/programs/sortInts.introsort.bob` and `sortStrings.introsort.bob`. Both files went with P33-05: the port is now the core's `sort` (below), which `sortInts.core.bob` and `sortStrings.core.bob` time. Same input and checksum as the other versions. Whole program, in ms: the minimum of 31 runs for `std::sort` and for bob after the fixes, of 11 for the others.
 
 | version | 1M int64s | 200k strings |
 |---|---:|---:|
@@ -152,7 +153,7 @@ So without its checks the port is as fast as `std::sort` for strings, and 10% be
 - **Bounds checks** (about 4 ms) stay. Proven ranges (P12-24) cover loop variables with known limits. Here the indexes are moved by comparisons of elements, and a wrong `<` can move them past the end, so the check can fail.
 - **Moving a string** other than by an exchange, as insertion sort does, still retains it at its new place and releases it at the old one.
 
-**A partition without branches (P12-64).** On random input a partition's comparisons can't be predicted, and each wrong guess costs more than the comparison. The `introsort` programs now add the comparison's result, 0 or 1, to an index and exchange every element (Lomuto's partition), so no jump depends on it. The rest of the port is unchanged: how the pivot is chosen, the insertion sort and the heap sort. `std::sort` has a partition with branches, so this compares two algorithms, not two compilers.
+**A partition without branches (P12-64).** On random input a partition's comparisons can't be predicted, and each wrong guess costs more than the comparison. The port now adds the comparison's result, 0 or 1, to an index and exchanges every element (Lomuto's partition), so no jump depends on it. The rest of the port is unchanged: how the pivot is chosen, the insertion sort and the heap sort. `std::sort` has a partition with branches, so this compares two algorithms, not two compilers.
 
 Whole program, minimum of 5 runs, in ms. 1M int64s except the last row, whose objects have a `<` of their own:
 
@@ -209,7 +210,7 @@ Filling and sorting 100,000 int64s ten times takes 20.8 ms in a fixed array and 
 - clang version 23.1.2 (https://github.com/llvm/llvm-project.git 85ac560262434c9ccfc0c183ec22d4138ed647fb)
 - Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36263 for x64
 - 3 runs and one uncounted, median; seed 20261228
-- The same machine as above. C++ flags: `/c /EHsc /permissive- /std:c++latest /MT /DNDEBUG`, with `/Od` for -O0 and `/O2` for -O2. No precompiled headers and no C++ modules.
+- The same machine as above. C++ flags: `/c /EHsc /permissive- /std:c++latest /MT /DNDEBUG /bigobj`, with `/Od` for -O0 and `/O2` for -O2. No precompiled headers and no C++ modules.
 - The generated programs (`tools/bench/generateSources.py`, a fixed seed) are classes with fields and messages that call each other, and use strings and arrays. C++ needs about 1.55 lines for each line of bob, because of its declarations, so compare the totals rather than the times per line.
 
 **In short:**

@@ -212,10 +212,12 @@ flowchart TD
 | **LLVM linkage** | `linkonce_odr`, in a COMDAT | `internal` |
 | **In the linker** | duplicates are dropped by name | nothing to merge |
 
+Windows and Linux object files need the COMDAT for that. A macOS object file has none, so for macOS `bobc` leaves the COMDATs out; the symbols are `linkonce_odr` all the same, and `ld64.lld` keeps one of each.
+
 **What the linker does, in order:**
 1. **Merges by name.** Every unit's `Stack of: int32` has the same symbols, and the linker keeps one of each. The class description is merged too, so it's one class in the whole program.
-2. **Drops what nothing uses.** Shared messages that nobody sends disappear.
-3. **Folds identical code** (Windows, without `-g`). `lld-link` gives shared functions with the same machine code one address. In the program above, `count` is one function for `int32`, `string` and `uint32`. With `-g`, `bobc` turns this off (`/opt:noicf`), so that each address has one name in the debugger. For Linux, `bobc` doesn't ask `ld.lld` for it.
+2. **Drops what nothing uses.** Shared messages that nobody sends disappear (`--gc-sections` on Linux, `-dead_strip` on macOS; `lld-link` does it by default, and with `-g` `bobc` asks for it with `/opt:ref`).
+3. **Folds identical code** (Windows, without `-g`). `lld-link` gives shared functions with the same machine code one address. In the program above, `count` is one function for `int32`, `string` and `uint32`. With `-g`, `bobc` turns this off (`/opt:noicf`), so that each address has one name in the debugger. For Linux and macOS, `bobc` doesn't ask `ld.lld` or `ld64.lld` for it.
 
 **Good to know:**
 - **Use the same options everywhere,** as `bobc --make` does. Which unit's copy is kept isn't defined.

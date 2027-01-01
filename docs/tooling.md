@@ -60,7 +60,7 @@ What each question answers is described in [serve.md](serve.md#methods), which h
   source overflows that, which ends the process. With 8 MB no source does, in Debug or Release: nesting and declarations
   that need each other have limits (`parse.tooDeep`, `sema.tooDeep`, `sema.typeTooLarge`). Pass the size to
   `_beginthreadex` with `STACK_SIZE_PARAM_IS_A_RESERVATION`, or link with `/STACK:8388608`; `std::thread` can't be given
-  one and uses the program's.
+  one and uses the program's. On Linux and macOS, give the thread its size with `pthread_attr_setstacksize`.
 - **Bad source gives problems, never an exception.** A path that isn't open is `std::out_of_range`. A bug in bob that it
   notices is `bob::tooling::InternalError`, with the file and line; out of memory is `std::bad_alloc`. The workspace is
   usable after any of them, and the document concerned is analyzed anew after its next change.
@@ -68,6 +68,11 @@ What each question answers is described in [serve.md](serve.md#methods), which h
   stderr. A check uses `BOB_INVARIANT(condition, "what")`, which throws `InternalError`. An access violation or an endless
   loop would still be fatal; [fuzzing](building.md#fuzzing) looks for those.
 - **Files.** It reads the `.bobi` files of modules that aren't open and, for `definition`, their sources. It writes none.
+- **Platforms.** `Options` has nothing like `--target=`. A document is read for the system of the platform folder it's in
+  (`platform/linux/…`), else for the one the tool runs on. That decides what `Target` answers, which sides of the
+  conditions it decides are used, and which platform folders imports are looked for in, among the open documents too
+  (semantics.md, "`Target`" and "Platform folders"). What only `--target=` checks isn't reported: `sema.otherTarget`,
+  `sema.notOnTarget`, and the records Linux and macOS can't take in a C signature.
 - **Answers are copies** that hold no pointer into the workspace. A `session()` is immutable and stays readable after the
   document changes or closes.
 - **Versions.** `kApiVersion` goes up when the public headers change incompatibly. `frontEndId()` is a hash of the
@@ -268,8 +273,9 @@ library or source file of its own that includes no Windows header.
   use `BOB_INVARIANT`. No `noexcept` on anything that can throw.
 - Recursion over source or over declarations needs a depth limit or a list of what's in progress.
 - `bobTooling` links `bobSemantic` as `PRIVATE`, and only `src/tooling/include` is public.
-- The checked STL (`_MSVC_STL_HARDENING`) goes into the copies `bobToolingTests` and `bobFuzz` compile, never into these
-  libraries: a failed check ends the process and nothing can catch it.
+- The checked STL (`_MSVC_STL_HARDENING`; `_GLIBCXX_ASSERTIONS` and `_LIBCPP_HARDENING_MODE` with GCC and Clang) goes into
+  the copies `bobToolingTests` and `bobFuzz` compile, never into these libraries: a failed check ends the process and
+  nothing can catch it.
 
 # bobSyntax and bobSemantic
 `bobSyntax` (`src/syntax`) is the lexer, parser and AST as a standalone static library, with **no LLVM dependency**. The compiler (`bobCompiler`) is one client. Formatters, linters, syntax highlighters, documentation generators and refactoring tools are others. Link `bob::syntax` and include from `src/syntax`.
@@ -282,6 +288,7 @@ source → lexer → parser → syntax tree                       (bobSyntax, no
        ⇒ open documents and what an editor asks                (bobTooling, no LLVM)
        → LLVM IR → LLVM optimiser → object file              (bobCompiler)
        → lld-link with bobrt.lib → .exe / .lib / .dll / .efi
+         (ld.lld for Linux and ld64.lld for macOS, with libbobrt.a)
 ```
 The analyzer decides everything: every expression's type, how each send is dispatched, where each object lives, which checks are needed. The code generator only carries out those decisions. That split is why the same model can serve the compiler, the Python bindings and other tools.
 
@@ -298,7 +305,7 @@ The analyzer decides everything: every expression's type, how each send is dispa
 
   Both dumps are built only from these, so they're always complete.
 - **Navigable.** Nodes have `parent` links (set by `parseUnit`) and stable `id`s (`arena->byId(id)`). `ast::findInnermostNode(root, offset)` finds the node under a cursor.
-- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text. Some carry `fixIts`: replace `range` with `replacement` (`sema.setterSyntax` replaces `count:` with `count :=`). The text format prints each as a `fix:` line under the caret.
+- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text. Some carry `fixIts`: replace `range` with `replacement` (`sema.setterSyntax` replaces `count:` with `count :=`). A warning can have them too (`sema.blockHoldsSelf`). The text format prints each as a `fix:` line under the caret.
 - **No global state.** Everything lives in the objects you create, so parsing several files on several threads is safe.
 
 ## Minimal use
@@ -391,7 +398,7 @@ JSON node:
 | `parse.oldFailureHandler` | the pre-phase-19 `send ifFailed: { … }`; the fix-it drops the colon, giving `send ifFailed { … }` (grammar.md, Expressions) |
 
 ## Lint (`lint/lint.h`, P12-14)
-Style checks on a parsed unit, part of bobSyntax so editors and scripts can run them without the compiler. They're warnings, never errors.
+Style checks on a parsed unit, part of bobSyntax so editors and scripts can run them without the compiler. They're warnings, never errors (`bobc --warnings-as-errors` reports every warning as an error, these too).
 - **API:**
   - `lint::lintUnit(parsed, text)` returns `Finding`s: `code`, `range`, `message`, and the `Edit`s that fix it (empty when a comment sits inside the span, so nothing is moved past it);
   - `lint::applyEdits(text, edits)` applies them and keeps everything else byte for byte, line endings included;
@@ -407,7 +414,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `interface depends source lines reflector intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal executor mutating async runsOn interrupt deferred protocol default abstract private shareable extensionsInside opaque alias`;
+1. role: `interface depends source lines reflector runs intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal executor mutating async runsOn interrupt deferred protocol default abstract private shareable extensionsInside opaque alias`;
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
@@ -451,6 +458,8 @@ A setter send `p count := v` is a `Keyword` node with selector `count:=` (one pa
 Label order and named-from-unnamed conversion use `sema.typeMismatch`. A tuple literal's send kind is `tupleLiteral`. Python's `Type.kind` is `"tuple"`, and `Type.elements` gives `(label, Type)` pairs.
 
 **Scoped cleanup (phase 18).** `destroy`: `sema.invalidDestroy`, `sema.destroyNotSendable`, `sema.destroyKeepsSelf`, `sema.noCopy` (copying a class with a `destroy`). `defer`: `sema.deferLeaves` (`return`, `fail`, `break` or `continue` out of its body), `sema.deferNeverFails` (warning: a `defer ifFailed` where nothing can fail). Each `LocalInfo` has `scope`, the statement list (or `for` loop) whose end releases it; `SemanticModel::scopeParents` nests them. `MessageInfo::isDestroy` and `ClassInfo::destroyMessage` mark the message.
+
+**`Target` and conditions decided when compiling (TG-01, TG-02).** A message of `Target` is `SendKind::constant`, with its answer in `SendInfo::constant`. `SemanticModel::decidedCondition()` says which way an `if` condition, or the left side of an `and` or `or`, was decided (`isConstant` is false when part of it still has to run), and `decidedCases` gives the entry a decided `case` always takes. `SemanticModel::unusedSides` lists the sides that never run, each with why; `--explain-dispatch` writes `not compiled: …` for them. Tools get the answers of the document's own platform (above, "The contract").
 
 ## Node kinds
 `Unit Import Use Namespace Section Class Record Extends Generic GenericParam Requires Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return Fail Defer ErrorSection ContractSection ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String InterpolatedString Char Bool Nil Self Super Ident FieldAccess Array TupleLiteral Destructuring PatternElement Block BlockParam Unary Binary Keyword AttributedExpr IfExpr CaseExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. A `TupleLiteral` has a `labels` property (comma-joined) and its elements as children. A `Defer` has a `when` property (`always` or `ifFailed`) and its `block` child. A `Destructuring` has children `pattern` (`PatternElement`s, each with `label` and `name`) and `value`. A `For` over a pattern has `pattern` children and no `variable`. After analysis, a `For` over a class's `do:` (D19) has its `ForStmt::lowered` field set to the `Keyword` send `subject do: { [x] body }` that the loop runs as; its children are then `type` (when written), `iterable` and `lowered` (the body's statements are under the send's `Block`), instead of `type`, `iterable` and `body`. The send and its nodes belong to `SemanticModel::syntheticNodes`, with ids from `0x40000000` up, so they aren't in the unit's arena; a parse-only tree never has `lowered`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).

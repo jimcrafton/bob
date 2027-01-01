@@ -19,7 +19,8 @@ for cls in unit.classes:
 - The module is built from `src/python` with **pybind11** (vendored in `3rdparty/pybind11`, 3.1.0), against a **bundled Python** in `3rdparty/python`: python-build-standalone 3.13 x64, with `include/` and `libs/`. This is the same layout as curvy.
 - The Python folder is about 120 MB and isn't tracked (`.gitignore`). Copy it into `3rdparty/python` on each machine.
 - When it's missing, `BOB_BUILD_PYTHON` defaults to off. The module isn't built, and `Python.ModuleScriptPasses` is skipped.
-- CMake is told to use exactly that Python (`PYBIND11_FINDPYTHON`, `Python_ROOT_DIR`, `Python_FIND_STRATEGY LOCATION`), not whatever is installed.
+- CMake is told to use exactly that Python (`PYBIND11_FINDPYTHON`, `Python_ROOT_DIR`, `Python_FIND_STRATEGY LOCATION`, `Python_FIND_REGISTRY NEVER`, `Python_FIND_VIRTUALENV ONLY`), not whatever is installed.
+- The module is set up for Windows only so far: `src/python/CMakeLists.txt` gives the compiler MSVC's options, and the bundled Python is the Windows x64 one.
 - The output is `out/build/<preset>/bin/bob.cp313-win_amd64.pyd`. Put that folder on `sys.path` (or `PYTHONPATH`) and use the bundled interpreter, `3rdparty/python/python.exe`:
   ```powershell
   $env:PYTHONPATH = "out\build\x64-release\bin"
@@ -29,8 +30,8 @@ for cls in unit.classes:
 
 ## What it does and doesn't do
 - **Parse and analyze, nothing more.** No code is generated and no compile-time code runs, so constants' values aren't available, though their uses are typed.
-- Imports are found next to the source file, then in `module_paths`, as with `bobc --module-path=`, platform folders included (`semantics.md`, "Platform folders"): for the system of the file's own platform folder, else the one Python runs on. They need their `.bobi` interfaces to exist, so build modules with `bobc` first.
-- **Analysis always completes.** A unit with errors still has a (partial) model. Check `unit.ok` and `unit.diagnostics`.
+- Imports are found next to the source file, then in `module_paths`, as with `bobc --module-path=`, platform folders included (`semantics.md`, "Platform folders"): for the system of the file's own platform folder, else the one Python runs on. `analyze_source` has no file to look next to: it searches only `module_paths`, for the system Python runs on. Imports need their `.bobi` interfaces to exist, so build modules with `bobc` first.
+- **Analysis always completes.** A unit with errors still has a (partial) model. Check `unit.ok` and `unit.diagnostics`. A unit with a syntax error isn't analyzed: it has its `name`, `kind`, `imports` and `diagnostics`, and the other lists are empty.
 - **Read-only.** Nothing in the model can be changed from Python.
 - Every object keeps the analysis it came from alive, so values stay valid for as long as Python holds them.
 
@@ -57,7 +58,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.
 - `kind`: how the compiler implements it, for example `directMethodCall`, `vtableCall`, `dynamicSend`, `staticCall`, `arithmetic`, `containerAt`, `lockOperation` or `taskOperation`. The names are `SendKind`'s in `src/semantic/semanticModel.h`.
-- `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call of 'hit'`.
+- `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call to 'Stats>>hit' (the only implementation in the hierarchy below 'Stats')`. It's empty for the sends `--explain-dispatch` leaves out.
 - `target`: the `Message` it calls, when it calls one.
 - `core`: for a scalar type's message (`a + b`, `n min: 3`), the `Message` that bob's core declares; `target` is `None` then.
 - `result`, `operand`: types, or `None`.

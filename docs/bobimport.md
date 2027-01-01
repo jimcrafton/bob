@@ -7,7 +7,7 @@ bobimport win32.bobimport            # writes win32.bob, user32.def, gdi32.def �
 bobimport win32.bobimport -o out     # … into out/
 ```
 
-It prints a note for each declaration it leaves out and why, then a summary (`13 functions, 5 records, 19 types, 267 constants`). It exits 1 on errors: a header clang can't parse, or a manifest name that matches nothing.
+It prints a note for each declaration it leaves out and why, then a summary (`bobimport: win32.bob: 13 functions, 5 records, 19 types, 0 interfaces, 267 constants (… left out)`). It exits 1 on errors: a mistake in the manifest, a header clang can't parse, or a manifest name that matches nothing.
 
 `examples/win32/` is a complete program: a window, a message loop, GDI text and a window procedure written as a bob block, built from a generated `win32` module. `examples/direct2d/` does the same with Direct2D and DirectWrite, from the Win32 metadata (COM, below).
 
@@ -226,6 +226,16 @@ dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContex
 
 `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
 
+## Linux and macOS
+What `bobimport` writes is for Windows, whatever system it runs on (it's built on macOS too):
+- It parses headers for `x86_64-pc-windows-msvc`, so C's `long` is 32 bits and `wchar_t` 16.
+- It binds each function from a DLL, and writes a `.def` file for it. `bobc` refuses a `.def` file for `--target=linux` and `--target=macos`, as it lists a Windows DLL's exports. `.def` files for those systems are planned (roadmap TG-08).
+- The Win32 metadata is downloaded only when bob is configured on Windows, unless `-DBOB_FETCH_WIN32_METADATA=ON` asks for it.
+
+For a C library on Linux or macOS, write the `@[extern: "C"]` messages yourself, as `tests/programs/runLinux/externC.bob` does for libc (docs/semantics.md "ABI" has how values are passed there). How its library is found differs for now:
+- **macOS:** `@[links: "z"]` finds `libz.tbd`, `libz.dylib` or `libz.a` beside the source or in a `--module-path=` folder, then `libz.tbd` in `--sdk-lib-path=` or the macOS SDK.
+- **Linux:** `@[links:]` isn't built yet, and a program that has one doesn't link (roadmap LX-23; its rule is decided, design.md §11.7, LD6). Give `bobc` the library's `.a` file.
+
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use, with `"BobHello" utf16Into: buffer` (as `examples/win32/hello.bob` does for its class name).
 - `void*` (`LPVOID`) and pointers to structs that are only declared are `uint64` addresses.
@@ -233,7 +243,7 @@ dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContex
 
 ## Code
 - `src/import/import/importManifest.{h,cpp}`: the manifest, as plain data (`ImportManifest`), and `matchesPattern`.
-- `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; `libclang.dll` comes from the same LLVM build bob uses and is copied next to `bobimport.exe`.
+- `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; libclang comes from the same LLVM build bob uses, and on Windows `libclang.dll` is copied next to `bobimport.exe`.
 - `src/import/import/metadataImporter.{h,cpp}`: `importMetadata(manifest, name)`, the same `ImportResult` from the metadata. `importNames.{h,cpp}`: the naming both front ends share (labels, Hungarian prefixes, reserved words).
 - `src/tools/bobimport/main.cpp`: the command line.
 - Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), factory functions (`factories.bob`), agile references (`agile.bob`), owned handles (`handles.bob`), and `examples/direct2d` built and run.

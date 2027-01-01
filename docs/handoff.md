@@ -1,6 +1,6 @@
 # Where the work stands
 
-Written 2026-12-30 to carry on from another machine; the macOS notes are from 2027-01-01. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
+Written 2026-12-30 to carry on from another machine, and brought up to date on 2027-01-01, after LX-14 and the macOS catch-up. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
 
 ## State
 - Nothing is half done.
@@ -12,8 +12,8 @@ Written 2026-12-30 to carry on from another machine; the macOS notes are from 20
   - tests that assumed Windows or Linux. `procFiles` runs only on Linux now (`onlyOnLinux` in `tests/runProgramTests.cpp`).
 - **P33-07 is done on macOS too** (2027-01-01, branch `mac-p33-07`): `findLibrary` in `platform/macos/macosIo.cpp`, by the same rule as on Windows. What's left: a C library linked with a relative install name still has dyld look in the current folder for it (`semantics.md`, "Where a DLL is looked for").
 - **P34-07 is done** (2026-12-31), which the user put before TG-01: stack probes and the `stack overflow` trap on Linux and macOS. Confirmed on macOS, on the first thread, on one that bob starts, and in a bob library. The other security findings (P34-08, P34-09, P35-04, P35-05) and P34-10, the same trap on Windows, have no place in the order yet.
-- **TG-01 is done** (2026-12-31): the built-in name `Target` (`semantics.md`), with its Linux and macOS values already, so only `sema.notOnTarget` is left of TG-06. Confirmed on macOS: LLVM 23.1.8 knows all the names used for arm64's features, and gives an M1 the eight that the tests expect.
-- **TG-02 is done** (2026-12-31): conditions decided when compiling, and unused sides without code (`semantics.md`). A new "not on this target" error goes through `Analyzer::reportNotOnTarget`, or `requireSystem` for `sema.platformHosted`; that's all TG-06 needs to follow the rule. The editor doesn't grey an unused side out yet: `SemanticModel::unusedSides` has what it would show. Confirmed on macOS.
+- **TG-01 is done** (2026-12-31): the built-in name `Target` (`semantics.md`), with its Linux and macOS values already, so TG-06 had only `sema.notOnTarget` to add. Confirmed on macOS: LLVM 23.1.8 knows all the names used for arm64's features, and gives an M1 the eight that the tests expect.
+- **TG-02 is done** (2026-12-31): conditions decided when compiling, and unused sides without code (`semantics.md`). A new "not on this target" error goes through `Analyzer::reportNotOnTarget`, or `requireSystem` for `sema.platformHosted`; that's how TG-06 follows the rule. The editor doesn't grey an unused side out yet: `SemanticModel::unusedSides` has what it would show. Confirmed on macOS.
 - **TG-04 is done** (2026-12-31): platform folders (`semantics.md`). `sema::findModule` chooses for the analyzer, `--make` and the editor. Confirmed on macOS by hand: `platform/macos/` wins over `platform/apple/`, which wins over `platform/unix/`, and `--make` notices when one comes or goes. No test builds such a program: `PlatformFolders.MacosHasTwoFamilies` asks only the search.
 - **TG-06 is done** (2026-12-31), for Linux and macOS: `ThreadOptions apartment:` is `sema.notOnTarget` there. It's the only Windows-only feature: native handles and refused priorities already work as LD4 says. A new one goes in `Analyzer::refuseWindowsOnly`.
 - **TG-07 is done** (2026-12-31): `bobc --check-targets=windows,linux,macos` (`semantics.md`, "Checking for several systems"). `tools/check.py` runs it on the sample modules. Anything new that a caller can write, such as an attribute of a message, needs a line in `Surface` (`src/semantic/versionCompare.cpp`), or a difference in it goes unnoticed. `DriverOptions.MacosProgramsAreForAnM1` lists what an LLVM without arm64 answers with, and one with arm64 answers the same.
@@ -25,7 +25,7 @@ Written 2026-12-30 to carry on from another machine; the macOS notes are from 20
 - **Last checks on macOS** (2027-01-01, `mac-catchup`): bobTests has 1151 tests there, debug and release: 1127 pass and 24 are skipped. The 24: 8 need the freestanding runtime, 6 the Win32 metadata, 3 the Windows SDK, 3 the Linux runtime, 1 the bundled Python, and 3 are about Windows only. The 14 that are skipped elsewhere all pass. The runtime's 32 checks pass, debug and release, and bobToolingTests 159/159. All of `tools/check.py` passes, sanitizers and fuzzing included. `tests/threadSanitizer.sh`: 77 programs, once each, no reports.
 
 ## What comes next, in the user's order
-Decided 2026-12-30. One task at a time; stop and report after each.
+Decided 2026-12-30; LX-23 was added on 2027-01-01, with LD6. One task at a time; stop and report after each.
 
 TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, and TG-01, TG-02, TG-04, TG-06 and TG-07 are done.
 
