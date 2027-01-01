@@ -899,7 +899,7 @@ void Analyzer::readReceiverUses(MessageInfo* message, const MessageDecl* decl)
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)
 {
     message->imported = true;
-    message->isPrivate = hasAttribute(decl, "private");
+    message->isPrivate = message->isPrivate || hasAttribute(decl, "private");
     message->paramEscapes.assign(message->params.size(), false);
     message->paramHeld.assign(message->params.size(), false);
     // Most have none, and importing makes thousands of them.

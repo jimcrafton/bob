@@ -9,16 +9,32 @@
 
 namespace bob::sema::detail {
 
-std::string capitalize(const std::string& name)
+namespace {
+
+std::string conversionMessage(const std::string& number)
 {
-    std::string out = name;
-    if (out.rfind("uint", 0) == 0) {
-        return "UInt" + out.substr(4);
+    return number.rfind("uint", 0) == 0 ? "asUInt" + number.substr(4) : "as" + std::string(1, static_cast<char>(number[0] - 'a' + 'A')) + number.substr(1);
+}
+
+// The expression that makes `n`, a `from`, a `to`.
+std::string conversionOf(const Type* from, const Type* to)
+{
+    if (to->distinctOf != nullptr) {
+        const Type* base = canonical(to->distinctOf);
+        const std::string number = canWiden(from, base) ? "n" : conversionOf(from, base);
+        return to->name + " fromValue: " + (base->distinctOf != nullptr && number != "n" ? "(" + number + ")" : number);
     }
-    if (!out.empty()) {
-        out[0] = static_cast<char>(out[0] - 'a' + 'A');
-    }
-    return out;
+    return "n " + (from->distinctOf != nullptr && canonical(from->distinctOf) == to ? "value" : conversionMessage(to->name));
+}
+
+}
+
+std::string conversionHint(const Type* from, const Type* to)
+{
+    from = canonical(from);
+    to = canonical(to);
+    const std::string expression = conversionOf(from, to);
+    return "'" + (to->distinctOf != nullptr ? expression : expression.substr(2)) + "'";
 }
 
 bool isArithmeticOperator(std::string_view op)
@@ -1017,7 +1033,7 @@ bool Analyzer::refuseReserved(const MessageDecl* decl)
     return true;
 }
 
-MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
+MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl, bool isPrivate)
 {
     bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
     if (!isStatic && (decl->selector == "init" || decl->selector == "destroy" || decl->selector == "copy")) {
@@ -1089,6 +1105,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     refuseMutating(decl);
     message->isOverride = hasAttribute(decl, "override");
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
+    message->isPrivate = isPrivate || hasAttribute(decl, "private");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
     message->origin = info->origin;
     if (decl->messageKind == MessageKind::setter && !checkSetterDecl(decl, isStatic)) {
@@ -1143,9 +1160,7 @@ void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& me
             if (message == nullptr) {
                 continue;
             }
-            if (MessageInfo* declared = declareMethod(info, message)) {
-                declared->isPrivate = group->visibility == Visibility::privateScope;
-            }
+            declareMethod(info, message, group->visibility == Visibility::privateScope);
         }
     }
 }
@@ -2712,7 +2727,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         if (cString && decl->body != nullptr) {
             error(static_cast<const MessageParam*>(decl->params[i])->type, "sema.notCType",
                   "'" + message->params[i]->name + "' is a string, and only a C function bob calls takes strings; an exported one takes " +
-                      "'[pointer to: uint8]?' (or uint16) and makes a string with 'string fromUtf8:' ('fromUtf16:')");
+                      "'[pointer to: uint8]?' (or uint16) and makes a string with 'string fromCString:' or 'fromCString:count:' ('fromUtf16:')");
             valid = false;
             continue;
         }
@@ -3628,7 +3643,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
     }
     const Type* returnType = context_.message->returnType;
     if (statement->values.size() > 1) {
-        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> [A, B]'");
+        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> tuple [A, B]'");
         return;
     }
     if (statement->values.empty()) {
@@ -3653,7 +3668,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
 void Analyzer::checkBlockReturn(const ReturnStmt* statement)
 {
     if (statement->values.size() > 1) {
-        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> [A, B]'");
+        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> tuple [A, B]'");
         return;
     }
     const Type* result = context_.blockResult;
@@ -4423,7 +4438,7 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
         message += "; " + abstractText(named) + ", and a '" + typeName(to) + "' only holds classes that can be constructed";
     }
     if (isNumeric(from) && isNumeric(to)) {
-        message += "; convert it explicitly with 'as" + capitalize(to->name) + "'";
+        message += "; convert it explicitly with " + conversionHint(from, to);
     }
     error(node, "sema.typeMismatch", message);
     return false;
@@ -4656,7 +4671,7 @@ const Type* Analyzer::checkRealLiteral(const RealLiteral* literal, const Type* e
     }
     if (isInteger(expected)) {
         error(literal, "sema.typeMismatch",
-              "a real literal can't be used as '" + typeName(expected) + "'; convert it with 'as" + capitalize(expected->name) + "'");
+              "a real literal can't be used as '" + typeName(expected) + "'; convert it with " + conversionHint(types_.real64(), expected));
         return types_.error();
     }
     return types_.real64();
@@ -5126,7 +5141,7 @@ const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const T
     if (common == nullptr || !isValueType(common) || isBlock(common)) {
         std::string message = std::string("mismatched types in ") + what + ": '" + typeName(left) + "' and '" + typeName(right) + "'";
         if (isNumeric(left) && isNumeric(right)) {
-            message += "; convert one side explicitly, for example with 'as" + capitalize(left->name) + "'";
+            message += "; convert one side explicitly, for example with " + conversionHint(right, left);
         }
         error(site, "sema.typeMismatch", message);
         return types_.error();

@@ -408,6 +408,14 @@ TEST(DriverOptions, HelpNeedsNoInput)
     EXPECT_TRUE(options.showHelp);
 }
 
+TEST(DriverOptions, HelpSaysWhatLinuxLacks)
+{
+    const std::string usage = bob::driver::driverUsage();
+    EXPECT_NE(usage.find("; --dll isn't supported for Linux yet"), std::string::npos) << usage;
+    EXPECT_NE(usage.find("(DWARF in it for Linux"), std::string::npos) << usage;
+    EXPECT_EQ(usage.find("-g aren't supported"), std::string::npos) << usage;
+}
+
 TEST(DriverOptions, DefaultOutputPath)
 {
     DriverOptions options;

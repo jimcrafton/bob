@@ -1044,6 +1044,14 @@ TEST_F(LinuxTarget, LargeFramesAreProbed)
 
 // ld.lld makes a position-independent executable from a program, the runtime's archive and libc's stub.
 // The runtime here is a stand-in with only what the program calls; the stub is an empty linker script.
+TEST_F(LinuxTarget, LinksAreNotThereYet)
+{
+    write("app.bob", "@[links: \"z\"] program app, 1.0.0\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    std::string output;
+    EXPECT_NE(buildLinux("app.bob", output), 0);
+    EXPECT_NE(output.find("'z' can't be linked: @[links:] isn't supported for --target=linux yet (roadmap LX-23); pass the library's .a file"), std::string::npos) << output;
+}
+
 TEST_F(LinuxTarget, LinksWithLdLld)
 {
     write("rt.ll", "target triple = \"x86_64-unknown-linux-gnu\"\n"

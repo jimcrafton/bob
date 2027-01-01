@@ -271,6 +271,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P33-09 ✅ | **Cycles, part 2 (R31 §2a): a warning for a stored block that holds `self`.** A block that holds `self` strongly and is stored in a field of `self`, or passed to a parameter that keeps it on an object `self` owns, with a fix-it to `@[weak] me := self`. **Done 2026-12-31**: `sema.blockHoldsSelf` (semantics.md, "Blocks that hold `self`") | RV step 5.4; L8 |
 | P33-10 ✅ | `bobc --warnings-as-errors`: every warning is an error, in the modules `--make` builds too. **Done 2026-12-30** | the user, 2026-12-30 |
 | P33-11 ✅ | The count of weak and unowned references stops at 2^23, and the object's memory stays. It had 24 bits and wrapped, so a program with 2^24 weak references to one object crashed. **Done 2026-12-30** (semantics.md, "Weak and unowned references") | found with P33-03 |
+| P33-12 ✅ | **Done 2027-01-01.** What the documentation review found in `bobc`'s messages: a private `@[deferred]` message was accepted in a `private { }` group; the hint for a distinct type named a message that doesn't exist (`as0hysAddr`), and now says `PhysAddr fromValue: n` or `value`; `--help` said `-g` isn't there for Linux; `sema.severalResults`, the error for a string in a C export, and the one for `@[links:]` on Linux named old or wrong things | the documentation review |
 
 **Done when:** each has a test, and the book's safety chapter mentions the seed and the load rule.
 

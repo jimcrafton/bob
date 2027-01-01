@@ -126,7 +126,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
         }
         return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LD6); "
+                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LX-23); "
                                                               "pass the library's .a file");
     }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {

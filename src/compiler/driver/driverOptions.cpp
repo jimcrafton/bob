@@ -553,7 +553,7 @@ const char* driverUsage()
            "  --target=<system>       windows, linux (x86-64, glibc 2.34 or later) or macos (arm64, 14.4 or later): where a\n"
            "                          hosted program runs\n"
            "                          (default: the system bobc runs on). Linux and macOS take .o and .a inputs, and write a\n"
-           "                          module as lib<name>.a; --dll and -g aren't supported for Linux yet\n"
+           "                          module as lib<name>.a; --dll isn't supported for Linux yet\n"
            "  --check-targets=<list>  only check, building nothing: the input and the modules it imports, from their source, for\n"
            "                          each system in the list (--check-targets=windows,linux), and that the versions of a\n"
            "                          module in platform/ folders offer the same\n"

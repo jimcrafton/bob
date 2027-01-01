@@ -614,7 +614,7 @@ onPress := {
 
 **Named types** (`type PhysAddr := uint64;`)
 - A named numeric, `bool` or `char` type is **distinct**. It has the base's storage and operators, but mixes only with itself: `p + q` is a `PhysAddr`, untyped literals adopt it, and assigning a `uint64` or a `VirtAddr` is `sema.typeMismatch`.
-- `p value` gives the base, and `PhysAddr fromValue: n` makes one.
+- `p value` gives the base, and `PhysAddr fromValue: n` makes one. An error about mixed numbers suggests whichever is needed, with a conversion first where the base needs one (`PhysAddr fromValue: n asUInt64`).
 - `@[alias] type Handle := uint64;` is just another name for `uint64`.
 - A named block type is always an alias (see [Blocks](#blocks-phase-3-escaping-in-phase-8)).
 - Distinct record and class types aren't supported yet.
@@ -1567,7 +1567,7 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
   - On one processor with interrupts off, a word that's already taken can never be freed, so taking it again traps (`lockReentry`).
   - `waitUntil:then:` is `sema.invalidSpinLock`: nothing can change the value while interrupts are off.
   - The field counts as protected for the inferred shareable rule. The generated `copy` copies the value under the lock.
-- **`@[deferred] msg name { … }`** (freestanding profiles only, `sema.invalidDeferred`): an instance message with no parameters and no result, not interrupt/async/extern/compile-time/private.
+- **`@[deferred] msg name { … }`** (freestanding profiles only, `sema.invalidDeferred`): an instance message with no parameters and no result, not interrupt/async/extern/compile-time/private (in a `private { }` group too).
   - **Sending it** (from a handler or anywhere) queues the receiver's work item, a 32-byte hidden field `deferred <selector>` after the class's own fields, so queuing never allocates. A second send before it runs does nothing. The item retains the object until it has run.
   - **`Interrupts runDeferred`** (freestanding only) runs everything queued, first in, first out, with interrupts on, and answers how many ran (`int64`). Work queued while it runs runs too. In a handler it's `sema.interruptUnsafe`.
   - The interrupt check doesn't follow a deferred send into its body, which runs later in normal code and may use plain fields.

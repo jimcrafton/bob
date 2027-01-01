@@ -25,7 +25,8 @@ namespace bob::sema::detail {
 
 using namespace bob::ast;
 
-std::string capitalize(const std::string& name);
+// How a number of type `from` is made a `to`, in quotes: 'asInt32', 'value', or 'PhysAddr fromValue: n'.
+std::string conversionHint(const Type* from, const Type* to);
 bool isArithmeticOperator(std::string_view op);
 bool isBitwiseOperator(std::string_view op);
 bool isComparisonOperator(std::string_view op);
@@ -236,7 +237,7 @@ private:
     void resolveClass(ClassInfo* info);
     void declareClassMembers(ClassInfo* info, const std::vector<Node*>& members);
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
-    MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
+    MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl, bool isPrivate = false);
     bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
     bool refuseReserved(const MessageDecl* decl);
     // Gives each public field that a subclass has a message for its accessor as a message, so

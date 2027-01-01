@@ -1136,7 +1136,8 @@ TEST(Semantic, Tuples)
         {"t: tuple [a: int32, int32] := self pos;\nreturn 0;", "sema.invalidTuple", ""},
         {"t: tuple [a: int32, a: int32];\nreturn 0;", "sema.invalidTuple", ""},
         {"check that: (self pos) < (self pos);\nreturn 0;", "sema.unknownMessage", "no ordering"},
-        {"return 0;", "sema.severalResults", "'return [a, b];'", "msg two -> int32 { return 1, 2; }\n"},
+        {"return 0;", "sema.severalResults", "'return [a, b];' with '-> tuple [A, B]'", "msg two -> int32 { return 1, 2; }\n"},
+        {"two := { [n: int32] return n, 2; };\nreturn 0;", "sema.severalResults", "'return [a, b];' with '-> tuple [A, B]'"},
         {"return 0;", "sema.notCType", "declare a record", "@[extern: \"C\"] msg cTuple: (t: tuple [int32, int32]) -> int32;\n"},
     };
     // A tuple of plain values is built in place: no allocation, so @[noalloc] code may use one.
@@ -2180,6 +2181,46 @@ TEST(Semantic, SubrangesCheckConstantsAndDistinctTypesDontMix)
     EXPECT_EQ(localNamed(*a, "q")->type->name, "Percent");
 }
 
+// The hint has to be code that compiles.
+TEST(Semantic, MixedNumbersSayHowToConvert)
+{
+    const std::string types = "type PhysAddr := uint64;\ntype VirtAddr := uint64;\ntype Meters := real64;\ntype Short := uint16;\ntype Page := PhysAddr;";
+    const std::string values = "u: uint64 := 5; i: int32 := 3; r: real64 := 1.5; b: uint8 := 1; q: PhysAddr := 7; v: VirtAddr := 7; m: Meters := 2.5; s: Short := 1;\n"
+                               "page: Page := 1; d: Duration := 5 seconds;\n";
+    struct Case {
+        const char* wrong;
+        const char* hint;
+        const char* right;
+    };
+    const Case cases[] = {
+        {"q := u;", "'PhysAddr fromValue: n'", "q := PhysAddr fromValue: u;"},
+        {"q := i;", "'PhysAddr fromValue: n asUInt64'", "q := PhysAddr fromValue: i asUInt64;"},
+        {"s := b;", "'Short fromValue: n'", "s := Short fromValue: b;"},
+        {"v := q;", "'VirtAddr fromValue: n value'", "v := VirtAddr fromValue: q value;"},
+        {"q := m;", "'PhysAddr fromValue: n asUInt64'", "q := PhysAddr fromValue: m asUInt64;"},
+        {"page := q;", "'Page fromValue: n'", "page := Page fromValue: q;"},
+        {"page := u;", "'Page fromValue: (PhysAddr fromValue: n)'", "page := Page fromValue: (PhysAddr fromValue: u);"},
+        {"m := r;", "'Meters fromValue: n'", "m := Meters fromValue: r;"},
+        {"d := i;", "'Duration fromValue: n'", "d := Duration fromValue: i;"},
+        {"q := 1.5;", "'PhysAddr fromValue: n asUInt64'", "q := PhysAddr fromValue: 1.5 asUInt64;"},
+        {"u := q;", "'value'", "u := q value;"},
+        {"r := m;", "'value'", "r := m value;"},
+        {"i := q;", "'asInt32'", "i := q asInt32;"},
+        {"q := q + u;", "'PhysAddr fromValue: n'", "q := q + (PhysAddr fromValue: u);"},
+        {"u := u + q;", "'value'", "u := u + q value;"},
+        {"i := u;", "'asInt32'", "i := u asInt32;"},
+        {"b := i;", "'asUInt8'", "b := i asUInt8;"},
+        {"i := 1.5;", "'asInt32'", "i := 1.5 asInt32;"},
+    };
+    for (const Case& c : cases) {
+        auto wrong = analyzeMain((values + c.wrong + "\nreturn 0;").c_str(), "", types);
+        EXPECT_TRUE(wrong->hasCode("sema.typeMismatch")) << c.wrong << wrong->text();
+        EXPECT_NE(wrong->text().find(c.hint), std::string::npos) << c.wrong << wrong->text();
+        auto right = analyzeMain((values + c.right + "\nreturn 0;").c_str(), "", types);
+        EXPECT_EQ(right->diagnostics.errorCount(), 0u) << c.right << right->text();
+    }
+}
+
 TEST(Semantic, ContainerElementTypesAreInferred)
 {
     auto a = analyzeMain("a := [1, 2];\nb: array;\nb add: \"x\";\nm := [7, 1.5];\nd: dictionary;\nd at: \"k\" put: 2.5;\n"
@@ -2840,7 +2881,9 @@ TEST(Semantic, ExternCRules)
     EXPECT_TRUE(has("a C function pointer may point anywhere, so calling it needs an unsafe region")) << a->text();
     EXPECT_TRUE(has("'missing' is a C function, which is never null")) << a->text();
     EXPECT_TRUE(has("a record's C function field must be optional")) << a->text();
-    EXPECT_TRUE(has("'s' is a string, and only a C function bob calls takes strings")) << a->text();
+    EXPECT_TRUE(has("'s' is a string, and only a C function bob calls takes strings; an exported one takes '[pointer to: uint8]?' (or uint16) "
+                    "and makes a string with 'string fromCString:' or 'fromCString:count:' ('fromUtf16:')"))
+        << a->text();
     EXPECT_TRUE(has("pass the slice's pointer and count separately")) << a->text();
     EXPECT_TRUE(has("a C function takes C types, not 'string'")) << a->text();
     EXPECT_TRUE(has("takes the calling convention \"C\"")) << a->text();
@@ -3340,6 +3383,8 @@ TEST(Semantic, BoundInterruptHandlers)
         {"class Bad { private { @[spinLock] n: Keys; } msg go { n waitUntil: { [v] v.count > 0 } then: { [v] }; } }", "", "sema.invalidSpinLock",
          "while 'waitUntil:' waits"},
         {"class Bad { @[deferred] msg later: (n: int32) { } }", "", "sema.invalidDeferred", "takes no arguments and answers nothing"},
+        {"class Bad { private { @[deferred] msg later { } } }", "", "sema.invalidDeferred", "compile-time code or private"},
+        {"class Bad { @[deferred, private] msg later { } }", "", "sema.invalidDeferred", "compile-time code or private"},
         {"class Bad { @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { n := Interrupts runDeferred; } }", "", "sema.interruptUnsafe",
          "runs deferred work, which belongs in normal code"},
         {"class Bad { private { @[spinLock] n: Keys; } msg peek -> uint64 { return n.count; } }", "", "sema.mutexOutsideUse",
