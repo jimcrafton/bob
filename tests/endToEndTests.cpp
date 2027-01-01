@@ -952,6 +952,15 @@ protected:
             }
         });
     }
+    // By the name `target` gives it: readWork's are this system's, so its `app.obj` is `app.o` here but on Windows.
+    std::string readObject(bob::TargetSystem target, const std::string& stem)
+    {
+        llvm::SmallString<260> path(workDir_);
+        llvm::sys::path::append(path, stem + bob::objectExtension(target));
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> object = llvm::MemoryBuffer::getFile(path, false, false, true);
+        EXPECT_TRUE(static_cast<bool>(object)) << std::string(path);
+        return object ? std::string((*object)->getBuffer()) : std::string();
+    }
     int buildLinux(const std::string& name, std::string& output, const std::function<void(bob::driver::DriverOptions&)>& configure = {})
     {
         return buildFor(bob::TargetSystem::linuxGnu, name, output, configure);
@@ -1009,7 +1018,7 @@ TEST_F(LinuxTarget, LargeFramesAreProbed)
     write("small.ll", "declare void @use(ptr)\ndefine void @small() {\n  %room = alloca [256 x i8], align 16\n"
                       "  call void @use(ptr %room)\n  ret void\n}\n");
     const std::string x64Probe("\x48\xC7\x04\x24\0\0\0\0", 8);   // movq $0, (%rsp)
-    const std::string arm64Probe("\xFF\x03\0\xF9", 4);          // str xzr, [sp]
+    const std::string arm64Probe("\xFF\x03\x40\xF9", 4);       // ldr xzr, [sp]
     std::string error;
     const bool hasArm64 = !bob::driver::targetDataLayout(bob::TargetSystem::macos, error).empty();
     for (int level : {0, 2}) {
@@ -1020,7 +1029,7 @@ TEST_F(LinuxTarget, LargeFramesAreProbed)
                 options.optLevel = level;
             });
             EXPECT_EQ(code, 0) << output;
-            return readWork((name + bob::objectExtension(target)).c_str());
+            return readObject(target, name);
         };
         EXPECT_NE(objectOf(bob::TargetSystem::linuxGnu, "large").find(x64Probe), std::string::npos);
         EXPECT_EQ(objectOf(bob::TargetSystem::linuxGnu, "small").find(x64Probe), std::string::npos);
@@ -1586,6 +1595,15 @@ TEST_F(LinuxTarget, UnusedSidesHaveNoCode)
                      "        n := if Target isUnix { unsafe (self onlyOnLinux: 3) } else { unsafe (self onlyOnWindows: 3) };\n"
                      "        return n + self pick;\n"
                      "    }\n}\n");
+    // Loading a library shares bobrt.dll, which bobc looks for even with -c. Only a build on Windows has one.
+    const bool needsRuntimeDll = bob::hostSystem != TargetSystem::windows;
+    if (needsRuntimeDll) {
+        llvm::SmallString<260> path(workDir_);
+        llvm::sys::path::append(path, "bobrt.dll");
+        std::error_code error;
+        llvm::raw_fd_ostream file(path, error);
+        ASSERT_FALSE(error) << error.message();
+    }
     for (TargetSystem target : {TargetSystem::windows, TargetSystem::linuxGnu}) {
         const bool isWindows = target == TargetSystem::windows;
         for (int level : {0, 2}) {
@@ -1595,10 +1613,13 @@ TEST_F(LinuxTarget, UnusedSidesHaveNoCode)
                                    options.compileOnly = true;
                                    options.optLevel = level;
                                    options.explainDispatch = level == 0;
+                                   if (isWindows && needsRuntimeDll) {
+                                       options.runtimeDir = std::string(workDir_);
+                                   }
                                }),
                       0)
                 << output;
-            const std::string object = readWork((std::string("app") + bob::objectExtension(target)).c_str());
+            const std::string object = readObject(target, "app");
             const auto has = [&](const char* name) { return object.find(name) != std::string::npos; };
             EXPECT_EQ(has("onlyOnWindows"), isWindows) << level;
             EXPECT_EQ(has("onlyOnLinux"), !isWindows) << level;

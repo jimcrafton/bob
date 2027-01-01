@@ -35,10 +35,15 @@ uint64_t stackPointer(const void* context)
 #endif
 }
 
-// By `kill` or `raise`, not by an instruction. macOS's SI_USER is a large number, Linux's is 0.
+// By `kill` or `raise`, not by an instruction. macOS gives both the same code, but one that's sent has no address.
+// A fault at address 0 looks like one that's sent there, and ends the program with the same signal.
 bool wasSent(const siginfo_t* signal)
 {
-    return signal->si_code <= 0 || signal->si_code == SI_USER;
+#ifdef __APPLE__
+    return signal->si_addr == nullptr;
+#else
+    return signal->si_code <= 0;
+#endif
 }
 
 // Code touches each page of its frame as it takes it, so the page that isn't there is where the stack pointer is.

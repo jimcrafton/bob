@@ -18,7 +18,7 @@ if [ "$(uname)" = Darwin ]; then
     export compile="-isysroot $(xcrun --show-sdk-path) -mmacosx-version-min=14.4"
     # As bobc links (driver/linker.cpp, buildMachOArguments).
     export link="$compile -Wl,-alias,_bobRuntimeTrap,_bobCompilerDiagnostic"
-    versions="tests/programs/runMacos tests/programs/runLinux" skipped="hardware trapInterruptBound"   # x86-64
+    versions="tests/programs/runMacos tests/programs/runLinux" skipped="hardware trapInterruptBound procFiles"   # x86-64, and /proc
 else
     export system=linux BOBC=${BOBC:-out/build/x64-release/bin/bobc.exe} CLANG=${CLANG:-clang++} compile= link=
     export OPT=${OPT:-$(wslpath "$(llvmOf out/build/x64-release)")/bin/opt.exe}
