@@ -208,27 +208,69 @@ int64_t platformReadInput(uint8_t* bytes, uint64_t count)
     return got > 0 ? got : 0;
 }
 
-// `name` in the program's folder, when there is such a file: where Windows looks first for a name without a folder.
-bool besideProgram(const char* name, char* path)
+// Writes `parts` one after the other. False if there's no room.
+template <size_t count>
+bool joined(const char* const (&parts)[count], char (&path)[PATH_MAX])
 {
-    const char* program = _dyld_get_image_name(0);
-    uint64_t folder = 0;
-    for (uint64_t i = 0; program[i] != '\0'; ++i) {
-        folder = program[i] == '/' ? i + 1 : folder;
-    }
-    uint64_t count = 0;
-    for (; name[count] != '\0'; ++count) {
-        if (name[count] == '/' || folder + count + 1 >= PATH_MAX) {
-            return false;
+    uint64_t length = 0;
+    for (const char* part : parts) {
+        for (; *part != '\0'; ++part) {
+            if (length + 1 >= PATH_MAX) {
+                return false;
+            }
+            path[length++] = *part;
         }
-        path[folder + count] = name[count];
     }
-    for (uint64_t i = 0; i < folder; ++i) {
-        path[i] = program[i];
-    }
-    path[folder + count] = '\0';
+    path[length] = '\0';
+    return true;
+}
+
+// The system's own libraries are only in dyld's cache, without a file.
+bool isLibraryThere(const char* path)
+{
     struct stat about;
-    return stat(path, &about) == 0;
+    return (stat(path, &about) == 0 && S_ISREG(about.st_mode)) || _dyld_shared_cache_contains_path(path);
+}
+
+// Whether `path` ends with `/` and `name`.
+bool isNamed(const char* path, const char* name)
+{
+    const char* last = path;
+    for (const char* each = path; *each != '\0'; ++each) {
+        last = *each == '/' ? each + 1 : last;
+    }
+    uint64_t i = 0;
+    while (name[i] != '\0' && last[i] == name[i]) {
+        ++i;
+    }
+    return name[i] == last[i];
+}
+
+// Where the library of a name without a folder is (P33-07). Not for dyld to look for: it would also take one in the
+// current folder, where others may put files.
+bool findLibrary(const char* name, char (&path)[PATH_MAX])
+{
+    char folder[PATH_MAX];   // the program's, with the `/`. dyld has made the path a full one, without symbolic links
+    if (!joined({_dyld_get_image_name(0)}, folder)) {
+        return false;
+    }
+    uint64_t length = 0;
+    for (uint64_t i = 0; folder[i] != '\0'; ++i) {
+        length = folder[i] == '/' ? i + 1 : length;
+    }
+    folder[length] = '\0';
+    if ((joined({folder, name}, path) && isLibraryThere(path)) || (joined({"/usr/lib/", name}, path) && isLibraryThere(path)) ||
+        (joined({"/System/Library/Frameworks/", name, ".framework/", name}, path) && isLibraryThere(path))) {
+        return true;
+    }
+    // One that's loaded already, from anywhere.
+    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
+        const char* image = _dyld_get_image_name(i);
+        if (image != nullptr && isNamed(image, name)) {
+            return joined({image}, path);
+        }
+    }
+    return false;
 }
 
 // Everything it needs is loaded and found now, or it fails now. dyld says why only as text. Answers what a bob library
@@ -240,8 +282,16 @@ void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* erro
         fail(error, IoError::notFound);
         return nullptr;
     }
-    char beside[PATH_MAX];
-    const char* file = besideProgram(name, beside) ? beside : name;
+    bool hasFolder = false;
+    for (const char* each = name; *each != '\0'; ++each) {
+        hasFolder = hasFolder || *each == '/';
+    }
+    char found[PATH_MAX];
+    if (!hasFolder && !findLibrary(name, found)) {
+        fail(error, IoError::notFound);
+        return nullptr;
+    }
+    const char* file = hasFolder ? name : found;
     void* library = dlopen(file, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
     if (library == nullptr) {
         // It, or a library it needs, is missing or another version. dyld also names places that it tried in vain, so

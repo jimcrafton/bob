@@ -10,7 +10,7 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1345
 exports:
   - targets:     [ arm64-macos ]
-    symbols:     [ __dyld_get_image_name, ___chkstk_darwin, ___cxa_atexit, ___error, __exit, _arc4random_buf, _bzero, _clock_gettime, _close, _dladdr, _dlerror,
+    symbols:     [ __dyld_get_image_name, __dyld_image_count, __dyld_shared_cache_contains_path, ___chkstk_darwin, ___cxa_atexit, ___error, __exit, _arc4random_buf, _bzero, _clock_gettime, _close, _dladdr, _dlerror,
                    _dlopen, _dlsym, _exit, _fstat, _getenv, _getpid, _lseek, _memset_pattern16, _mmap, _munmap, _open,
                    _os_sync_wait_on_address, _os_sync_wait_on_address_with_timeout, _os_sync_wake_by_address_all,
                    _os_sync_wake_by_address_any, _pthread_attr_destroy, _pthread_attr_init,

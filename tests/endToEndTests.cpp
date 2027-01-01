@@ -4999,6 +4999,73 @@ TEST_F(MacosLibraries, PluginsAreFoundBesideTheProgram)
     EXPECT_EQ(runExe(workPath("libs") + "/linked").exitCode, 0);
 }
 
+// A bare name is a library beside the program or one of the system's (P33-07): not one in the current folder or in
+// dyld's variables, where others may put files. That goes for the bob libraries it needs too.
+TEST_F(MacosLibraries, BareNamesArentLookedForEverywhere)
+{
+    write("base.bob", "lib base, 1.0.0\n{\n    interface { msg one -> int32 { return 1; } }\n}\n");
+    write("mid.bob", "lib mid, 1.0.0\nimport base;\n{\n    interface { msg two -> int32 { return base one + 1; } }\n}\n");
+    write("alone.bob", "lib alone, 1.0.0\n{\n    interface { msg one -> int32 { return 1; } }\n}\n");
+    // How the last of its arguments loads.
+    write("host.bob", "program host, 1.0.0\n{\n    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n        result := 3;\n"
+                      "        for i in 0 to: args count - 1 {\n            result := 0;\n"
+                      "            Library load: (args at: i) ifFailed { [e] result := if e = IoError notFound { 1 } else { 2 }; };\n        }\n"
+                      "        return result;\n    }\n}\n");
+    for (const char* library : {"base.bob", "mid.bob", "alone.bob"}) {
+        ASSERT_NO_FATAL_FAILURE(buildAs(library, true, true));
+    }
+    ASSERT_NO_FATAL_FAILURE(buildAs("host.bob", false, false));
+
+    // The programs this process starts inherit its current folder.
+    struct Surroundings {
+        std::filesystem::path directory = std::filesystem::current_path();
+
+        ~Surroundings() { std::filesystem::current_path(directory); }
+    } before;
+    const std::filesystem::path beside = std::filesystem::path(std::string(workDir_));
+    const std::filesystem::path current = beside / "current";
+    const std::filesystem::path listed = beside / "listed";
+    std::filesystem::create_directories(current / "sub");
+    std::filesystem::create_directories(listed);
+    std::filesystem::current_path(current);
+    const std::string host = workPath("host.exe");
+    auto load = [&](const std::vector<std::string>& names, const std::vector<std::string>& variables = {}) {
+        std::vector<llvm::StringRef> args = {host};
+        args.insert(args.end(), names.begin(), names.end());
+        const std::vector<llvm::StringRef> environment(variables.begin(), variables.end());
+        std::string error;
+        return llvm::sys::ExecuteAndWait(host, args, environment, {}, 30, 0, &error);
+    };
+    enum { loaded = 0, notFound = 1 };
+    EXPECT_EQ(load({"libalone.dylib"}), loaded);
+    EXPECT_EQ(load({"libmid.dylib"}), loaded);
+    EXPECT_EQ(load({"libz.dylib"}), loaded);
+    EXPECT_EQ(load({"CoreFoundation"}), loaded);
+    EXPECT_EQ(load({"libnothing.dylib"}), notFound);
+    EXPECT_EQ(load({"alone"}), notFound) << "nothing is added to a name";
+    EXPECT_EQ(load({"current"}), notFound) << "a folder isn't a library";
+
+    std::filesystem::rename(beside / "libbase.dylib", current / "libbase.dylib");
+    EXPECT_EQ(load({"libmid.dylib"}), notFound) << "it needs libbase.dylib";
+
+    // Only the one beside the program could load.
+    write("current/libalone.dylib", "not a library");
+    EXPECT_EQ(load({"libalone.dylib"}), loaded);
+    std::filesystem::copy_file(beside / "libalone.dylib", listed / "libalone.dylib");
+    std::filesystem::rename(beside / "libalone.dylib", current / "libalone.dylib");
+    EXPECT_EQ(load({"libalone.dylib"}), notFound);
+    EXPECT_EQ(load({"libalone.dylib"}, {"DYLD_LIBRARY_PATH=" + listed.string()}), notFound);
+    EXPECT_EQ(load({"libalone.dylib"}, {"DYLD_FALLBACK_LIBRARY_PATH=" + listed.string()}), notFound);
+
+    // A name with a folder is taken as macOS takes it.
+    std::filesystem::copy_file(current / "libalone.dylib", current / "sub" / "libalone.dylib");
+    EXPECT_EQ(load({"./libalone.dylib"}), loaded);
+    EXPECT_EQ(load({"sub/libalone.dylib"}), loaded);
+    EXPECT_EQ(load({(listed / "libalone.dylib").string()}), loaded);
+    EXPECT_EQ(load({"sub/libnothing.dylib"}), notFound);
+    EXPECT_EQ(load({(listed / "libalone.dylib").string(), "libalone.dylib"}), loaded) << "it's loaded already";
+}
+
 // A module linked into a library stays inside it; the library's own unit and its C functions are exported.
 TEST_F(MacosLibraries, ExportsOnlyItsOwnUnit)
 {
