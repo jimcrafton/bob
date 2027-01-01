@@ -26,8 +26,9 @@ Decided 2026-12-30. One task at a time; stop and report after each.
 
 TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, and TG-01, TG-02, TG-04, TG-06 and TG-07 are done.
 
-1. **LX-13 and LX-14**: the rest of step 4 of the Linux port, C signatures. LX-12 is done. `@[links:]` on Linux waits for the user's decision LD6 and has no task.
-2. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+1. **LX-13 and LX-14**: the rest of step 4 of the Linux port, C signatures. LX-12 is done.
+2. **LX-23**: `@[links:]` on Linux, by the one rule of LD6 (decided 2027-01-01, `design.md` §11.7). TG-08, `.def` files for Linux and macOS, comes later and has no place in the order yet.
+3. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
 
 ## Rules that came up in conversation
 `CLAUDE.md` has the main ones. **It isn't in git**, so a fresh clone lacks it. Neither are `.claude/`, `.codetools/` and `.mcp.json`, which belong to each machine. Besides what it says:

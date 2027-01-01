@@ -116,6 +116,7 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 - **LX-12** ✅ (2026-12-31) Classification and register counting, extension of small integers, `byval`.
 - **LX-13** Refuse bit-field records (§3.5).
 - **LX-14** A generated test: random record shapes and signatures, bob on one side and C built with clang on the other, in both directions, checking every field.
+- **LX-23** `@[links:]`, found by the one rule of LD6 (§5). Added 2027-01-01.
 - **Done when:** 10,000 generated signatures agree. Until then, a record by value in a Linux C signature is `sema.unsupported`, so nobody gets a wrong answer meanwhile.
 
 ### Step 5 — `bobc` on Linux (M)
@@ -148,7 +149,7 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 | LD3 | How does one program support both systems? | A module per system with the same interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on the built-in `Target`. No `#if`. Details: `bob-proposal-target-and-build-options.md` |
 | LD4 | What do Windows-only features do on Linux? | COM apartments: a compile error, but only in code the target keeps (`bob-proposal-target-and-build-options.md` §4.2). `nativeHandle` answers the `pthread_t`. `realtime` priority usually needs special rights on Linux: trap or ignore? I'd trap, as other bad options do |
 | LD5 | Imported compile-time messages when cross-compiling? | A clear error at first. Later, `--make` also builds the module for the machine `bobc` runs on |
-| LD6 | How are C libraries found? | `links: "wayland-client"` means `libwayland-client.so`. On Linux, the system's folders; from Windows, only folders given to `bobc` |
+| LD6 | How are C libraries found? | **Decided (user, 2027-01-01):** by the same rule for every target, on every machine: the source's folder or the imported module's own, `--module-path=`, `--sdk-lib-path=`, then the target system's own libraries if this machine has them. `links: "wayland-client"` means `libwayland-client.so`, then `.a` |
 
 LD2 and LD4 are needed by step 3, LD5 by step 1. LD3 and LD6 can wait for step 4. `Target`'s Linux values (TG-06) go with LX-03 in step 1.
 

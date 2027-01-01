@@ -1820,7 +1820,13 @@ The plan is `bob-proposal-linux-port.md`. Its decisions, as the user took them:
   - `nativeHandle` answers the thread's `pthread_t`. To keep it valid as long as a Windows `HANDLE` would be, the runtime keeps each `startOnNewThread` thread joinable and joins it only when the task's last reference and every `NativeThread` from `duplicateNativeHandle` have gone. A `NativeThread` holds the same `pthread_t`; closing it does nothing else. **Built 2026-12-29 (LX-08)**, with `pthread_detach` in place of a join: it frees an ended thread just the same, and never waits for a running one.
   - Priorities: `idle` is `SCHED_IDLE`, `low` nice +10, `normal` unchanged, `high` nice −10, `realtime` `SCHED_FIFO`. A priority the system refuses (usually `high` and `realtime` without `CAP_SYS_NICE` or a raised `RLIMIT_NICE`) traps, as other bad options do (D13).
 - **LD5 [Decided 2026-12-28, user]:** compile-time code from imported modules when cross-compiling. Compile-time code runs on the machine `bobc` runs on, and a module built for the other system can't be loaded into its JIT. Importing such a module is allowed; it's an error, `compiletime.otherTarget`, only when compile-time evaluation reaches code from it, reported at the constant, expression or block that needed it (as an imported bob DLL's code already stands in as stubs). `sema.otherTarget` stays the error for importing a module built for the wrong system for the program itself. Later, not in steps 0–4: `--make` also builds such a module for the host and the JIT loads that copy (roadmap §4).
-- **LD6** waits for step 4 (`bob-proposal-linux-port.md` §5).
+- **LD6 [Decided 2027-01-01, user]:** `@[links: "x"]` is found by one rule for every target, whatever machine `bobc` runs on. It looks in:
+  1. the source's folder, or the imported module's own
+  2. the `--module-path=` folders
+  3. `--sdk-lib-path=`
+  4. the target system's own libraries, if this machine has them
+
+  Only the file's name belongs to the system: `x.lib` on Windows; `libx.tbd`, `.dylib` or `.a` on macOS; `libx.so` or `.a` on Linux. So nothing is special about building for Linux from Windows: that machine just has no Linux libraries of its own. Windows and macOS work this way already; Linux is LX-23. `.def` files, which only Windows has today, are to work for all three (TG-08).
 
 ## 12. Phased plan
 

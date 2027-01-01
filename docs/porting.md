@@ -28,7 +28,7 @@ flowchart LR
 | 1. Linux programs made on Windows | LX-03 to LX-06 | ✅ |
 | 2. Files, console input, clocks | LX-07 | ✅ |
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
-| 4. C calls: records by value, small integers | LX-12 to LX-14 | LX-12 ✅, LX-13 **next** |
+| 4. C calls: records by value, small integers, `@[links:]` | LX-12 to LX-14, LX-23 | LX-12 ✅, LX-13 **next** |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
 | 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | ✅ LX-20, DWARF for freestanding programs, was tried and not built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)) |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |

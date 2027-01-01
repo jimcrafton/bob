@@ -427,6 +427,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 4 (M–L) ✅ | LX-12 | **Done 2026-12-31** (`cPassingSystemV`, semantics.md "ABI"). Records GCC and clang pass differently are refused. Tried with a copy of `cSignatureTests`: 40,000 signatures agree, 10,000 each with GCC and clang, without AVX and with it. Keeping that test is LX-14, whose generator has to leave those records out. System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5). Then add what `runLinux/externC.bob` leaves out, and take `payloadEnumsManaged` off `notOnLinuxYet` |
 | 4 | LX-13 | Refuse records with bit-fields in a Linux C signature, by value or through a pointer |
 | 4 | LX-14 | A generated test of random record shapes and signatures, bob and clang-built C, both directions. **Done when:** 10,000 generated signatures agree; a record by value in a Linux C signature was to be `sema.unsupported` until then, but 40,000 agreed when LX-12 was built, so it's allowed already |
+| 4 (S) | LX-23 | `@[links:]` on Linux, by LD6's one rule: `libx.so`, then `libx.a`, in the same folders and order as on Windows and macOS, and last the system's own library folders if this machine has them. `resolveLinks` (`driver/driver.cpp`) has the search already. Like macOS, only a program looks. **Done when:** a program links a C library named in its own `@[links:]` and one named by an imported module, built on Windows from a given folder; a missing library's error lists where it looked; `building.md`, `porting.md` and `semantics.md` say so |
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
 | 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
 | 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |
@@ -461,6 +462,7 @@ From `bob-proposal-target-and-build-options.md`. All its decisions are made: TD2
 | TG-05 | `buildOption`, `--option=`, `--list-options` | With TG-01 to TG-04 |
 | TG-06 ✅ | `sema.notOnTarget` for Windows-only features on the other systems. **Done 2026-12-31** for Linux and macOS: `ThreadOptions apartment:` is the only one (semantics.md "Thread options"). `Target`'s Linux and macOS values came with TG-01. It was planned with LX-03, which is built without it | After TG-01 and TG-02 |
 | TG-07 ✅ | `--check-targets=`, comparing the versions of each platform module by the rule of TD6, and run by `tools/check.py`. **Done 2026-12-31** (semantics.md "Checking for several systems"; `versionCompare.cpp`, `driver/targetCheck.cpp`). With it, a crash fixed: compile-time code that made an object of a module's class when compiling for another system | After TG-06 |
+| TG-08 | `.def` files for Linux and macOS, so a binding carries its own list of symbols and builds for any system on any machine, without that system's development packages. Today `bobc` makes an import library from `x.def` on Windows only. It would make a small stand-in `.so` or `.tbd` from it, as the ones for libc and libSystem. To design first: where the file gives the library's run-time name (`libwayland-client.so.0`), and symbol versions on Linux. Not tried yet | After LX-23 |
 
 ### Debugging (DBG)
 Steps 2 to 8 of `bob-proposal-debugging.md` §7, as DBG-2 to DBG-8. Step 1 is built (P12-38, P12-40).
@@ -543,7 +545,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | LD3 | One program for both systems | LX-12 | **Decided 2026-12-28** (user, revised): a module per system in `platform/windows/` and `platform/linux/`; for a few lines an ordinary `if` or `case` on the built-in `Target`; no `#if`. `Target`, the folder search and build options come from main (`bob-proposal-target-and-build-options.md`, TG-01 to TG-05), not this branch |
 | LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user, revised): a Windows-only feature such as `apartment:` is `sema.notOnTarget` on Linux, later only in code the target keeps, with every "not on this target" error sent through one function (TG-02, TG-06); `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
 | LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
-| LD6 | Finding C libraries | `@[links:]` on Linux, which no task has yet | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
+| LD6 | Finding C libraries | LX-23 | **Decided 2027-01-01** (user): one rule for every target, whatever machine `bobc` runs on. `links: "x"` is looked for in the source's folder (or the imported module's own), `--module-path=`, `--sdk-lib-path=`, then the target system's own libraries if this machine has them. Only the file name differs: `x.lib`, `libx.tbd`/`.dylib`/`.a`, `libx.so`/`.a`. `.def` files for Linux and macOS are TG-08 |
 
 **From phase 31 on**, all open:
 
@@ -559,7 +561,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | 44 | L2, L7, L5 with L3, L9 | RV §2 |
 | CS | What `--jobs=` means with threads in one unit; the everyday pipeline | R31 §3 C |
 
-The Linux port's decisions, LD1 to LD6, are in the table above; only LD6 is open.
+The Linux port's decisions, LD1 to LD6, are in the table above, all decided.
 
 ## 4. Not scheduled (backlog)
 - **A back end of bob's own for `-O0`** (R31 §3 C, "Parked"), as Zig, Go and Jai have. It would translate from phase 48's representation and might make `-O0` 5 to 10 times faster, but it's a large project. Look again after phase 48, if CS-04 and CS-05 aren't enough.
