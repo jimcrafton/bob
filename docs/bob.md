@@ -977,7 +977,7 @@ record Flags {
     @[bits: 7] count: uint32;      # bits 3-9
 }
 ```
-Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `unsafe`. Bit-fields follow MSVC's layout, and writing one changes only its bits.
+Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `unsafe`. Bit-fields follow MSVC's layout on every system, so a record with them can't be passed to C on Linux or macOS. Writing one changes only its bits.
 
 ### Does bob have SIMD vectors?
 Yes, four types of real lanes, written as values with ordinary operators instead of intrinsics:

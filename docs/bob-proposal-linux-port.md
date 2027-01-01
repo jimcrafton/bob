@@ -83,7 +83,7 @@ Windows: 1, 2, 4 or 8 bytes in one register, anything else by reference. Linux:
 
 Also here: sign or zero extension for 8- and 16-bit integers, and unions, where a half shared by an integer and a real counts as integer.
 
-**Bit-fields:** until Linux layout rules are built, refuse a record with bit-fields in a Linux C signature, by value or through a pointer.
+**Bit-fields:** a record with bit-fields in a Linux C signature is refused, by value or through a pointer. *(Built in LX-13. Linux's layout rules aren't planned.)*
 
 ## 4. Steps
 Sizes: S is a day or less, M a few days, L a week or more. IDs are for the tracker.
@@ -114,7 +114,7 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 
 ### Step 4 — C functions (M–L)
 - **LX-12** ✅ (2026-12-31) Classification and register counting, extension of small integers, `byval`.
-- **LX-13** Refuse bit-field records (§3.5).
+- **LX-13** ✅ (2027-01-01) Refuse bit-field records (§3.5).
 - **LX-14** A generated test: random record shapes and signatures, bob on one side and C built with clang on the other, in both directions, checking every field.
 - **LX-23** `@[links:]`, found by the one rule of LD6 (§5). Added 2027-01-01.
 - **Done when:** 10,000 generated signatures agree. Until then, a record by value in a Linux C signature is `sema.unsupported`, so nobody gets a wrong answer meanwhile.

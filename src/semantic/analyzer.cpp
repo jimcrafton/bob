@@ -2743,33 +2743,37 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
 
 namespace {
 
-// Whether C code given a `type` can reach a record with bit-fields, which Linux and macOS lay out in another way.
-bool reachesBitFields(const Type* type, std::set<const RecordInfo*>& seen)
+// A record with bit-fields that C code given a `type` can reach, or null. bob has MSVC's layout for them everywhere,
+// which isn't C's on Linux and macOS.
+const Type* reachedBitFields(const Type* type, std::set<const RecordInfo*>& seen)
 {
     type = canonical(type);
     if (type == nullptr) {
-        return false;
+        return nullptr;
     }
     if (type->kind == TypeKind::pointer || type->kind == TypeKind::optional || type->kind == TypeKind::fixedArray) {
-        return reachesBitFields(type->inner, seen);
+        return reachedBitFields(type->inner, seen);
     }
     if (type->kind == TypeKind::payloadEnum) {
         for (const auto& member : type->enumInfo->members) {
-            if (reachesBitFields(member.payload, seen)) {
-                return true;
+            if (const Type* found = reachedBitFields(member.payload, seen)) {
+                return found;
             }
         }
-        return false;
+        return nullptr;
     }
     if (type->kind != TypeKind::record || !seen.insert(type->record).second) {
-        return false;
+        return nullptr;
     }
     for (const FieldInfo& field : type->record->fields) {
-        if (field.bitWidth != 0 || reachesBitFields(field.type, seen)) {
-            return true;
+        if (field.bitWidth != 0) {
+            return type;
+        }
+        if (const Type* found = reachedBitFields(field.type, seen)) {
+            return found;
         }
     }
-    return false;
+    return nullptr;
 }
 
 }
@@ -2862,25 +2866,19 @@ void Analyzer::checkCTypes()
     for (const CTypeUse& use : cTypeUses_) {
         const Type* passed = canonical(use.type);
         std::set<const RecordInfo*> seen;
-        const bool hasBitFields = reachesBitFields(passed, seen);
         std::string problem;
-        bool unfinished = false;
         if (passed->kind == TypeKind::record && sizeOf(passed) == 0) {
             problem = std::string("', an empty record, can't be in a C function's signature on ") + targetName(*options_.target);
         }
+        else if (const Type* flags = reachedBitFields(passed, seen)) {
+            problem = std::string("' can't be in a C function's signature on ") + targetName(*options_.target) + ": C can lay out the bit-fields of '" +
+                      typeName(flags) + "' in another way there; use an integer and its bits";
+        }
         else if (*options_.target == TargetSystem::macos) {
-            if (hasBitFields) {
-                problem = "', a record with bit-fields, can't be in a C function's signature on macos: C lays bit-fields out in another way there; "
-                          "use an integer and its bits";
-            }
-            else if (use.isVariadic && holdsVector(passed)) {
+            if (use.isVariadic && holdsVector(passed)) {
                 // clang (23.1, and Apple's 21) writes these at another place than its va_arg reads.
                 problem = "', a record with vectors, can't be a variadic argument on macos: C compilers there don't agree on where it goes; pass a pointer to it";
             }
-        }
-        else if (hasBitFields) {
-            unfinished = true;
-            problem = "', a record with bit-fields";
         }
         else if (isDisputedUnion(passed, static_cast<uint64_t>(options_.processor.vectorSize))) {
             problem = "', a union of a vector and a larger array, can't be in a C function's signature on linux for a processor with AVX: "
@@ -2893,12 +2891,7 @@ void Analyzer::checkCTypes()
         if (problem.empty() || !reported.insert({static_cast<uint32_t>(use.range.begin), use.range.copy}).second) {
             continue;
         }
-        if (!unfinished) {
-            error(use.range, "sema.unsupported", "'" + typeName(use.type) + problem);
-        }
-        else {
-            unsupported(use.range, "'" + typeName(use.type) + problem + " in a C function's signature on " + targetName(*options_.target) + ",", "step 4 of the Linux port");
-        }
+        error(use.range, "sema.unsupported", "'" + typeName(use.type) + problem);
     }
 }
 

@@ -1269,15 +1269,16 @@ TEST_F(LinuxTarget, CSignaturesAreSystemV)
 // What bob doesn't pass as C does there, or what C compilers there don't pass alike.
 TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
 {
-    auto compiles = [&](bob::TargetSystem target, const std::string& signature, std::string& output, const char* cpu = "baseline") {
+    auto compiles = [&](bob::TargetSystem target, const std::string& signature, std::string& output, const char* cpu, bool inClass) {
         write("app.bob", "program app, 1.0.0\n{\n    record Pair { a: int64; b: int64; }\n    record Nothing { }\n"
-                         "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n"
+                         "    record Flags { @[bits: 3] low: uint32; @[bits: 5] high: uint32; }\n    record Holder { n: int32; flags: Flags; }\n"
+                         "    record Link { next: [pointer to: Link]?; flags: [pointer to: Flags]?; }\n    enum Either { none; flags: Flags; }\n"
                          "    @[packed] record Odd { b: uint16; a: uint8; }\n    record Odds { all: array of: Odd by: [0 to: 1]; x: real32; }\n"
                          "    record Raised { @[align: 8] n: int32; }\n    @[packed] record Lowered { x: int32; y: Raised; }\n"
                          "    @[packed] record Uneven { a: uint8; b: uint16; }\n    record Unevens { all: array of: Uneven by: [0 to: 1]; }\n"
                          "    record Lanes { v: real32x4; }\n    record TwoLanes { v: array of: real32x4 by: [0 to: 1]; }\n"
                          "    @[union] record Row { one: real32x4; both: array of: real32x4 by: [0 to: 1]; }\n    record Rows { row: Row; }\n"
-                         "    class C { @[extern: \"C\"" + signature + " }\n"
+                         "    " + std::string(inClass ? "class C { " : "") + "@[extern: \"C\"" + signature + std::string(inClass ? " }\n" : "\n") +
                          "    msg main: (args: array) -> int32 { return 0; }\n}\n");
         return buildFor(target, "app.bob", output, [&](bob::driver::DriverOptions& options) {
                    options.compileOnly = true;
@@ -1285,26 +1286,36 @@ TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
                }) == 0;
     };
     std::string output;
-    for (const auto& [signature, message, cpu] : {std::tuple{"] msg f: (p: pointer to: Flags);", "a record with bit-fields", "baseline"},
-                                                  std::tuple{"] msg f: (p: Flags);", "'Flags', a record with bit-fields", "baseline"},
-                                                  std::tuple{"] msg f: (g: cFunction { Flags -> int32 });", "'Flags', a record with bit-fields", "baseline"},
+    for (const auto& [signature, message, cpu] : {std::tuple{"] msg f: (p: Flags);", "'Flags' can't be in a C function's signature on linux: C can lay out the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f: (p: pointer to: Flags);", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f -> [pointer to: Flags]?;", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f -> Holder;", "'Holder' can't be in a C function's signature on linux: C can lay out the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f: (p: pointer to: Link);", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f: (e: Either);", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f: (p: Flags) -> int32 { return 0; }", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{", variadic: 1] msg f: (n: int32) p: (Flags);", "the bit-fields of 'Flags'", "baseline"},
+                                                  std::tuple{"] msg f: (g: cFunction { Flags -> int32 });", "the bit-fields of 'Flags'", "baseline"},
                                                   std::tuple{"] msg f: (p: Nothing);", "'Nothing', an empty record", "baseline"},
                                                   std::tuple{"] msg f: (p: Odds);", "'Odds', a record with unaligned parts", "baseline"},
                                                   std::tuple{"] msg f -> Lowered;", "'Lowered', a record with unaligned parts", "baseline"},
                                                   std::tuple{"] msg f: (p: Row);", "'Row', a union of a vector and a larger array", "v3"},
                                                   std::tuple{", variadic: 1] msg f: (n: int32) p: (Rows);", "'Rows', a union of a vector", "v3"}}) {
-        EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu)) << signature;
-        EXPECT_NE(output.find(message), std::string::npos) << signature << output;
-        EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+        // On the program too: its messages are read before the records have their fields.
+        for (const bool inClass : {true, false}) {
+            EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu, inClass)) << signature;
+            EXPECT_NE(output.find(message), std::string::npos) << signature << output;
+            EXPECT_NE(output.find("[sema.unsupported]"), std::string::npos) << signature << output;
+            EXPECT_NE(output.find("1 error\n"), std::string::npos) << signature << output;
+        }
         if (std::string(signature).find("Nothing") == std::string::npos) {
-            EXPECT_TRUE(compiles(bob::TargetSystem::windows, signature, output, cpu)) << signature << output;
+            EXPECT_TRUE(compiles(bob::TargetSystem::windows, signature, output, cpu, true)) << signature << output;
         }
     }
     for (const auto& [signature, cpu] : {std::pair{"] msg f: (p: Pair) n: (int8) -> uint16;", "baseline"}, std::pair{"] msg f: (g: cFunction { Pair -> Pair });", "baseline"},
                                          std::pair{"] msg f: (b: bool) -> bool;", "baseline"}, std::pair{"] msg f: (p: pointer to: Odds);", "baseline"},
                                          std::pair{"] msg f: (p: Unevens) o: (Odd);", "baseline"}, std::pair{"] msg f: (p: Row) r: (Rows);", "baseline"},
                                          std::pair{"] msg f: (p: TwoLanes) l: (Lanes);", "v3"}, std::pair{", variadic: 1] msg f: (s: string) n: (int16) p: (Lanes);", "baseline"}}) {
-        EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu)) << signature << output;
+        EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu, true)) << signature << output;
     }
 }
 
@@ -1436,10 +1447,10 @@ TEST_F(MacosTarget, CSignaturesThatCantAgreeAreRefused)
                                                       "    record Lanes { v: real32x4; }\n");
     };
     const std::pair<const char*, const char*> refused[] = {
-        {"] msg f: (p: Flags);", "'Flags', a record with bit-fields, can't be in a C function's signature on macos"},
-        {"] msg f -> Holder;", "'Holder', a record with bit-fields"},
-        {"] msg f: (p: pointer to: Flags);", "a record with bit-fields"},
-        {"] msg f: (g: cFunction { Flags -> int32 });", "'Flags', a record with bit-fields"},
+        {"] msg f: (p: Flags);", "'Flags' can't be in a C function's signature on macos: C can lay out the bit-fields of 'Flags'"},
+        {"] msg f -> Holder;", "the bit-fields of 'Flags'"},
+        {"] msg f: (p: pointer to: Flags);", "the bit-fields of 'Flags'"},
+        {"] msg f: (g: cFunction { Flags -> int32 });", "the bit-fields of 'Flags'"},
         {"] msg f: (p: Nothing);", "'Nothing', an empty record"},
         {", variadic: 1] msg f: (n: int32) p: (Lanes);", "'Lanes', a record with vectors, can't be a variadic argument on macos"},
     };
@@ -4741,7 +4752,7 @@ TEST_F(Modules, DllCalledFromManyThreads)
 TEST_F(Modules, DllWithCExports)
 {
     // In a C signature only where C lays bit-fields out as bob does.
-    constexpr bool hasFlags = bob::hostSystem != bob::TargetSystem::macos;
+    constexpr bool hasFlags = bob::hostSystem == bob::TargetSystem::windows;
     const std::string flags = !hasFlags ? "" :
                          "        record Flags { @[bits: 3] ready: uint32; @[bits: 7] count: int32; @[bits: 2] mode: uint32; }\n"
                          "        @[extern: \"C\"] msg mathFlags: (f: Flags) -> int32 { return f.count * 10 + f.ready asInt32 + f.mode asInt32 * 1000; }\n";

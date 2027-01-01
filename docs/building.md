@@ -127,7 +127,7 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
     uses and `dlsym`. That finds the others: `dlsym(0, "sched_getcpu")`, then `fromValue:` of a `cFunction` type.
   - `-g` puts DWARF in the program, for gdb and lldb. `bobDebug.py`, beside `libbobrt.a`, shows them bob's values
     ([debugging.md](debugging.md#on-linux-and-macos)).
-  - Not supported yet: `--dll`, `Library load:`, `@[links:]`, and records with bit-fields in C signatures
+  - Not supported yet: `--dll`, `Library load:` and `@[links:]`. Records with bit-fields in C signatures are refused
     (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
 
