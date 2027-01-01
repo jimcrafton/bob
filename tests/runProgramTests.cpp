@@ -54,6 +54,15 @@ constexpr NotOnMacos notOnMacos[] = {
     {"trapInterruptBound", "", "'@[interrupt]' needs an x86-64 processor"},
 };
 
+// Those of `runLinux` that only Linux can run.
+struct OnlyOnLinux {
+    const char* program;
+};
+
+constexpr OnlyOnLinux onlyOnLinux[] = {
+    {"procFiles"},   // /proc and /sys
+};
+
 std::string readText(const std::filesystem::path& path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -134,7 +143,7 @@ std::vector<ProgramCase> hostProgramCases()
     if (bob::hostSystem != bob::TargetSystem::macos) {
         return programCases();
     }
-    return withVersionsIn("runMacos", withVersionsIn("runLinux", without(notOnMacos, programCases())));
+    return withVersionsIn("runMacos", without(onlyOnLinux, withVersionsIn("runLinux", without(notOnMacos, programCases()))));
 }
 
 std::string caseName(const ::testing::TestParamInfo<ProgramCase>& info)

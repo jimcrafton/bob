@@ -249,7 +249,7 @@ TEST(ServeServer, RefusesNumbersOutOfRange)
         EXPECT_EQ(ask("1", "4294967295"), "") << method;
         EXPECT_EQ(ask("1.0", "1e0"), "") << method;
     }
-    for (const auto& [text, version] : {std::pair("9007199254740991", 9007199254740991), std::pair("-9007199254740991", -9007199254740991), std::pair("null", int64_t{0})}) {
+    for (const auto& [text, version] : std::initializer_list<std::pair<const char*, int64_t>>{{"9007199254740991", 9007199254740991}, {"-9007199254740991", -9007199254740991}, {"null", 0}}) {
         EXPECT_EQ(refusal(answer(change("change", text))), "") << text;
         EXPECT_EQ(workspace.version("shop.bob"), version) << text;
     }

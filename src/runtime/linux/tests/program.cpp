@@ -1117,8 +1117,8 @@ void leaveThread()
 __attribute__((noinline)) int32_t useStack(int32_t levels)
 {
     volatile int32_t room[256];
-    room[0] = levels;
-    return levels == 0 ? 0 : useStack(levels - 1) + room[0];
+    room[levels & 255] = levels;   // any of them, so optimizing can't make the frame smaller
+    return levels == 0 ? 0 : useStack(levels - 1) + room[levels & 255];
 }
 
 constexpr int32_t tooManyLevels = 1 << 20;   // 1 GB
@@ -1238,7 +1238,9 @@ extern "C" int32_t bobMain(void* arguments)
             bob::runtime::atomic::store(&done, 1);
             bob::runtime::platformWakeAll(&done);
         }, nullptr, &options, nullptr);
-        bob::runtime::platformWaitWhile(&done, 0, -1);
+        while (bob::runtime::atomic::load(&done) == 0) {   // a wait may return early
+            bob::runtime::platformWaitWhile(&done, 0, -1);
+        }
         return 1;
     }
     if (is(args[0], "bad address")) {
