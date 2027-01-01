@@ -1221,6 +1221,7 @@ TEST_F(LinuxTarget, CSignaturesAreSystemV)
     record Wide { a: int64; b: int64; c: int64; }
     record Lanes { v: real32x4; }
     record Broad { v: real32x8; }
+    record Broads { all: array of: real32x8 by: [0 to: 1]; }
     @[packed] record Packed { a: uint8; b: int32; }
     @[union] record Either { n: int32; r: real64; }
     class C {
@@ -1232,13 +1233,15 @@ TEST_F(LinuxTarget, CSignaturesAreSystemV)
         @[extern: "C"] msg wide: (w: Wide) -> Wide;
         @[extern: "C"] msg lanes: (v: Lanes) b: (Broad) -> Lanes;
         @[extern: "C"] msg packed: (p: Packed) n: (int8) u: (uint16) b: (bool) -> int16;
-        @[extern: "C", variadic: 1] msg many: (n: int32) w: (Wide) b: (Broad) p: (Pair);
+        @[extern: "C", variadic: 1] msg many: (n: int32) w: (Wide) b: (Broads) p: (Pair);
     }
     msg main: (args: array) -> int32 {
         wide: Wide;
-        broad: Broad;
+        broads: Broads;
         pair: Pair;
-        unsafe (C many: 1 w: wide b: broad p: pair);
+        triple: Triple;
+        triple := unsafe (C crowd: 1 b: 2 c: 3 d: 4 e: 5 t: triple n: 6);
+        unsafe (C many: 1 w: wide b: broads p: pair);
         return 0;
     }
 }
@@ -1262,6 +1265,8 @@ TEST_F(LinuxTarget, CSignaturesAreSystemV)
                  std::string("declare { i64, float } @mixed({ i64, float })"),
                  std::string("declare { i64, i64 } @shape({ i64, i64 }, i64)"),
                  std::string("declare void @wide(ptr noalias sret(%record.Wide), ptr byval(%record.Wide) align 8)"),
+                 // 12 bytes come back as 16, so that's the room they get.
+                 std::string("%c.value = alloca { i64, i64 }, align 8"),
                  std::string("declare <4 x float> @lanes(<4 x float>, ") + (hasAvx ? "<8 x float>)" : "ptr byval(%record.Broad) align 32)"),
                  std::string("declare signext i16 @packed(ptr byval(%record.Packed) align 8, i8 signext, i16 zeroext, i1 zeroext)"),
              }) {
@@ -1271,7 +1276,7 @@ TEST_F(LinuxTarget, CSignaturesAreSystemV)
         ASSERT_NE(call, std::string::npos);
         const std::string line = ir.substr(call, ir.find('\n', call) - call);
         EXPECT_NE(line.find("byval(%record.Wide) align 8"), std::string::npos) << line;
-        EXPECT_NE(line.find("byval(%record.Broad) align 32"), std::string::npos) << line;
+        EXPECT_NE(line.find("byval(%record.Broads) align 32"), std::string::npos) << line;
     }
 }
 
@@ -1286,6 +1291,7 @@ TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
                          "    record Raised { @[align: 8] n: int32; }\n    @[packed] record Lowered { x: int32; y: Raised; }\n"
                          "    @[packed] record Uneven { a: uint8; b: uint16; }\n    record Unevens { all: array of: Uneven by: [0 to: 1]; }\n"
                          "    record Lanes { v: real32x4; }\n    record TwoLanes { v: array of: real32x4 by: [0 to: 1]; }\n"
+                         "    record Broad { v: real32x8; }\n    record Broads { v: array of: real32x8 by: [0 to: 1]; }\n    @[union] record EitherBroad { a: Broad; b: real32x8; }\n"
                          "    @[union] record Row { one: real32x4; both: array of: real32x4 by: [0 to: 1]; }\n    record Rows { row: Row; }\n"
                          "    " + std::string(inClass ? "class C { " : "") + "@[extern: \"C\"" + signature + std::string(inClass ? " }\n" : "\n") +
                          "    msg main: (args: array) -> int32 { return 0; }\n}\n");
@@ -1308,7 +1314,9 @@ TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
                                                   std::tuple{"] msg f: (p: Odds);", "'Odds', a record with unaligned parts", "baseline"},
                                                   std::tuple{"] msg f -> Lowered;", "'Lowered', a record with unaligned parts", "baseline"},
                                                   std::tuple{"] msg f: (p: Row);", "'Row', a union of a vector and a larger array", "v3"},
-                                                  std::tuple{", variadic: 1] msg f: (n: int32) p: (Rows);", "'Rows', a union of a vector", "v3"}}) {
+                                                  std::tuple{", variadic: 1] msg f: (n: int32) p: (Rows);", "'Rows', a union of a vector", "v3"},
+                                                  std::tuple{", variadic: 2] msg f: (n: int32) p: (Broad) v: (int32);", "'Broad', a record of one 32-byte vector, can't be an argument of a variadic C function on linux", "v3"},
+                                                  std::tuple{", variadic: 1] msg f: (n: int32) p: (EitherBroad);", "'EitherBroad', a record of one 32-byte vector", "v3"}}) {
         // On the program too: its messages are read before the records have their fields.
         for (const bool inClass : {true, false}) {
             EXPECT_FALSE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu, inClass)) << signature;
@@ -1323,7 +1331,8 @@ TEST_F(LinuxTarget, CSignaturesThatCantAgreeAreRefused)
     for (const auto& [signature, cpu] : {std::pair{"] msg f: (p: Pair) n: (int8) -> uint16;", "baseline"}, std::pair{"] msg f: (g: cFunction { Pair -> Pair });", "baseline"},
                                          std::pair{"] msg f: (b: bool) -> bool;", "baseline"}, std::pair{"] msg f: (p: pointer to: Odds);", "baseline"},
                                          std::pair{"] msg f: (p: Unevens) o: (Odd);", "baseline"}, std::pair{"] msg f: (p: Row) r: (Rows);", "baseline"},
-                                         std::pair{"] msg f: (p: TwoLanes) l: (Lanes);", "v3"}, std::pair{", variadic: 1] msg f: (s: string) n: (int16) p: (Lanes);", "baseline"}}) {
+                                         std::pair{"] msg f: (p: TwoLanes) l: (Lanes) b: (Broad) -> EitherBroad;", "v3"}, std::pair{", variadic: 2] msg f: (n: int32) p: (Broads) b: (Broads) -> Broad;", "v3"},
+                                         std::pair{", variadic: 2] msg f: (n: int32) p: (Broad) b: (Broad);", "baseline"}, std::pair{", variadic: 1] msg f: (s: string) n: (int16) p: (Lanes);", "baseline"}}) {
         EXPECT_TRUE(compiles(bob::TargetSystem::linuxGnu, signature, output, cpu, true)) << signature << output;
     }
 }

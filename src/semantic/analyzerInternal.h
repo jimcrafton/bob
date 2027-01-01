@@ -339,12 +339,13 @@ private:
     // Reports what only an x86-64 processor has, when the target's is another. The code is checked as usual after it.
     void refuseX64Only(SourceRange range, const std::string& what);
     // Reports a type that crosses to C on Linux or macOS in a way bob doesn't generate (LP §3.5).
-    void noteCType(const Node* node, const Type* type, bool isVariadic = false);
+    enum class CPlace : uint8_t { ordinary, named, variadic };   // named and variadic: an argument of a variadic function
+    void noteCType(const Node* node, const Type* type, CPlace place = CPlace::ordinary);
     void checkCTypes();
     struct CTypeUse {
         SourceRange range;
         const Type* type;
-        bool isVariadic;
+        CPlace place;
     };
     std::vector<CTypeUse> cTypeUses_;
     const Type* checkCFunctionLiteral(const BlockLiteral* block, const Type* cFunction);

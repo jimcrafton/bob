@@ -163,8 +163,8 @@ private:
 }
 
 // A parameter's passing by System V's rules for x86-64. LLVM would put half of a record in the last register and the
-// rest on the stack, so the registers are counted here. A wide vector as a variadic argument is never in one.
-CPassing Generator::cPassingSystemV(const Type* type, bool isVariadic, CRegisters& left)
+// rest on the stack, so the registers are counted here.
+CPassing Generator::cPassingSystemV(const Type* type, CRegisters& left)
 {
     type = sema::canonical(type);
     if (type->kind != TypeKind::record && type->kind != TypeKind::payloadEnum) {
@@ -172,7 +172,7 @@ CPassing Generator::cPassingSystemV(const Type* type, bool isVariadic, CRegister
         registers = std::max(registers - 1, 0);
         return cPassing(type);
     }
-    const SystemVRecord record(type, isVariadic ? 16 : shared_.vectorSize);
+    const SystemVRecord record(type, shared_.vectorSize);
     const int integers = record.count(Eightbyte::integer);
     const int reals = record.count(Eightbyte::real);
     if (record.isInMemory() || integers > left.integers || reals > left.reals) {
@@ -249,7 +249,7 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
     llvm::Type* returnType = builder_.getVoidTy();
     if (result->kind != TypeKind::voidType) {
         CRegisters forResult;
-        signature.result = isSystemV ? cPassingSystemV(result, false, forResult) : cPassing(result);
+        signature.result = isSystemV ? cPassingSystemV(result, forResult) : cPassing(result);
         if (signature.result.kind == CPassing::Kind::indirect || signature.result.kind == CPassing::Kind::onStack) {
             signature.sret = true;
             --left.integers;
@@ -261,7 +261,7 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
     }
     for (size_t i = 0; i < params.size(); ++i) {
         const bool isVariadic = fixed >= 0 && i >= static_cast<size_t>(fixed);
-        signature.params.push_back(isSystemV ? cPassingSystemV(params[i], isVariadic, left) : cPassing(params[i]));
+        signature.params.push_back(isSystemV ? cPassingSystemV(params[i], left) : cPassing(params[i]));
         if (!isVariadic) {
             types.push_back(signature.params.back().type);
         }

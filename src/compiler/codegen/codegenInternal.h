@@ -559,7 +559,7 @@ private:
     // ---- C functions (codegenExtern.cpp) ----
     CPassing cPassing(const Type* type);
     CPassing cPassingArm64(const Type* type);
-    CPassing cPassingSystemV(const Type* type, bool isVariadic, CRegisters& left);
+    CPassing cPassingSystemV(const Type* type, CRegisters& left);
     llvm::AllocaInst* cSlot(const Type* type, const CPassing& passing, const char* name);
     CSignature cSignature(const std::vector<const Type*>& params, const Type* result, int fixed = -1);
     llvm::Value* promoteVariadic(llvm::Value* value, const Type* type);

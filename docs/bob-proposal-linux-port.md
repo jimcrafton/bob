@@ -115,9 +115,9 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 ### Step 4 — C functions (M–L)
 - **LX-12** ✅ (2026-12-31) Classification and register counting, extension of small integers, `byval`.
 - **LX-13** ✅ (2027-01-01) Refuse bit-field records (§3.5).
-- **LX-14** A generated test: random record shapes and signatures, bob on one side and C built with clang on the other, in both directions, checking every field.
+- **LX-14** ✅ (2027-01-01) A generated test: random record shapes and signatures, bob on one side and C built with clang on the other, in both directions, checking every field.
 - **LX-23** `@[links:]`, found by the one rule of LD6 (§5). Added 2027-01-01.
-- **Done when:** 10,000 generated signatures agree. Until then, a record by value in a Linux C signature is `sema.unsupported`, so nobody gets a wrong answer meanwhile.
+- **Done when:** 10,000 generated signatures agree. **Met**, with GCC as well as clang, each without AVX and with it.
 
 ### Step 5 — `bobc` on Linux (M)
 - **LX-15** Build with GCC or clang against LLVM's Linux packages; case-sensitive paths.

@@ -76,13 +76,13 @@ protected:
     }
 
     // Runs `command` with its output in the work directory's stdout.txt and stderr.txt, and `input`, a file, as its input.
-    int execute(const std::vector<std::string>& command, std::string& error, const std::string& input = {}) const
+    int execute(const std::vector<std::string>& command, std::string& error, const std::string& input = {}, unsigned seconds = 60) const
     {
         const std::string stdoutPath = workPath("stdout.txt");
         const std::string stderrPath = workPath("stderr.txt");
         const std::optional<llvm::StringRef> redirects[] = {input.empty() ? std::nullopt : std::optional(llvm::StringRef(input)), llvm::StringRef(stdoutPath), llvm::StringRef(stderrPath)};
         const std::vector<llvm::StringRef> args(command.begin(), command.end());
-        return llvm::sys::ExecuteAndWait(command[0], args, std::nullopt, redirects, 60, 0, &error);
+        return llvm::sys::ExecuteAndWait(command[0], args, std::nullopt, redirects, seconds, 0, &error);
     }
 
     llvm::SmallString<260> workDir_;

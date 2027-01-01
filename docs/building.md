@@ -131,12 +131,17 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
     (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
 
+- **C signatures.** `LinuxCSignatures` in `bobTests` compares random signatures with GCC and clang in WSL
+  (`sudo apt-get install gcc clang`), each without AVX and with it, and skips the compiler that isn't there. It tries 250
+  for each of the four (50 in a debug build, which is slow). For the whole test, about four minutes in 14 parts with
+  `GTEST_TOTAL_SHARDS`, set `BOB_C_SIGNATURES=10000`, and `BOB_C_SEED` to another number for other signatures. Run it
+  after changing `codegen/codegenExtern.cpp` or `Analyzer::checkCTypes`.
 - **Their tests.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them in the default WSL
   distribution, at `-O0` and `-O2` (`RunLinuxProgram`), and `io.bob` (`LinuxProgram`). It uses the release runtime above, or the one in CMake's
   `BOB_TEST_LINUX_RUNTIME_DIR`, and skips them without it, WSL or glibc. `LinuxRuntime.IsUpToDate` fails when that runtime
   is older than its sources: build it again. A program that calls Windows has its Linux version in
-  `tests/programs/runLinux`, under the same name. One that can't run on Linux yet is in `notOnLinuxYet` in
-  `tests/runProgramTests.cpp`, with the task it waits for; take it out when that's done.
+  `tests/programs/runLinux`, under the same name. One that
+  only Linux can run is in `onlyOnLinux` in `tests/runProgramTests.cpp`.
   `LinuxDebugger` runs `-g` programs under `gdb` and `lldb` in WSL (`sudo apt install gdb lldb`), and skips the one that isn't
   there. CMake's `BOB_TEST_GDB` and `BOB_TEST_LLDB` name others.
 

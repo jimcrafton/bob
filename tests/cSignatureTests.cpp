@@ -1,33 +1,46 @@
-// Random C signatures, with bob on one side and clang on the other (docs/bob-proposal-macos-port.md, MX-08; for Linux
-// it will do LX-14). For each signature both sides build every argument and result from the same values and check
-// every field of what they get:
+// Random C signatures, with bob on one side and a C compiler on the other: clang on macOS (docs/bob-proposal-macos-port.md,
+// MX-08), clang and GCC for Linux, without AVX and with it (docs/bob-proposal-linux-port.md, LX-14). For each signature
+// both sides build every argument and result from the same values and check every field of what they get:
 // - bob calls a C function, and C calls one that bob exports;
 // - some also through a function pointer from C, or with a bob block that C calls, and some are variadic.
 // A batch is one bob program and one C file, built with one side at -O0 and the other optimized, then the other way.
-// BOB_C_SIGNATURES says how many signatures to try (10000 for the whole test), BOB_C_SEED where to start.
+// BOB_C_SIGNATURES says how many signatures to try (10000 for the whole test, for Linux with each compiler and
+// processor), BOB_C_SEED where to start. A Linux batch that fails leaves its folder, which the message names.
 
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
 #include "hostSystem.h"
+#include "linuxFixtures.h"
 
 #include <gtest/gtest.h>
 
+#include <llvm/ADT/StringMap.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/TargetParser/Host.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
 
 constexpr int signaturesInBatch = 250;
+// For Linux there are four times as many batches, and a debug bobc takes half a second for each signature.
+constexpr int signaturesInLinuxBatch = 50;
+#ifdef NDEBUG
+constexpr int linuxSignatures = 250;
+#else
+constexpr int linuxSignatures = 50;
+#endif
 
 int environmentNumber(const char* name, int otherwise)
 {
@@ -55,6 +68,9 @@ struct Type {
     int count = 0;
     int alignment = 1;
     bool hasVector = false;
+    bool isWideVector = false;   // or a record of one, or a union with one
+    bool hasPacked = false;
+    bool hasAlign = false;       // an `@[align:]` somewhere
 };
 
 // A value of a type, as the literals both languages take.
@@ -68,7 +84,7 @@ struct Value {
 
 class Generator {
 public:
-    explicit Generator(uint64_t seed) : random_(seed)
+    Generator(uint64_t seed, bool isLinux, bool hasAvx) : random_(seed), isLinux_(isLinux), hasAvx_(hasAvx)
     {
         for (int bits : {8, 16, 32, 64}) {
             for (bool isSigned : {true, false}) {
@@ -87,18 +103,37 @@ public:
             vector->element = lane == 32 ? types_[8].get() : types_[9].get();
             vector->count = lanes;
             vector->hasVector = true;
+            vector->isWideVector = lane * lanes == 256;
             vector->alignment = lane * lanes / 8;
             vectors_.push_back(vector);
         }
         bobTypes_ << "    enum Small : int8 { low := -100; middle := 3; high := 101; }\n"
                      "    enum Wide : uint16 { first := 2; last := 60000; }\n";
-        cTypes_ << "#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n"
-                   "typedef float real32x4 __attribute__((ext_vector_type(4)));\n"
-                   "typedef double real64x2 __attribute__((ext_vector_type(2)));\n"
-                   "typedef float real32x8 __attribute__((ext_vector_type(8), aligned(32)));\n"   // clang's own alignment is 16 on arm64
-                   "static int failures;\n"
-                   "void cFail(int32_t signature, int32_t place) { if (failures++ < 10) { printf(\"signature %d, place %d\\n\", signature, place); } }\n"
-                   "int32_t cFailures(void) { return failures; }\n"
+        cTypes_ << "#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n";
+        if (isLinux) {
+            // Only functions that the libc stub has.
+            cTypes_ << "typedef float real32x4 __attribute__((vector_size(16)));\n"
+                       "typedef double real64x2 __attribute__((vector_size(16)));\n"
+                       "typedef float real32x8 __attribute__((vector_size(32)));\n"
+                       "void* memset(void*, int, unsigned long);\n"
+                       "long write(int, const void*, unsigned long);\n"
+                       "static int failures;\n"
+                       "static char* put(char* p, int n) { if (n >= 10) { p = put(p, n / 10); } *p++ = '0' + n % 10; return p; }\n"
+                       "static char* say(char* p, const char* text) { while (*text) { *p++ = *text++; } return p; }\n"
+                       "void cFail(int32_t signature, int32_t place) {\n"
+                       "    if (failures++ < 10) {\n        char line[80];\n"
+                       "        char* end = say(put(say(put(say(line, \"signature \"), signature), \", place \"), place), \"\\n\");\n"
+                       "        write(1, line, end - line);\n    }\n}\n";
+        }
+        else {
+            cTypes_ << "#include <stdio.h>\n#include <string.h>\n"
+                       "typedef float real32x4 __attribute__((ext_vector_type(4)));\n"
+                       "typedef double real64x2 __attribute__((ext_vector_type(2)));\n"
+                       "typedef float real32x8 __attribute__((ext_vector_type(8), aligned(32)));\n"   // clang's own alignment is 16 on arm64
+                       "static int failures;\n"
+                       "void cFail(int32_t signature, int32_t place) { if (failures++ < 10) { printf(\"signature %d, place %d\\n\", signature, place); } }\n";
+        }
+        cTypes_ << "int32_t cFailures(void) { return failures; }\n"
                    "#define EXPECT(value, place) do { if (!(value)) { cFail(signature, place); } } while (0)\n";
         bob_ << "    @[extern: \"C\"] msg cFail: (signature: int32) place: (int32);\n    @[extern: \"C\"] msg cFailures -> int32;\n";
     }
@@ -110,7 +145,8 @@ public:
         std::vector<const Type*> params;
         for (int count = isVariadic ? 1 + below(6) : below(4) == 0 ? 8 + below(6) : below(8); count > 0; --count) {
             const Type* type = anyType();
-            while (isVariadic && type->hasVector) {   // clang can't read those back itself
+            // clang can't read vectors back itself on arm64. On Linux it and GCC disagree about one of 32 bytes.
+            while (isVariadic && (isLinux_ ? hasAvx_ && type->isWideVector : type->hasVector)) {
                 type = anyType();
             }
             params.push_back(type);
@@ -217,7 +253,7 @@ public:
 
     std::string bobText() const
     {
-        return "@[links: \"System\"] program signatures, 1.0.0\n{\n" + bobTypes_.str() + bob_.str() + "    msg main: (args: array) -> int32 {\n" + calls_.str() +
+        return std::string(isLinux_ ? "" : "@[links: \"System\"] ") + "program signatures, 1.0.0\n{\n" + bobTypes_.str() + bob_.str() + "    msg main: (args: array) -> int32 {\n" + calls_.str() +
                "        return if unsafe (self cFailures) = 0 { 0 } else { 1 };\n    }\n}\n";
     }
     std::string cText() const { return cTypes_.str() + c_.str(); }
@@ -261,35 +297,48 @@ private:
         array->element = element;
         array->count = count;
         array->hasVector = element->hasVector;
+        array->isWideVector = element->isWideVector && count == 1;
+        array->hasPacked = element->hasPacked;
+        array->hasAlign = element->hasAlign;
         array->alignment = element->alignment;
         return array;
     }
 
+    // For Linux without those that GCC and clang pass differently, which bob refuses (docs/semantics.md, "ABI"): arrays
+    // in a union, arrays of packed records, and an `@[align:]` in a packed one.
     const Type* newRecord(int depth)
     {
         const int shape = below(12);
+        const int wrap = isLinux_ ? below(3) : 2;   // vectors in a union or a packed record
         const std::string name = "R" + std::to_string(++recordCount_);
-        const bool isUnion = shape == 0;
+        const bool isUnion = shape == 0 || (shape == 8 && wrap == 0);
         const bool isEnum = shape == 1;
-        const bool isPacked = shape == 2;
+        const bool isPacked = shape == 2 || (shape == 8 && wrap == 1);
         const bool isAligned = shape == 3;
         const bool ofReals = shape >= 4 && shape < 8;
         const bool ofVectors = shape == 8;
         const Type* real = anyReal();
         const Type* vector = vectors_[static_cast<size_t>(below(static_cast<int>(vectors_.size())))];
+        const bool takesArrays = !isEnum && !(isLinux_ && isUnion);
         std::vector<Field> fields;
         for (int count = 1 + below(ofReals ? 4 : ofVectors ? 3 : 5), i = 0; i < count; ++i) {
             const int choice = below(8);
             // Mostly alike: now and then another real, so that not all of them are homogeneous.
             const Type* type = ofReals ? (below(12) == 0 ? anyReal() : real) : ofVectors ? vector : anyScalar();
-            if (!isEnum && choice == 0) {
+            if (takesArrays && choice == 0) {
                 type = arrayOf(type, 1 + below(4));
             }
             else if (choice == 1 && depth < 2) {
                 type = newRecord(depth + 1);
             }
-            else if (choice == 2 && !isEnum && depth < 2) {
-                type = arrayOf(newRecord(depth + 1), 1 + below(2));
+            else if (choice == 2 && takesArrays && depth < 2) {
+                type = newRecord(depth + 1);
+                if (!isLinux_ || !type->hasPacked) {
+                    type = arrayOf(type, 1 + below(2));
+                }
+            }
+            if (isLinux_ && isPacked && type->hasAlign) {
+                type = anyScalar();
             }
             if (isEnum && type->alignment > 16) {
                 type = anyScalar();   // bob has no such payload
@@ -298,7 +347,11 @@ private:
         }
         Type* record = add(isUnion ? Type::Kind::unionRecord : isEnum ? Type::Kind::payloadEnum : Type::Kind::record, name, name);
         record->fields = fields;
+        record->hasPacked = isPacked;
         for (const Field& field : fields) {
+            record->isWideVector = record->isWideVector || (!isEnum && (isUnion || fields.size() == 1) && field.type->isWideVector);
+            record->hasPacked = record->hasPacked || field.type->hasPacked;
+            record->hasAlign = record->hasAlign || field.align != 0 || field.type->hasAlign;
             record->hasVector = record->hasVector || field.type->hasVector;
             record->alignment = isPacked ? 1 : std::max({record->alignment, field.type->alignment, field.align});
         }
@@ -568,6 +621,8 @@ private:
     }
 
     std::mt19937_64 random_;
+    const bool isLinux_;
+    const bool hasAvx_;
     std::vector<std::unique_ptr<Type>> types_;
     std::vector<const Type*> scalars_;
     std::vector<const Type*> vectors_;
@@ -578,6 +633,22 @@ private:
     int recordCount_ = 0;
     int localCount_ = 0;
 };
+
+// A batch of signatures as the two files `signatures.bob` and `other.c` in `directory`.
+void writeBatch(const std::string& directory, uint64_t seed, bool isLinux, bool hasAvx)
+{
+    Generator generator(seed, isLinux, hasAvx);
+    for (int i = 0; i < (isLinux ? signaturesInLinuxBatch : signaturesInBatch); ++i) {
+        generator.signature(i);
+    }
+    std::ofstream(directory + "/signatures.bob") << generator.bobText();
+    std::ofstream(directory + "/other.c") << generator.cText();
+}
+
+int batches(int signatures, int inBatch)
+{
+    return std::max(1, environmentNumber("BOB_C_SIGNATURES", signatures) / inBatch);
+}
 
 class CSignatures : public ::testing::TestWithParam<int> {};
 
@@ -608,15 +679,10 @@ TEST_P(CSignatures, AgreeWithClang)
         GTEST_SKIP() << "no clang to compile the C side with";
     }
     const uint64_t seed = static_cast<uint64_t>(environmentNumber("BOB_C_SEED", 1)) * 100000 + static_cast<uint64_t>(GetParam());
-    Generator generator(seed);
-    for (int i = 0; i < signaturesInBatch; ++i) {
-        generator.signature(i);
-    }
     llvm::SmallString<128> folder;
     ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("bobSignatures", folder));
     const std::string directory(folder);
-    std::ofstream(directory + "/signatures.bob") << generator.bobText();
-    std::ofstream(directory + "/other.c") << generator.cText();
+    writeBatch(directory, seed, false, false);
     const std::string output = directory + "/output.txt";
     for (const auto& [bobLevel, cLevel] : {std::pair{0, "-O2"}, std::pair{2, "-O0"}}) {
         const std::string label = "seed " + std::to_string(seed) + ", bob at -O" + std::to_string(bobLevel) + ", in " + directory;
@@ -636,6 +702,84 @@ TEST_P(CSignatures, AgreeWithClang)
     llvm::sys::fs::remove_directories(folder);
 }
 
-INSTANTIATE_TEST_SUITE_P(Batch, CSignatures, ::testing::Range(0, std::max(1, environmentNumber("BOB_C_SIGNATURES", 1000) / signaturesInBatch)));
+INSTANTIATE_TEST_SUITE_P(Batch, CSignatures, ::testing::Range(0, batches(1000, signaturesInBatch)));
+
+struct LinuxCompiler {
+    std::string name;
+    bool hasAvx;
+};
+
+// Programs for Linux. The C side is compiled in WSL, where they run too.
+class LinuxCSignatures : public bob::test::WorkFolder, public ::testing::WithParamInterface<std::tuple<LinuxCompiler, int>> {
+protected:
+    void TearDown() override
+    {
+        if (!HasFailure()) {
+            WorkFolder::TearDown();
+        }
+    }
+
+    std::string messages() const { return bob::test::readFileOrEmpty(workPath("stdout.txt")).substr(0, 4000) + bob::test::readFileOrEmpty(workPath("stderr.txt")).substr(0, 4000); }
+
+    bool has(const std::string& compiler) const
+    {
+        static std::map<std::string, bool> found;
+        if (auto it = found.find(compiler); it != found.end()) {
+            return it->second;
+        }
+        std::string error;
+        return found[compiler] = execute(bob::test::onLinux(std::string(workDir_), {"env", compiler, "--version"}), error) == 0;
+    }
+};
+
+TEST_P(LinuxCSignatures, Agree)
+{
+    if (bob::hostSystem != bob::TargetSystem::windows) {
+        GTEST_SKIP() << "it runs Linux programs through WSL";
+    }
+    if (const std::string missing = whatIsMissingForLinux(); !missing.empty()) {
+        GTEST_SKIP() << missing;
+    }
+    const auto& [compiler, batch] = GetParam();
+    if (!has(compiler.name)) {
+        GTEST_SKIP() << "no " << compiler.name << " in WSL to compile the C side with";
+    }
+    if (compiler.hasAvx && !llvm::sys::getHostCPUFeatures().lookup("avx2")) {
+        GTEST_SKIP() << "no AVX2 on this machine";
+    }
+    const int configuration = (compiler.name == "gcc" ? 1 : 0) + (compiler.hasAvx ? 2 : 0);
+    const uint64_t seed = static_cast<uint64_t>(environmentNumber("BOB_C_SEED", 1)) * 100000 + static_cast<uint64_t>(configuration * 10000 + batch);
+    const std::string directory(workDir_);
+    writeBatch(directory, seed, true, compiler.hasAvx);
+    for (const auto& [bobLevel, cLevel] : {std::pair{0, "-O2"}, std::pair{2, "-O0"}}) {
+        const std::string label = "seed " + std::to_string(seed) + ", bob at -O" + std::to_string(bobLevel) + ", in " + directory;
+        const std::vector<std::string> compile = {"env", compiler.name, "-std=c11", "-w", cLevel, "-fPIC", "-fno-stack-protector",
+                                                  compiler.hasAvx ? "-march=x86-64-v3" : "-march=x86-64", "-c", "other.c", "-o", "other.o"};
+        std::string error;
+        ASSERT_EQ(execute(bob::test::onLinux(directory, compile), error), 0) << label << "\n" << error << messages();
+
+        bob::driver::DriverOptions bobOptions;
+        bobOptions.target = bob::TargetSystem::linuxGnu;
+        bobOptions.inputPath = workPath("signatures.bob");
+        bobOptions.linkInputs = {workPath("other.o")};
+        bobOptions.outputPath = workPath("signatures");
+        bobOptions.runtimeDir = BOB_TEST_LINUX_RUNTIME_DIR;
+        bobOptions.optLevel = bobLevel;
+        bobOptions.cpu = compiler.hasAvx ? "v3" : "baseline";
+        std::string diagnostics;
+        llvm::raw_string_ostream stream(diagnostics);
+        ASSERT_EQ(bob::driver::Driver(stream, stream).run(bobOptions), 0) << label << "\n" << diagnostics.substr(0, 4000);
+        // `timeout` ends the program itself: ending wsl.exe would leave it running.
+        ASSERT_EQ(execute(bob::test::onLinux(directory, {"timeout", "30", "./signatures"}), error), 0) << label << "\n" << error << messages();
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Batch, LinuxCSignatures,
+                         ::testing::Combine(::testing::Values(LinuxCompiler{"clang", false}, LinuxCompiler{"clang", true}, LinuxCompiler{"gcc", false}, LinuxCompiler{"gcc", true}),
+                                            ::testing::Range(0, batches(linuxSignatures, signaturesInLinuxBatch))),
+                         [](const auto& info) {
+                             const LinuxCompiler& compiler = std::get<0>(info.param);
+                             return compiler.name + (compiler.hasAvx ? "Avx" : "") + std::to_string(std::get<1>(info.param));
+                         });
 
 }

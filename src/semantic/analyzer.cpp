@@ -2722,8 +2722,8 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
             valid = false;
         }
         else if (type != types_.error() && !cString) {
-            const bool isVariadic = message->cVariadicFixed >= 0 && i >= static_cast<size_t>(message->cVariadicFixed);
-            noteCType(static_cast<const MessageParam*>(decl->params[i])->type, type, isVariadic);
+            const CPlace place = message->cVariadicFixed < 0 ? CPlace::ordinary : i < static_cast<size_t>(message->cVariadicFixed) ? CPlace::named : CPlace::variadic;
+            noteCType(static_cast<const MessageParam*>(decl->params[i])->type, type, place);
         }
     }
     const Type* result = message->returnType;
@@ -2778,20 +2778,20 @@ const Type* reachedBitFields(const Type* type, std::set<const RecordInfo*>& seen
 
 }
 
-// Whether a vector is stored somewhere in a `type`.
-static bool holdsVector(const Type* type)
+// Whether a vector of at least `size` bytes is stored somewhere in a `type`.
+static bool holdsVector(const Type* type, uint64_t size = 0)
 {
     type = canonical(type);
     switch (type->kind) {
     case TypeKind::vector:
-        return true;
+        return sizeOf(type) >= size;
     case TypeKind::fixedArray:
-        return holdsVector(type->inner);
+        return holdsVector(type->inner, size);
     case TypeKind::record:
-        return std::any_of(type->record->fields.begin(), type->record->fields.end(), [](const FieldInfo& field) { return holdsVector(field.type); });
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(), [size](const FieldInfo& field) { return holdsVector(field.type, size); });
     case TypeKind::payloadEnum:
         return std::any_of(type->enumInfo->members.begin(), type->enumInfo->members.end(),
-                           [](const auto& member) { return member.payload != nullptr && holdsVector(member.payload); });
+                           [size](const auto& member) { return member.payload != nullptr && holdsVector(member.payload, size); });
     default:
         return false;
     }
@@ -2875,13 +2875,19 @@ void Analyzer::checkCTypes()
                       typeName(flags) + "' in another way there; use an integer and its bits";
         }
         else if (*options_.target == TargetSystem::macos) {
-            if (use.isVariadic && holdsVector(passed)) {
+            if (use.place == CPlace::variadic && holdsVector(passed)) {
                 // clang (23.1, and Apple's 21) writes these at another place than its va_arg reads.
                 problem = "', a record with vectors, can't be a variadic argument on macos: C compilers there don't agree on where it goes; pass a pointer to it";
             }
         }
         else if (isDisputedUnion(passed, static_cast<uint64_t>(options_.processor.vectorSize))) {
             problem = "', a union of a vector and a larger array, can't be in a C function's signature on linux for a processor with AVX: "
+                      "C compilers there don't agree on where it goes; pass a pointer to it";
+        }
+        else if (use.place != CPlace::ordinary && sizeOf(passed) > 16 && sizeOf(passed) <= static_cast<uint64_t>(options_.processor.vectorSize) &&
+                 holdsVector(passed, sizeOf(passed))) {
+            // GCC (15) puts a named one in an AVX register and clang (21 and 23) on the stack. GCC can't read back a variadic union of them.
+            problem = "', a record of one 32-byte vector, can't be an argument of a variadic C function on linux for a processor with AVX: "
                       "C compilers there don't agree on where it goes; pass a pointer to it";
         }
         else if (sizeOf(passed) <= 16 && hasUnalignedPart(passed, 0, false) != hasUnalignedPart(passed, 0, true)) {
@@ -2896,7 +2902,7 @@ void Analyzer::checkCTypes()
 }
 
 // A type in a C signature is checked last: a signature is read before the records in it have their fields.
-void Analyzer::noteCType(const Node* node, const Type* type, bool isVariadic)
+void Analyzer::noteCType(const Node* node, const Type* type, CPlace place)
 {
     if (options_.target.value_or(TargetSystem::windows) == TargetSystem::windows || node == nullptr || type == nullptr) {
         return;
@@ -2905,7 +2911,7 @@ void Analyzer::noteCType(const Node* node, const Type* type, bool isVariadic)
     if (range.copy == 0 && lookupCopy_ != nullptr) {
         range.copy = lookupCopy_->number;
     }
-    cTypeUses_.push_back({range, type, isVariadic});
+    cTypeUses_.push_back({range, type, place});
 }
 
 bool Analyzer::requireValueType(const Node* node, const Type* type)
