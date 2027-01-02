@@ -71,7 +71,7 @@ Tracks beside the phases, each with its own section in §2:
 | LX | Linux x86-64 | Under way: steps 0 to 4 and 6 are done. Left: `bobc` on Linux (step 5) and shared libraries (step 7) |
 | MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
 | DBG | Debugging, steps 2–8 | None started. Steps 2 and 4 any time; the rest as listed |
-| CS | Compiler speed | CS-01 and CS-02 are done; CS-03 any time, the rest as listed |
+| CS | Compiler speed | CS-01 to CS-03 are done; CS-07 is next, the rest as listed |
 
 Why this order for 14–19:
 - **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
@@ -490,10 +490,11 @@ From R31 §3 C. LLVM takes 70% of an `-O0` compile and 97% of an `-O2` one, so t
 |---|---|---|
 | CS-01 ✅ | IR instructions for each bob line against clang's, by kind; a script in `tools/bench`, its table in `benchmarks.md`. **Done 2026-12-30**: `irBench.py`; 8.85 a line against 4.94 at `-O0` (1.79x), of which up to a quarter could go, leaving 1.32x ([IR for each line](benchmarks.md#ir-for-each-line)) | S, any time |
 | CS-02 ✅ | `verifyModule` only in debug builds of `bobc`, with `--verify-ir`, for `.ll` inputs and in everything `bobTests` compiles, so `tools/check.py` always has it. **Done 2026-12-29**: 181 ms less for 100,000 lines at `-O0` (3.9%) | S, any time |
-| CS-03 | A fairer benchmark: C++ with a file for each class and the headers real code includes; more generics on bob's side | S, any time |
+| CS-03 ✅ | A fairer benchmark: C++ with a file for each class and the headers real code includes, also precompiled; more generics on both sides. **Done 2027-01-02**: `compileBench.py --only=files` ([The files of real projects](benchmarks.md#the-files-of-real-projects)). bob is ahead on full builds; precompiled C++ is ahead after one changed interface when each class has a module of its own, which CS-07 is for | S, any time |
 | CS-04 | Less IR at `-O0`, guided by CS-01. P12-59 did part of it: traps sit at the end of their function and checks that can't fail are gone (code −15%) | M, after CS-01 |
 | CS-05 | Several threads for one unit: N LLVM modules, optimized and compiled at once, with the same output whatever N is. `--jobs=` already means modules at once with `--make`, so decide how the two share the processors | M, after CS-02 |
 | CS-06 | A shorter pipeline for everyday builds, full `-O2` for release. `--make` has no `--release` yet | S–M, after CS-02 |
+| CS-07 | **Proposed.** A change compiles only what depends on it. Today `--make` compiles every module that reaches a changed interface, also through other imports: 42 of 155 modules in the benchmark's 10,000 lines, where C++ compiles 17 files, and 616 of 1,524 in 100,000, where C++ compiles 118. The analyzer gets another module's declarations only by asking one class for them, which records each question and the fingerprint of its answer; `--make` compiles a module again when an answer differs (design.md §11.5b). In this order: settle the design with the user; the gate; the random test; the new rule. **Done when:** random changes to random programs give the same bytes as a clean build, in `tools/check.py`; the two counts above are at most C++'s; a module whose recorded answers don't fit is an error when linking | L, after CS-03 |
 
 Each core phase measures its cost with `tools/bench/compileBench.py`. When the core takes more than about 10 ms for a unit, the core's cache (P29-02) is built before the next core phase. It takes about 2 ms now.
 

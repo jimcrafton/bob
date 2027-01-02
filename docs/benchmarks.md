@@ -204,7 +204,7 @@ Whole program, minimum of 5 runs, in ms. 1M int64s except the last row, whose ob
 Filling and sorting 100,000 int64s ten times takes 20.8 ms in a fixed array and 23.8 in an array, whose filling is slower too. `sortInts.core.bob` compiles in 76.8 ms at `-O2` instead of 94.5, and in 25.1 at `-O0` instead of 23.0.
 
 ## Compile time
-2026-12-29 (P12-55 to P12-61). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.
+2026-12-29 (P12-55 to P12-61). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about an hour and a half, an hour of it for the 100,000 lines of [The files of real projects](#the-files-of-real-projects); `--sizes=1000,10000 --runs=2` takes about a quarter of an hour, and `--only=` picks sections.
 
 - bobc 0.1.0 (front end c7fbdbb9c14dacf8; 48428f994fc9feaa for the two tables of modules)
 - clang version 23.1.2 (https://github.com/llvm/llvm-project.git 85ac560262434c9ccfc0c183ec22d4138ed647fb)
@@ -443,6 +443,75 @@ Since CS-02 (2026-12-29) an ordinary release `bobc` skips "checking the IR", so 
 | 10,000 in 11 | -O2 | 835 | 1,548 | 955 | 0.54x | 0.88x |
 | 100,000 in 94 | -O0 | 3,538 | 6,138 | 3,532 | 0.58x | 1.00x |
 | 100,000 in 94 | -O2 | 5,982 | 9,558 | 6,846 | 0.63x | 0.87x |
+
+### The files of real projects
+2027-01-02 (CS-03). The tables above are kind to both sides in different ways: their C++ has 20 classes in each source file and includes three headers. `compileBench.py --only=files` compiles one program in the files that real projects have:
+
+- **bob, 20 classes a module**, and **a module for each class**.
+- **C++, 20 classes a file**, and **a file for each class**, with a header of its own. Each source includes only what it uses; one in four classes calls Windows, so it includes `<windows.h>`.
+- **The same, a common header:** every source includes `common.h` first, with `<algorithm>`, `<functional>`, `<memory>`, `<string>`, `<unordered_map>`, `<vector>` and `<windows.h>` (`WIN32_LEAN_AND_MEAN`).
+- **The same, precompiled:** that header is compiled once, as large Windows projects do.
+
+Each class has one more message than above, of four kinds: a generic queue of the class's own record, a sort with a block, a hash table, or a generic message that takes a block and two calls to Windows. C++ uses templates, `std::sort`, `std::unordered_map` and `std::function`. All the programs give the same result.
+
+- bobc 0.1.0 (front end 9abecd71208706fb), clang version 23.1.2, MSVC 19.52.37029. 3 runs and one uncounted, median.
+- **Another machine than above:** an AMD Ryzen AI Max+ 395, 32 threads, 64 GB. Don't compare these times with the other tables'.
+
+**In short:**
+- **Building everything, bob is ahead in every layout that matches.** With a unit for each class, 100,000 lines at -O0 take bob 15.0 s, against 97.8 (clang-cl) and 74.0 (MSVC) with the common header, and 24.0 and 25.4 with it precompiled. With 20 classes in each they take 1.4 s, against 8.7 and 5.5.
+- **Precompiled headers are worth three to four times** on C++'s full builds. Without them most of the time is headers.
+- **After one changed body, precompiled C++ is about level with bob, or ahead.** At 10,000 lines and -O0: 217 and 262 ms, against 182 and 237. At 100,000 clang-cl takes 528 ms, against 382 with 20 classes a module and 907 with a module for each class. At -O2 a module of 20 classes takes longer than one class: 1,225 ms against 419.
+- **After one changed interface, a module for each class is slow: 9.3 s for 100,000 lines**, against 2.1 and 3.0 for precompiled C++. bob compiles 616 modules again, and C++ 118 files. A module is out of date when any interface it reaches has changed, also through other imports; in C++ a forward declaration is enough for most of those. CS-07 is to change that ([design.md](design.md) §11.5b).
+
+**1,000 lines**, link included, 32 at once (ms, and units compiled):
+
+| layout | lines | everything -O0 | one body -O0 | one interface -O0 | everything -O2 | one body -O2 | one interface -O2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bob, 20 classes a module: bobc | 933 | 198 (3) | 179 (1) | 191 (2) | 809 (3) | 781 (1) | 809 (2) |
+| bob, a module for each class: bobc | 1,053 | 293 (17) | 136 (1) | 166 (3) | 328 (17) | 179 (1) | 198 (3) |
+| C++, 20 classes a file: clang-cl | 1,469 | 1,259 (2) | 1,178 (1) | 1,133 (1) | 1,742 (2) | 1,754 (1) | 1,757 (1) |
+| C++, 20 classes a file: MSVC | 1,469 | 887 (2) | 876 (1) | 878 (1) | 1,179 (2) | 1,176 (1) | 1,178 (1) |
+| C++, a file for each class: clang-cl | 1,637 | 1,246 (16) | 642 (1) | 644 (2) | 1,287 (16) | 676 (1) | 702 (2) |
+| C++, a file for each class: MSVC | 1,637 | 932 (16) | 513 (1) | 525 (2) | 1,040 (16) | 548 (1) | 582 (2) |
+| the same, a common header: clang-cl | 1,665 | 1,533 (16) | 897 (1) | 898 (2) | 1,552 (16) | 911 (1) | 927 (2) |
+| the same, a common header: MSVC | 1,665 | 1,172 (16) | 712 (1) | 731 (2) | 1,338 (16) | 714 (1) | 813 (2) |
+| the same, precompiled: clang-cl | 1,665 | 1,514 (17) | 181 (1) | 187 (2) | 1,464 (17) | 250 (1) | 249 (2) |
+| the same, precompiled: MSVC | 1,665 | 1,002 (17) | 169 (1) | 172 (2) | 1,162 (17) | 228 (1) | 299 (2) |
+
+**10,000 lines:**
+
+| layout | lines | everything -O0 | one body -O0 | one interface -O0 | everything -O2 | one body -O2 | one interface -O2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bob, 20 classes a module: bobc | 9,319 | 415 (10) | 237 (1) | 400 (9) | 1,252 (10) | 1,059 (1) | 1,266 (9) |
+| bob, a module for each class: bobc | 10,699 | 1,962 (155) | 182 (1) | 701 (42) | 2,301 (155) | 213 (1) | 843 (42) |
+| C++, 20 classes a file: clang-cl | 14,923 | 1,576 (9) | 1,163 (1) | 1,559 (8) | 2,626 (9) | 2,155 (1) | 2,724 (8) |
+| C++, 20 classes a file: MSVC | 14,923 | 1,191 (9) | 918 (1) | 1,167 (8) | 2,367 (9) | 1,382 (1) | 2,400 (8) |
+| C++, a file for each class: clang-cl | 16,790 | 8,294 (154) | 763 (1) | 1,326 (17) | 8,945 (154) | 786 (1) | 1,407 (17) |
+| C++, a file for each class: MSVC | 16,790 | 6,324 (154) | 660 (1) | 1,087 (17) | 7,672 (154) | 727 (1) | 1,271 (17) |
+| the same, a common header: clang-cl | 16,956 | 10,364 (154) | 894 (1) | 1,648 (17) | 11,150 (154) | 927 (1) | 1,827 (17) |
+| the same, a common header: MSVC | 16,956 | 8,576 (154) | 773 (1) | 1,340 (17) | 9,733 (154) | 824 (1) | 1,643 (17) |
+| the same, precompiled: clang-cl | 16,956 | 3,939 (155) | 217 (1) | 429 (17) | 4,947 (155) | 256 (1) | 678 (17) |
+| the same, precompiled: MSVC | 16,956 | 3,576 (155) | 262 (1) | 514 (17) | 4,967 (155) | 323 (1) | 796 (17) |
+
+**100,000 lines:**
+
+| layout | lines | everything -O0 | one body -O0 | one interface -O0 | everything -O2 | one body -O2 | one interface -O2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bob, 20 classes a module: bobc | 92,767 | 1,414 (75) | 382 (1) | 1,420 (74) | 5,242 (75) | 1,225 (1) | 5,340 (74) |
+| bob, a module for each class: bobc | 106,882 | 14,952 (1524) | 907 (1) | 9,317 (616) | 18,828 (1524) | 908 (1) | 8,944 (616) |
+| C++, 20 classes a file: clang-cl | 148,981 | 8,720 (74) | 1,385 (1) | 7,177 (73) | 12,717 (74) | 2,215 (1) | 11,759 (73) |
+| C++, 20 classes a file: MSVC | 148,981 | 5,522 (74) | 1,403 (1) | 5,628 (73) | 14,577 (74) | 1,676 (1) | 14,024 (73) |
+| C++, a file for each class: clang-cl | 167,806 | 71,364 (1523) | 1,067 (1) | 5,939 (118) | 83,072 (1523) | 957 (1) | 6,764 (118) |
+| C++, a file for each class: MSVC | 167,806 | 54,489 (1523) | 1,647 (1) | 5,342 (118) | 69,066 (1523) | 1,548 (1) | 6,541 (118) |
+| the same, a common header: clang-cl | 169,341 | 97,768 (1523) | 1,195 (1) | 8,054 (118) | 110,784 (1523) | 1,104 (1) | 9,067 (118) |
+| the same, a common header: MSVC | 169,341 | 74,015 (1523) | 1,765 (1) | 7,057 (118) | 91,589 (1523) | 1,631 (1) | 8,498 (118) |
+| the same, precompiled: clang-cl | 169,341 | 23,952 (1524) | 528 (1) | 2,098 (118) | 42,841 (1524) | 419 (1) | 3,776 (118) |
+| the same, precompiled: MSVC | 169,341 | 25,431 (1524) | 1,254 (1) | 2,953 (118) | 42,781 (1524) | 1,070 (1) | 4,395 (118) |
+
+- The lines are those of each layout's own files, so C++'s have its declarations twice and its includes.
+- Times at 10,000 lines varied by up to 25% between three measurements, more than the others; the table is the last one.
+- On this machine `bobc.exe` runs slower from the build folder, where these times are from, than a copy of it elsewhere: 2.0 s against 1.3 for the 155 modules. Why isn't known.
+- The first measurement of 100,000 lines found that `bobc` couldn't link 1,524 modules: P33-17.
 
 ### A generic container with 50 element types, compile only (ms; 594 lines of bob, 703 of C++)
 

@@ -1,7 +1,7 @@
 """Compile time, bob against C++ (docs/benchmarks.md "Compile time"). Generates the programs, compiles them with bobc,
 clang-cl (the LLVM that bobc uses) and MSVC, checks that they compute the same, and prints the tables.
 
-    python tools/bench/compileBench.py                          everything, about 15 minutes
+    python tools/bench/compileBench.py                          everything, about an hour and a half
     python tools/bench/compileBench.py --sizes=1000,10000 --runs=2 --only=unit,phases
 
 Needs a release build of bob (bobc, diagnosticsBench) and Visual Studio. Generated files go to out/compileBench.

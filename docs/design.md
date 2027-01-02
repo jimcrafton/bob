@@ -1757,6 +1757,40 @@ import core, 1.0;
   - Selectors are merged across modules at link time, so protocol sends work across the boundary.
 - Compile-time code may use imported declarations. The JIT loads the imported libraries.
 
+### 11.5b Compiling only what depends on a change **[Proposed 2027-01-02, CS-07]**
+**The problem.** A module records the fingerprint of every interface it reaches, and is out of date when one of them changes. Imports are transitive, so in a program with a module for each class one new message compiles 616 of 1,524 modules again (benchmarks.md, "The files of real projects"). Most of them never use it.
+
+**The aim** is to compile fewer without ever missing one (the user, 2027-01-02). So the dependencies aren't worked out afterwards from what the code looks like: they're what the analyzer had to ask to compile it at all.
+
+**1. One gate.** A parsed interface belongs to one class, and nothing else can hold it or reach its tree. The analyzer, the code generator and compile-time code ask it questions, and asking is what records them. A use that isn't recorded can't be written.
+
+| Question | What's recorded with it |
+|---|---|
+| What is `Square` in `geometry`? | the fingerprint of that declaration |
+| Does `geometry` declare `Circle`? | the same, or that it doesn't |
+| Who extends `array`? Which classes answer `area`? Who adopts a protocol? | the fingerprint of the whole answer |
+| The module's version, kind (static or DLL) and links | the answer |
+
+- **"No" is an answer.** Imports are transitive, so a new name in a distant module can make a name ambiguous, or a new `extends` can add a message.
+- **A declaration's fingerprint covers its own text, and not what it mentions.** Whoever goes on to a type it mentions asks again, and that's recorded too. So layouts, constants and generic blocks that come through another module are covered without a rule of their own.
+- **Declarations are read when asked for.** Today every module's are entered at the start, which would be asking for all of them. It should also shorten compiles with many imports: that work is why each interface in a long chain takes longer than the one before (benchmarks.md, "What made it faster").
+- **A class's identity** (`"unit.Class#fingerprint"`) has the module's fingerprint today. It gets the class's own, or every class would change with its module.
+
+**2. The rule.** `--make` asks a module's recorded questions of the interfaces as they are now. If the source, the options, the compiler and every answer are the same, so is everything the compile could have seen, and its output. If one differs, the module is compiled. This needs compiles that give the same output from the same input, which the test below checks as well.
+- A module that was compiled again may have a new interface, and its importers' questions are asked of that one. So a change goes exactly as far as it's seen.
+- The record is outside the interface's own fingerprint, as `built:` is.
+- `sema.staleModule` uses the same record, so a library without source still fits when nothing it used has changed.
+
+**3. The proof.**
+- **A test in `tools/check.py`** makes random programs and random changes to them: bodies, messages, fields, constants, generic blocks, names that become ambiguous, imports. After each one, the incremental build must have the same bytes as a clean build. A hole in the gate shows up here.
+- **The link** asks every module's questions again, so a module that's out of date is an error, whoever built it.
+
+**To settle first:**
+- the list of questions: every place that looks at all modules today, such as `declarationsNamed`, reflection's tables and the compile-time evaluator
+- where the record is kept: in the `.bobi`'s header, or in a file beside it
+- how fine a declaration is: a whole class, or its messages and its layout apart. Apart, a new message leaves those alone that only hold the class
+- what the editor's server and the tools, which share the analyzer, do with the record
+
 ### 11.5a Namespaces **[Decided 2026-11-30, the user's call: blocks, qualified by default, opened with `use`]**
 A unit can divide its declarations into named namespaces. Outside a namespace its names are written qualified, unless a `use` line opens them, as in C++ (`using namespace`, `using std::string`, `namespace fs = …`) and Python (`from x import a, b`, `import x as y`).
 ```
@@ -1908,7 +1942,7 @@ Phases 34 to 49 are planned in `docs/roadmap.md`; of phase 34, P34-07 is built (
 | MX | Hosted macOS arm64 (§11.8) | **Done 2026-12-30**, MX-01 to MX-11 |
 | TG | `Target`, platform folders and build options (§13) | TG-01, TG-02, TG-04, TG-06 and TG-07 are built (2026-12-31); TG-03, TG-05 and TG-08 aren't |
 | DBG | Debugging (`bob-proposal-debugging.md`) | Step 1 is built (`bobc -g`, Natvis), and DWARF for Linux and macOS; DBG-2 to DBG-8 aren't |
-| CS | Compiler speed | CS-01 and CS-02 are built; CS-03 to CS-06 aren't |
+| CS | Compiler speed | CS-01 to CS-03 are built; CS-07 is proposed (§11.5b) and next; CS-04 to CS-06 aren't |
 
 ---
 
