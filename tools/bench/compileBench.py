@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 import generateSources as sources  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-SECTIONS = ["unit", "phases", "modules", "chain", "generics", "programs", "editor"]
+SECTIONS = ["unit", "phases", "modules", "chain", "files", "generics", "programs", "editor"]
 LEVELS = ["-O0", "-O2"]
 CL_LEVEL = {"-O0": "/Od", "-O2": "/O2"}
 CPP_FLAGS = ["/nologo", "/c", "/EHsc", "/permissive-", "/std:c++latest", "/MT", "/DNDEBUG", "/bigobj"]
@@ -281,17 +281,23 @@ class Bench:
 
     # -----------------------------------------------------------------------
 
-    def ninjaFile(self, tree, folder, compiler, level):
-        """Header dependencies come from the compiler (/showIncludes), as in a real build."""
+    def ninjaFile(self, sources, folder, compiler, level, precompiled=None):
+        """Header dependencies come from the compiler (/showIncludes), as in a real build. `precompiled` makes common.pch."""
         folder.mkdir(parents=True, exist_ok=True)
-        compile = " ".join([f'"{compiler}"', "/showIncludes", *CPP_FLAGS, CL_LEVEL[level], "$in", "/Fo$out"])
+        compile = " ".join([f'"{compiler}"', "/showIncludes", *CPP_FLAGS, CL_LEVEL[level], "$pch", "$in", "/Fo$out"])
         link = f'"{self.lldLink if compiler == self.clang else self.tool("link")}" /nologo @$out.rsp /out:$out'
         lines = ["rule cc", f"  command = {compile}", "  deps = msvc", "rule link", f"  command = {link}", "  rspfile = $out.rsp",
                  "  rspfile_content = $in", ""]
         objects = []
-        for source in tree.cppSources:
+
+        def compile_(source, needs="", flags=""):
             objects.append(f"{source.stem}.obj")
-            lines.append(f"build {source.stem}.obj: cc {str(source).replace(':', '$:')}")
+            lines.extend([f"build {source.stem}.obj: cc {str(source).replace(':', '$:')}{needs}", f"  pch = {flags}"])
+
+        if precompiled is not None:
+            compile_(precompiled, flags="/Yccommon.h /Fpcommon.pch")
+        for source in sources:
+            compile_(source, *((" | common.obj", "/Yucommon.h /Fpcommon.pch") if precompiled is not None else ()))
         lines += [f"build app.exe: link {' '.join(objects)}", "default app.exe", ""]
         (folder / "build.ninja").write_text("\n".join(lines), encoding="utf-8")
 
@@ -333,31 +339,62 @@ class Bench:
         cpp = {"clang-cl": (self.clang, folder / f"clang{level}"), "MSVC": (self.tool("cl"), folder / f"msvc{level}")}
         builds = {"bobc": (make, bobOut, tree.bobShared, tree.bobShared)}
         for name, (compiler, out) in cpp.items():
-            self.ninjaFile(tree, out, compiler, level)
+            self.ninjaFile(tree.cppSources, out, compiler, level)
             builds[name] = ([self.tool("ninja"), "-C", out], out, tree.cppSharedSource, tree.cppSharedHeader)
         for name, (command, out, bodyFile, interfaceFile) in builds.items():
-            def compiled(result, isBob=name == "bobc"):
-                # ninja counts the link as a step.
-                if isBob:
-                    return len(re.findall(r"^bobc: compiling ", result.output, re.M))
-                return len(re.findall(r"^\[\d+/\d+\]", result.output, re.M)) - 1
-
-            def clean(_):
-                for file in out.glob("*"):
-                    if file.name != "build.ninja":
-                        file.unlink()
-
-            out.mkdir(parents=True, exist_ok=True)
-            result = self.median(command, before=clean)
-            times["clean"][name] = (result.ms, compiled(result))
-            for what, file, change in () if not changes else (("body", bodyFile, sources.changeBody), ("interface", interfaceFile, sources.changeInterface)):
-                original = file.read_text(encoding="utf-8")
-                result = self.median(command, before=lambda i: file.write_text(change(original, i + 2), encoding="utf-8", newline="\n"))
-                times[what][name] = (result.ms, compiled(result))
-                file.write_text(original, encoding="utf-8", newline="\n")
-                self.run(command)
+            for what, found in self.timeBuilds(command, out, bodyFile, interfaceFile, name == "bobc", changes).items():
+                times[what][name] = found
         self.checkSame(f"modules at {level}", [out / "app.exe" for _, out, _, _ in builds.values()])
         return times
+
+    def timeBuilds(self, command, out, bodyFile, interfaceFile, isBob, changes=True):
+        """What was built -> (ms, units compiled): everything, then after a change to each file."""
+        def compiled(result):
+            # ninja counts the link as a step.
+            if isBob:
+                return len(re.findall(r"^bobc: compiling ", result.output, re.M))
+            return len(re.findall(r"^\[\d+/\d+\]", result.output, re.M)) - 1
+
+        def clean(_):
+            for file in out.glob("*"):
+                if file.name != "build.ninja":
+                    file.unlink()
+
+        out.mkdir(parents=True, exist_ok=True)
+        result = self.median(command, before=clean)
+        times = {"clean": (result.ms, compiled(result))}
+        for what, file, change in () if not changes else (("body", bodyFile, sources.changeBody), ("interface", interfaceFile, sources.changeInterface)):
+            original = file.read_text(encoding="utf-8")
+            result = self.median(command, before=lambda i: file.write_text(change(original, i + 2), encoding="utf-8", newline="\n"))
+            times[what] = (result.ms, compiled(result))
+            file.write_text(original, encoding="utf-8", newline="\n")
+            self.run(command)
+        return times
+
+    def files(self):
+        """The program in the files that real projects have."""
+        for size in self.options.sizes:
+            folder = self.work / f"files{size}"
+            shutil.rmtree(folder, ignore_errors=True)
+            layouts = sources.writeFiles(folder, size)
+            rows = {}
+            for level in LEVELS:
+                programs = []
+                for layout, tree in layouts.items():
+                    isBob = not tree.sources
+                    for name, compiler in {"bobc": self.bobc}.items() if isBob else {"clang-cl": self.clang, "MSVC": self.tool("cl")}.items():
+                        out = tree.main.parent / f"{name}{level}"
+                        command = [self.tool("ninja"), "-C", out]
+                        if isBob:
+                            command = [self.bobc, "--make", "-v", level, f"--unit-output-dir={out}", tree.main, "-o", out / "app.exe"]
+                        else:
+                            self.ninjaFile(tree.sources, out, compiler, level, tree.precompiled)
+                        times = self.timeBuilds(command, out, tree.bodyFile, tree.interfaceFile, isBob)
+                        rows.setdefault((layout, name), [f"{layout}: {name}", f"{tree.lines:,}"]).extend(f"{seconds(ms)} ({units})" for ms, units in times.values())
+                        programs.append(out / "app.exe")
+                self.checkSame(f"files at {level}", programs)
+            self.add(f"{size:,} lines in the files of real projects, link included, {os.cpu_count()} at once (ms, and units compiled)", table(
+                ["layout", "lines", *[f"{what} {level}" for level in LEVELS for what in ("everything", "one body", "one interface")]], rows.values()))
 
     # -----------------------------------------------------------------------
 
@@ -444,7 +481,7 @@ def main():
         bench = Bench(options)
         versions = bench.versions()
         print(versions)
-        steps = {"unit": bench.unit, "phases": bench.timePhases, "modules": bench.modules, "chain": bench.chain, "generics": bench.generics, "programs": bench.programs,
+        steps = {"unit": bench.unit, "phases": bench.timePhases, "modules": bench.modules, "chain": bench.chain, "files": bench.files, "generics": bench.generics, "programs": bench.programs,
                  "editor": bench.editor}
         for name in SECTIONS:
             if name in chosen:
