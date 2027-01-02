@@ -91,8 +91,11 @@ struct DriverOptions {
     // Where `import` looks for interfaces (after the source file's own directory).
     std::vector<std::string> modulePaths;
     // `--module-interface=name=path`: the interface `import name` reads, ahead of any search.
-    // `--make` passes these so each compile reads exactly the interfaces it built.
+    // `--make` passes them, in a list, so each compile reads exactly the interfaces it built.
     std::vector<std::pair<std::string, std::string>> moduleInterfaces;
+    // The files of `--link-list=`, `--module-path-list=` and `--module-interface-list=`. Each line is one more link input,
+    // `modulePaths` or `moduleInterfaces`, in its option's place on the command line.
+    std::vector<std::string> listFiles;
     // `--interface-ready=<file>`, which `--make` passes: write the interface as soon as it's known, before
     // the code, and then make this empty file. An import may have no compiled code yet.
     std::string interfaceReady;

@@ -856,6 +856,20 @@ protected:
     }
 };
 
+// Windows takes 32,767 characters in a command line, which the libraries of a few hundred modules fill.
+TEST_F(Modules, LinksMoreLibrariesThanACommandLineTakes)
+{
+    const std::string folder = "caf\xC3\xA9 with spaces/";
+    ASSERT_FALSE(llvm::sys::fs::create_directory(workPath(folder.c_str())));
+    write(folder + "kit.bob", "module kit, 1.0.0\n{\n    interface { @[extern: \"C\"] msg answer -> int32 { return 42; } }\n}\n");
+    write("app.bob", "program app, 1.0.0\n{\n    @[extern: \"C\"] msg answer -> int32;\n    msg main: (args: array) -> int32 { return unsafe (self answer); }\n}\n");
+    std::string output;
+    ASSERT_EQ(build(folder + "kit.bob", output), 0) << output;
+    const std::string library = workPath((folder + bob::staticLibraryName(bob::hostSystem, "kit")).c_str());
+    ASSERT_EQ(build("app.bob", output, false, std::vector<std::string>(40000 / library.size(), library)), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 42);
+}
+
 // Every step takes paths as UTF-8, whatever the code page: the source, the interface it imports, the
 // library it links, the executable and the depfile.
 TEST_F(Modules, FoldersOutsideTheCodePage)
@@ -2357,6 +2371,36 @@ TEST_F(Modules, MakeKeepsBobDlls)
 
 // In parallel: each module in its own bobc process, as soon as its imports are built; the
 // outputs in --unit-output-dir, and a depfile naming every source read.
+// The interfaces a module reads are more than a command line takes, and --make's own list of them isn't.
+TEST_F(Modules, MakeBuildsAModuleWithManyImports)
+{
+    std::string imports;
+    std::string sum = "0";
+    for (int i = 0; i < 100; ++i) {
+        const std::string name = "part" + std::to_string(i) + std::string(60, 'x');
+        write(name + ".bob", "module " + name + ", 1.0.0\n{\n    interface { msg one -> int32 { return 1; } }\n}\n");
+        imports += "import " + name + ";\n";
+        sum += " + " + name + " one";
+    }
+    write("all.bob", "module all, 1.0.0\n" + imports + "{\n    interface { msg sum -> int32 { return " + sum + "; } }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport all;\n{\n    msg main: (args: array) -> int32 { return all sum; }\n}\n");
+    const std::string units = "units" + std::string(100, 'u');
+    std::string output;
+    ASSERT_EQ(make("app.bob", output,
+                   [&](bob::driver::DriverOptions& options) {
+                       options.jobs = 16;
+                       options.verbose = false;
+                       options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + hostFile("/bobc.exe");
+                       options.unitOutputDir = workPath(units.c_str());
+                       options.listFiles = {workPath("list.txt")};
+                       options.depFile = workPath("app.d");
+                   }),
+              0)
+        << output.substr(0, 2000);
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 100);
+    EXPECT_NE(readWork("app.d").find("list.txt"), std::string::npos);
+}
+
 TEST_F(Modules, MakeCompilesModulesInParallel)
 {
     // A diamond: left and right both import base, and can compile at the same time.

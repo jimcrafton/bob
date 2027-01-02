@@ -140,12 +140,23 @@ TEST_F(LinuxLinks, AnotherLibrarysFolderDoesntCount)
     ASSERT_EQ(shell("mkdir lib\n"
                     "echo 'int first(void) { return 1; }' > t.c; cc -shared -fPIC -Wl,-soname,libfirst.so.1 t.c -o libfirst.so.1; cp libfirst.so.1 lib/libfirst.so\n"
                     "echo 'int answer(void) { return 7; }' > t.c; cc -shared -fPIC t.c -o libplain.so\n"
-                    "echo 'int wrong(void) { return 9; }' > t.c; cc -shared -fPIC t.c -o lib/libplain.so"),
+                    "echo 'int wrong(void) { return 9; }' > t.c; cc -shared -fPIC t.c -o lib/libplain.so; cc -c t.c; ar rcs extra.a t.o"),
               0)
         << messages();
     write("app.bob", answerOf("first, plain"));
     std::string output;
     ASSERT_EQ(build("app.bob", output, [&](bob::driver::DriverOptions& options) { options.modulePaths = {workPath("lib")}; }), 0) << output;
+    EXPECT_EQ(shell("./app"), 7) << messages();
+
+    // The same through a file, as more libraries than a command line takes need.
+    const std::string extra = workPath("extra.a");
+    ASSERT_EQ(build("app.bob", output,
+                    [&](bob::driver::DriverOptions& options) {
+                        options.modulePaths = {workPath("lib")};
+                        options.linkInputs.assign(40000 / extra.size(), extra);
+                    }),
+              0)
+        << output;
     EXPECT_EQ(shell("./app"), 7) << messages();
 }
 

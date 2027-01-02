@@ -2,6 +2,7 @@
 
 #include "abi.h"
 #include "driver/driverOptions.h"
+#include "driver/temporaryFile.h"
 #include "driver/toolchain.h"
 
 #include <llvm/ADT/SmallString.h>
@@ -192,14 +193,25 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     return args;
 }
 
+// As LLVM's linkers read it: by Windows' rules there, where `\` is only itself, and by the shell's elsewhere.
+static std::string quotedForResponseFile(const std::string& argument)
+{
+    std::string quoted = "\"";
+    for (char c : argument) {
+        if (hostSystem != TargetSystem::windows && (c == '"' || c == '\\')) {
+            quoted += '\\';
+        }
+        quoted += c;
+    }
+    if (hostSystem == TargetSystem::windows) {
+        quoted.append(argument.size() - llvm::StringRef(argument).rtrim('\\').size(), '\\');   // at the end they'd escape the quote
+    }
+    return quoted + "\"";
+}
+
 std::optional<std::string> runLink(const LinkJob& job, const ToolchainPaths& paths, std::string* commandLine)
 {
     std::vector<std::string> args = job.buildArguments(paths);
-    std::vector<llvm::StringRef> argRefs;
-    for (const std::string& arg : args) {
-        argRefs.push_back(arg);
-    }
-
     if (commandLine != nullptr) {
         commandLine->clear();
         for (const std::string& arg : args) {
@@ -211,8 +223,18 @@ std::optional<std::string> runLink(const LinkJob& job, const ToolchainPaths& pat
     }
 
     std::string error;
+    // Its arguments are in a file, as the libraries of many modules are more than a command line takes.
+    std::string text;
+    for (size_t i = 1; i < args.size(); ++i) {
+        text += quotedForResponseFile(args[i]) + "\n";
+    }
+    TemporaryFile file;
+    if (std::optional<std::string> failed = file.write(text, "rsp")) {
+        return failed;
+    }
+    const std::string fromFile = "@" + file.path();
     bool executionFailed = false;
-    int result = llvm::sys::ExecuteAndWait(paths.linker, argRefs, std::nullopt, {}, 0, 0, &error, &executionFailed);
+    int result = llvm::sys::ExecuteAndWait(paths.linker, {paths.linker, fromFile}, std::nullopt, {}, 0, 0, &error, &executionFailed);
     if (executionFailed) {
         return "could not run linker '" + paths.linker + "': " + error;
     }

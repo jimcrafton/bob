@@ -276,6 +276,21 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
+**Lists of files.** An option that takes several files or folders has a second form that reads them from a file:
+
+| option | the same as | a line of the file |
+|---|---|---|
+| `--link-list=<file>` | `.obj`, `.lib`, `.def`, `.o` and `.a` files after the input | `libs/physics.lib` |
+| `--module-path-list=<file>` | `--module-path=` for each | `libs/modules` |
+| `--module-interface-list=<file>` | `--module-interface=` for each | `geometry=out/geometry.bobi` |
+
+- The file is UTF-8 text with one entry on each line, without quotes, so a path may have spaces. Empty lines don't count. An entry that doesn't fit is an error with the file and the line.
+- Relative paths start at the folder `bobc` runs in, not the list's.
+- The entries count as if they stood in the option's place, so a list can be given more than once and beside the ordinary form.
+- `--depfile=` names the lists too, so Ninja builds again when one changes.
+
+There's no limit to how many a list has. Windows takes 32,767 characters in a command line, which the paths of a few hundred modules fill. `bobc` uses files for what it starts itself as well: `--make` gives each compile a `--module-interface-list=`, and the linker reads its arguments from a file (`@file`). `-v` prints the link command with all of them.
+
 `-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. A Linux program has its debug information in itself instead, and a macOS one in `out/app.dSYM`. It works with every `-O` level, `--dll` and `--profile`.
 
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
@@ -306,7 +321,7 @@ bobc --make -v app.bob                       # or --verbose: say what is compile
 - **Without source.** `--make` can't rebuild a module that has only an interface. When another `bobc` built it, the import is the warning `sema.otherCompiler`, with `--make` or without: get a copy of the library built by this version.
 - **Parallel.** A module compiles as soon as the interfaces of everything it imports are written, which is before their code is generated: a module that another waits for writes its `.bobi` right after its analysis. So even modules that each import the one before overlap. When only one module can start and others wait for it, `bobc` works out its interface in its own process, where it has already read those of the modules before it, and a child then compiles the code. A module with compile-time code is always left to its child. Two kinds wait for their imports' code as well: a module whose compile-time code runs some of it, and a bob DLL, which links it. An interrupted build leaves a `.bobi` with no `.lib`, which counts as not built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
 - **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--target`, `--reflect-max`, `--contracts`, `--error-traces`, `--warnings-as-errors`, `--verify-ir` and toolchain options. `--warnings-as-errors` counts as a build option, so a module that was built without it is compiled again and its warnings show. `--subsystem`, `--dll` and `-c` apply only to the input.
-- **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
+- **Exact interfaces.** Each compile is told which interface every module it imports must come from (by a `--module-interface-list=` with lines such as `geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
 - **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
 
 Without `--make`, `bobc` builds only its input, as before.

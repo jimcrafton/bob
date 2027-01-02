@@ -2,9 +2,13 @@
 
 #include "driver/objectEmitter.h"
 #include "moduleSearch.h"
+#include "source/pathText.h"
 
 #include <algorithm>
 #include <charconv>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <string_view>
 
 namespace bob::driver {
@@ -66,6 +70,63 @@ std::optional<std::string> checkCpu(const DriverOptions& options, TargetSystem t
     // `native` is the processor bobc runs on, and v2 to v4 are levels of x86-64.
     if (options.cpu != "baseline" && (options.cpu == "native" ? isX64(target) != isX64(hostSystem) : !isX64(target))) {
         return "--cpu=" + options.cpu + " isn't a processor that --target=" + targetName(target) + " runs on";
+    }
+    return std::nullopt;
+}
+
+// `.obj`, `.lib`, `.def` …: false for a file that isn't linked.
+bool addLinkInput(DriverOptions& options, std::string_view path)
+{
+    if (hasExtension(path, ".def")) {
+        options.defInputs.emplace_back(path);
+        return true;
+    }
+    if (!hasExtension(path, ".obj") && !hasExtension(path, ".lib") && !hasExtension(path, ".o") && !hasExtension(path, ".a")) {
+        return false;
+    }
+    options.linkInputs.emplace_back(path);
+    return true;
+}
+
+// `geometry=out/geometry.bobi`: false for anything else.
+bool addModuleInterface(DriverOptions& options, std::string_view value)
+{
+    const size_t equals = value.find('=');
+    if (equals == std::string_view::npos || equals == 0 || equals + 1 == value.size()) {
+        return false;
+    }
+    options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
+    return true;
+}
+
+// Gives `add` each line of the file `path` but the empty ones. `add` answers false for one that isn't `entry`.
+std::optional<std::string> readList(DriverOptions& options, const std::string& option, const std::string& path, const char* entry,
+                                    const std::function<bool(std::string_view)>& add)
+{
+    if (path.empty()) {
+        return option + " needs a file with " + entry + " on each line";
+    }
+    std::ifstream file(pathFromUtf8(path), std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    if (!file) {
+        return option + ": cannot read '" + path + "'";
+    }
+    if (text.find('\0') != std::string::npos) {
+        return option + ": '" + path + "' isn't UTF-8 text";   // UTF-16, as some Windows tools write
+    }
+    options.listFiles.push_back(path);
+    size_t number = 0;
+    for (size_t begin = text.starts_with("\xEF\xBB\xBF") ? 3 : 0; begin < text.size();) {
+        const size_t end = std::min(text.find('\n', begin), text.size());
+        std::string_view line = std::string_view(text).substr(begin, end - begin);
+        begin = end + 1;
+        ++number;
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        if (!line.empty() && !add(line)) {
+            return path + ":" + std::to_string(number) + ": " + option + " takes " + entry + " on each line, not '" + std::string(line) + "'";
+        }
     }
     return std::nullopt;
 }
@@ -138,6 +199,7 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
 #endif
     for (size_t i = 0; i < args.size(); ++i) {
         std::string_view arg = args[i];
+        std::string list;
         if (arg == "-h" || arg == "--help") {
             options.showHelp = true;
         }
@@ -231,12 +293,30 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         }
         else if (arg.starts_with("--module-interface=")) {
             std::string_view value = arg.substr(std::string_view("--module-interface=").size());
-            size_t equals = value.find('=');
-            if (equals == std::string_view::npos || equals == 0 || equals + 1 == value.size()) {
+            if (!addModuleInterface(options, value)) {
                 return "--module-interface takes a module and its interface, as in --module-interface=geometry=out/geometry.bobi, not '" +
                        std::string(value) + "'";
             }
-            options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
+        }
+        else if (takeValue(arg, "--link-list=", list)) {
+            if (std::optional<std::string> error = readList(options, "--link-list", list, "an .obj, .lib, .def, .o or .a file",
+                                                            [&](std::string_view line) { return addLinkInput(options, line); })) {
+                return error;
+            }
+        }
+        else if (takeValue(arg, "--module-path-list=", list)) {
+            if (std::optional<std::string> error = readList(options, "--module-path-list", list, "a folder", [&](std::string_view line) {
+                    options.modulePaths.emplace_back(line);
+                    return true;
+                })) {
+                return error;
+            }
+        }
+        else if (takeValue(arg, "--module-interface-list=", list)) {
+            if (std::optional<std::string> error = readList(options, "--module-interface-list", list, "a module and its interface, as in geometry=out/geometry.bobi,",
+                                                            [&](std::string_view line) { return addModuleInterface(options, line); })) {
+                return error;
+            }
         }
         else if (takeValue(arg, "--interface-ready=", options.interfaceReady)) {
         }
@@ -341,11 +421,7 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.starts_with("-")) {
             return "unknown option '" + std::string(arg) + "'";
         }
-        else if (hasExtension(arg, ".obj") || hasExtension(arg, ".lib") || hasExtension(arg, ".o") || hasExtension(arg, ".a")) {
-            options.linkInputs.push_back(std::string(arg));
-        }
-        else if (hasExtension(arg, ".def")) {
-            options.defInputs.push_back(std::string(arg));
+        else if (addLinkInput(options, arg)) {
         }
         else if (options.inputPath.empty()) {
             options.inputPath = std::string(arg);
@@ -562,6 +638,9 @@ const char* driverUsage()
            "  --module-path=<dir>     also look for imported modules here (repeatable): their interfaces (.bobi),\n"
            "                          and with --make their source (.bob); each folder's platform/<os>/ and the like\n"
            "                          come before the folder itself\n"
+           "  --module-path-list=<file>\n"
+           "                          the same, for each line of a file\n"
+           "  --link-list=<file>      also link the .obj, .lib and .def files (.o and .a) that a file names, one on each line\n"
            "  --make                  first build the imported modules whose source is found and that are out of date\n"
            "                          (source, interface they import, or build options changed), then the input\n"
            "  --build-all             like --make, but rebuild every imported module that has source\n"
@@ -569,7 +648,9 @@ const char* driverUsage()
            "  --unit-output-dir=<dir> where --make writes modules' .lib and .bobi (default: beside their source)\n"
            "  --depfile=<file>        write a Makefile rule naming every file the build read (for Ninja/CMake)\n"
            "  --module-interface=<module>=<file>\n"
-           "                          the interface 'import <module>' reads, ahead of any search (--make passes these)\n"
+           "                          the interface 'import <module>' reads, ahead of any search\n"
+           "  --module-interface-list=<file>\n"
+           "                          the same, with a <module>=<file> on each line of a file (--make passes one)\n"
            "  --compare-interface=<file>\n"
            "                          with --dll=bob: the .bobi of a released version; a change that breaks programs built\n"
            "                          with it is an error, unless the major version is new\n"

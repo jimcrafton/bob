@@ -55,8 +55,10 @@ MakeResult makeModules(const DriverOptions& options, const CompileHere& compileH
 DriverOptions moduleOptions(const DriverOptions& options, const std::string& source, const std::string& library,
                             std::vector<std::pair<std::string, std::string>> interfaces);
 
-// The command line (without the program) that gives a child bobc those options.
-std::vector<std::string> moduleArguments(const DriverOptions& module);
+// The command line (without the program) that gives a child bobc those options. `interfaceList` is the file that has
+// moduleInterfaceList(module), for --module-interface-list=.
+std::vector<std::string> moduleArguments(const DriverOptions& module, const std::string& interfaceList);
+std::string moduleInterfaceList(const DriverOptions& module);
 
 // An interface's header line (`@[interface: "…", depends: "…", …] module name, version`), as
 // sema::writeInterface writes it; `found` is false when the file can't be read or has none.

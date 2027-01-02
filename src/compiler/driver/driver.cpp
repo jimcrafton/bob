@@ -16,6 +16,7 @@
 #include "driver/symbolBundle.h"
 #include "driver/targetCheck.h"
 #include "driver/objectEmitter.h"
+#include "driver/temporaryFile.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
 #include "problems.h"
@@ -256,7 +257,7 @@ int Driver::run(const DriverOptions& options)
     }
 
     primaryOutput_.clear();
-    readFiles_.clear();
+    readFiles_ = options.listFiles;
     keptObject_.clear();
     keptRecord_.clear();
     phases_ = {};
@@ -1166,7 +1167,16 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
     return module;
 }
 
-std::vector<std::string> moduleArguments(const DriverOptions& module)
+std::string moduleInterfaceList(const DriverOptions& module)
+{
+    std::string text;
+    for (const auto& [name, interfacePath] : module.moduleInterfaces) {
+        text += name + "=" + interfacePath + "\n";
+    }
+    return text;
+}
+
+std::vector<std::string> moduleArguments(const DriverOptions& module, const std::string& interfaceList)
 {
     std::vector<std::string> arguments = {module.inputPath, "-o", module.outputPath, "-O" + std::to_string(module.optLevel), "--cpu=" + module.cpu};
     if (module.bobDll) {
@@ -1207,8 +1217,8 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
     for (const std::string& path : module.modulePaths) {
         arguments.push_back("--module-path=" + path);
     }
-    for (const auto& [name, interfacePath] : module.moduleInterfaces) {
-        arguments.push_back("--module-interface=" + name + "=" + interfacePath);
+    if (!module.moduleInterfaces.empty()) {
+        arguments.push_back("--module-interface-list=" + interfaceList);
     }
     if (!module.interfaceReady.empty()) {
         arguments.push_back("--interface-ready=" + module.interfaceReady);
@@ -1221,11 +1231,18 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
 
 namespace {
 
-// Runs a child bobc with its output (stdout and stderr) captured into `output`. `interfaceWritten`
-// runs once the file `ready` is there, which the child makes when others can import the module.
-int runCompiler(const std::string& compiler, const std::vector<std::string>& arguments, const std::string& ready, std::mutex& starting,
-                std::string& output, const std::function<void()>& interfaceWritten)
+// Compiles `module` in a child bobc, its output (stdout and stderr) captured into `output`. `interfaceWritten`
+// runs once the file `module.interfaceReady` is there, which the child makes when others can import the module.
+int runCompiler(const std::string& compiler, const DriverOptions& module, std::mutex& starting, std::string& output,
+                const std::function<void()>& interfaceWritten)
 {
+    TemporaryFile interfaces;
+    if (std::optional<std::string> error = module.moduleInterfaces.empty() ? std::nullopt : interfaces.write(moduleInterfaceList(module), "txt")) {
+        output = "bobc: error: " + *error + "\n";
+        return 1;
+    }
+    const std::vector<std::string> arguments = moduleArguments(module, interfaces.path());
+    const std::string& ready = module.interfaceReady;
     llvm::SmallString<260> capture;
     if (std::error_code ec = llvm::sys::fs::createTemporaryFile("bobc-module", "txt", capture)) {
         output = "bobc: error: cannot create a temporary file: " + ec.message() + "\n";
@@ -1693,7 +1710,7 @@ private:
                             module.interfaceReady = std::string(ready);
                         }
                         Event ended{i, true, 1, {}};
-                        ended.exitCode = runCompiler(options_.compilerPath, moduleArguments(module), module.interfaceReady, starting, ended.output,
+                        ended.exitCode = runCompiler(options_.compilerPath, module, starting, ended.output,
                                                      [&]() { tell({i, false, 0, {}}); });
                         tell(std::move(ended));
                     });

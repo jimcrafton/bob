@@ -3,6 +3,7 @@
 #include "driver/driverOptions.h"
 #include "driver/objectEmitter.h"
 #include "driver/programRecord.h"
+#include "driver/temporaryFile.h"
 
 #include <llvm/Support/raw_ostream.h>
 
@@ -175,7 +176,7 @@ TEST(DriverOptions, Target)
     // A module --make compiles is for the same system.
     DriverOptions module = bob::driver::moduleOptions(program, "b.bob", "libb.a", {});
     DriverOptions child;
-    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module, "units/list.txt"), child));
     EXPECT_EQ(child.target, bob::TargetSystem::linuxGnu);
 
     // Freestanding images have no system, and keep the Windows object format everywhere.
@@ -279,6 +280,44 @@ TEST(DriverOptions, Make)
     EXPECT_TRUE(parse({"--module-interface=geometry", "app.bob"}, badPin).has_value());
 }
 
+// `--link-list=`, `--module-path-list=` and `--module-interface-list=`: a file with an entry on each line, which counts
+// as if it stood in the option's place.
+TEST(DriverOptions, ListsAreReadFromFiles)
+{
+    bob::driver::TemporaryFile links;
+    bob::driver::TemporaryFile paths;
+    bob::driver::TemporaryFile interfaces;
+    ASSERT_FALSE(links.write("\xEF\xBB\xBF" "libs/one.obj\r\n\r\nwith spaces/caf\xC3\xA9.lib\r\nuser32.def", "txt"));
+    ASSERT_FALSE(paths.write("second\nthird\n", "txt"));
+    ASSERT_FALSE(interfaces.write("a=out/a.bobi\nb=out/x=y/b.bobi\n", "txt"));
+    DriverOptions options;
+    EXPECT_EQ(parse({"--target=windows", "first.obj", "--link-list=" + links.path(), "last.obj", "--module-path=first", "--module-path-list=" + paths.path(), "--module-path=fourth",
+                     "--module-interface-list=" + interfaces.path(), "--module-interface=c=c.bobi", "app.bob"},
+                    options),
+              std::nullopt);
+    EXPECT_EQ(options.inputPath, "app.bob");
+    EXPECT_EQ(options.linkInputs, (std::vector<std::string>{"first.obj", "libs/one.obj", "with spaces/caf\xC3\xA9.lib", "last.obj"}));
+    EXPECT_EQ(options.defInputs, std::vector<std::string>{"user32.def"});
+    EXPECT_EQ(options.modulePaths, (std::vector<std::string>{"first", "second", "third", "fourth"}));
+    EXPECT_EQ(options.moduleInterfaces, (std::vector<std::pair<std::string, std::string>>{{"a", "out/a.bobi"}, {"b", "out/x=y/b.bobi"}, {"c", "c.bobi"}}));
+    EXPECT_EQ(options.listFiles, (std::vector<std::string>{links.path(), paths.path(), interfaces.path()}));
+
+    const auto errorOf = [](const std::string& option) {
+        DriverOptions ignored;
+        return parse({option, "app.bob"}, ignored).value_or("");
+    };
+    EXPECT_EQ(errorOf("--link-list="), "--link-list needs a file with an .obj, .lib, .def, .o or .a file on each line");
+    EXPECT_EQ(errorOf("--module-path-list=nowhere/list.txt"), "--module-path-list: cannot read 'nowhere/list.txt'");
+    EXPECT_EQ(errorOf("--link-list=" + paths.path()), paths.path() + ":1: --link-list takes an .obj, .lib, .def, .o or .a file on each line, not 'second'");
+    bob::driver::TemporaryFile bad;
+    ASSERT_FALSE(bad.write("a=a.bobi\n\nb\n", "txt"));
+    EXPECT_EQ(errorOf("--module-interface-list=" + bad.path()),
+              bad.path() + ":3: --module-interface-list takes a module and its interface, as in geometry=out/geometry.bobi, on each line, not 'b'");
+    bob::driver::TemporaryFile wide;
+    ASSERT_FALSE(wide.write(std::string("\xFF\xFE" "a\0", 4), "txt"));
+    EXPECT_EQ(errorOf("--link-list=" + wide.path()), "--link-list: '" + wide.path() + "' isn't UTF-8 text");
+}
+
 // What a module compiled by --make gets: the options its code depends on, never --make itself.
 TEST(DriverOptions, ModuleArguments)
 {
@@ -291,14 +330,16 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_FALSE(module.windowsSubsystem);
     EXPECT_EQ(bob::driver::buildStamp(module), bob::driver::buildStamp(options));
     std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off", "--verify-ir",
-                                         "--runtime-dir=rt", "--module-path=libs", "--module-interface=base=units/base.bobi"};
+                                         "--runtime-dir=rt", "--module-path=libs", "--module-interface-list=units/list.txt"};
     if (bob::hostSystem != bob::TargetSystem::windows) {
         expected.insert(std::find(expected.begin(), expected.end(), "--reflect-max=invoke"), "--target=windows");
     }
-    EXPECT_EQ(bob::driver::moduleArguments(module), expected);
+    EXPECT_EQ(bob::driver::moduleArguments(module, "units/list.txt"), expected);
     // The child parses them back into the same options.
+    bob::driver::TemporaryFile interfaces;
+    ASSERT_FALSE(interfaces.write(bob::driver::moduleInterfaceList(module), "txt"));
     DriverOptions child;
-    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module, interfaces.path()), child));
     EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
     EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
     EXPECT_TRUE(child.verifyIr);
@@ -307,7 +348,7 @@ TEST(DriverOptions, ModuleArguments)
     module.dll = true;
     module.bobDll = true;
     DriverOptions dllChild;
-    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), dllChild));
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module, interfaces.path()), dllChild));
     EXPECT_TRUE(dllChild.dll && dllChild.bobDll);
 
     // Debug info is one of them.
@@ -316,7 +357,7 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off debug=on");
     module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {});
     DriverOptions debugChild;
-    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), debugChild));
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module, "units/list.txt"), debugChild));
     EXPECT_TRUE(debugChild.debugInfo);
 }
 
