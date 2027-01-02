@@ -1034,7 +1034,7 @@ app.bob:12:9: error: 'ThreadOptions apartment:' is for COM, which only windows h
 **Names**
 - An imported module's top-level names are used unqualified.
 - A unit's own declarations shadow imported ones.
-- When two imports declare the same name, unqualified use is `sema.ambiguousName`. Write `a.Point` (types and constants, in type positions and expressions). A constant that two imports declare isn't reported when it's used in an expression: the one from the module imported first is taken.
+- When two imports declare the same name, unqualified use is `sema.ambiguousName`. Write `a.Point`. That's so for types and constants, in type positions and expressions.
 - A module's messages are sent to the module (`geometry quadrantOf: p`). A dotted module name qualifies the same way: `kernel.mm.Page`, `kernel.mm size`.
 - Names inside a module's namespaces follow the rules below.
 
@@ -1063,7 +1063,7 @@ use wire := io.net.tcp;         # name it
 2. among the names a `use … { … }` line chose;
 3. among the names `use x;` lines open, together with the imported modules' top-level names.
 
-Two different declarations found at step 2 or 3 are `sema.ambiguousName` (`'Socket' is declared in both 'io.net' and 'io.files'; write 'io.net.Socket' or 'io.files.Socket'`). A constant used in an expression isn't reported: the first one found is taken. Nothing in another namespace is found without qualifying or a `use`.
+Two different declarations found at step 2 or 3 are `sema.ambiguousName` (`'Socket' is declared in both 'io.net' and 'io.files'; write 'io.net.Socket' or 'io.files.Socket'`). Nothing in another namespace is found without qualifying or a `use`.
 
 A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in order, as: a `use` alias (then the rest of the path inside it); a namespace relative to where the code is (innermost first, so `http.Request` inside `net` works); an imported module, the longest name that matches, then a namespace in it. A prefix that resolves but has no such name is `sema.unknownMember` in an expression, and `sema.unknownType` in a type. In an expression the chain is only read this way when its first name isn't a local variable or a field of `self`. A namespace alone isn't a value (`sema.undeclared`, saying it's a namespace).
 

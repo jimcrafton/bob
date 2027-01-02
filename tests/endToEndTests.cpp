@@ -5443,6 +5443,76 @@ TEST_F(Modules, CompileTimeMessagesInAnInterface)
     EXPECT_NE(output.find("not a digit [compiletime.error]"), std::string::npos) << output;
 }
 
+TEST_F(Modules, NamesOfTwoImportsAreAmbiguous)
+{
+    std::string output;
+    for (const auto& [name, value] : {std::pair<std::string, std::string>{"a", "1"}, {"b", "2"}}) {
+        write(name + ".bob", "module " + name + ", 1.0.0\n{\n    interface {\n        @[constant] BARE := " + value + ";\n        @[constant] RATE := -" + value +
+                                 ".5;\n        @[constant] TYPED: int32 := " + value + ";\n        @[constant] TEXT := \"" + value +
+                                 "\";\n        enum Mode { off; on; }\n    }\n}\n");
+        ASSERT_EQ(build(name + ".bob", output), 0) << output;
+    }
+    const std::string imports = "import a;\nimport b;\n";
+    auto buildApp = [&](const std::string& head, const std::string& body, const std::string& items = "") {
+        write("app.bob", "program app, 1.0.0\n" + head + "{\n" + items + "    msg main: (args: array) -> int32 { " + body + " }\n}\n");
+        output.clear();
+        return build("app.bob", output);
+    };
+    auto count = [&](const std::string& text) {
+        size_t found = 0;
+        for (size_t at = output.find(text); at != std::string::npos; at = output.find(text, at + 1)) {
+            ++found;
+        }
+        return found;
+    };
+
+    struct Case {
+        const char* name;
+        const char* body;
+        const char* items;
+        size_t errors = 1;
+    };
+    const Case cases[] = {
+        {"BARE", "return BARE;", ""},
+        {"BARE", "x := 5; return x + BARE;", ""},
+        {"BARE", "return BARE + BARE;", "", 2},
+        {"BARE", "x: uint8 := BARE; return x asInt32;", ""},
+        {"BARE", "x := [BARE, 5]; return x at: 0;", ""},
+        {"BARE", "n := 0; for i in 1 to: BARE { n := n + i; } return n;", ""},
+        {"BARE", "return TWICE;", "    @[constant] TWICE := BARE * 2;\n"},
+        {"BARE", "return 0;", "    type Upto := 0 to: BARE;\n"},
+        {"BARE", "return 0;", "    type Upto := -5 to: BARE negated;\n"},
+        {"RATE", "r := 1.0; return (r + RATE) asInt32;", ""},
+        {"TYPED", "return TYPED;", ""},
+        {"TEXT", "return TEXT bytes count asInt32;", ""},
+        {"Mode", "return (Mode off) ordinal;", ""},
+        {"Mode", "return 0;", "    type Some := Mode off to: a.Mode on;\n"},
+    };
+    for (const Case& c : cases) {
+        EXPECT_NE(buildApp(imports, c.body, c.items), 0) << c.body << c.items;
+        const std::string name = c.name;
+        EXPECT_EQ(count("'" + name + "' is declared in both 'a' and 'b'; write 'a." + name + "' or 'b." + name + "' [sema.ambiguousName]"), c.errors)
+            << c.body << c.items << output;
+        EXPECT_EQ(count(" error: "), c.errors) << c.body << c.items << output;
+    }
+
+    const std::string spaces = "    namespace n { @[constant] SIZE := 3; }\n    namespace o { @[constant] SIZE := 4; }\n";
+    for (const char* uses : {"use n;\nuse o;\n", "use n { SIZE };\nuse o { SIZE };\n"}) {
+        EXPECT_NE(buildApp(uses, "return SIZE;", spaces), 0) << uses;
+        EXPECT_EQ(count("'SIZE' is declared in both 'n' and 'o'; write 'n.SIZE' or 'o.SIZE' [sema.ambiguousName]"), 1u) << uses << output;
+    }
+
+    // A qualified name, the unit's own, a local and one that's chosen say which is meant.
+    ASSERT_EQ(buildApp(imports, "return a.BARE * 10 + b.BARE + (Some first) ordinal;", "    type Some := a.Mode off to: a.Mode on;\n"), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 12);
+    ASSERT_EQ(buildApp(imports, "return BARE;", "    @[constant] BARE := 7;\n"), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 7);
+    ASSERT_EQ(buildApp(imports, "return self f: 8;", "    msg f: (BARE: int32) -> int32 { return BARE; }\n"), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 8);
+    ASSERT_EQ(buildApp("use n;\nuse o { SIZE };\n", "return SIZE;", spaces), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 4);
+}
+
 TEST_F(Modules, InterfaceRules)
 {
     std::string output;

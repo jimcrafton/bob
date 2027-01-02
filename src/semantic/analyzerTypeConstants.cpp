@@ -148,6 +148,7 @@ std::optional<Analyzer::TypeConstant> Analyzer::foldConstant(const Node* node, c
         const std::string receiverName = dottedName(send->receiver);
         const Declaration declared = !receiverName.empty() ? lookupName(receiverName) : Declaration{};
         if (EnumInfo* info = declared.enumInfo) {
+            lookupName(receiverName, send->receiver->range);   // reports a name that two imports declare
             noteName(send->receiver, declared);
             resolveEnum(info);
             if (info->hasPayloads) {

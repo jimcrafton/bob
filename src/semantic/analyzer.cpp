@@ -4681,6 +4681,7 @@ const Type* Analyzer::checkRealLiteral(const RealLiteral* literal, const Type* e
 // the value checked against that type here.
 const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, ConstantInfo* constant, const Type* expected)
 {
+    lookupName(identifier->name, identifier->range);   // reports a name that two imports declare
     checkConstant(constant);
     model_.constantRefs[identifier->id] = constant;
     checkPrivateUse(identifier->range, Declaration{.constant = constant, .origin = &constant->origin});
