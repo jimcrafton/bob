@@ -1,3 +1,5 @@
+// No build uses this file yet: P34-03 adopts it (docs/bob-security-test-tools-plan-2026-12-31.md).
+//
 // bobContainerFuzz: a libFuzzer operation-replay harness over bob's runtime array and table C ABI, checked
 // against a reference model (std::vector / std::map). The fuzzer bytes are a script of typed operations; any
 // disagreement with the model, or any sanitizer / guard-heap fault, is a finding. Keys and values are int64

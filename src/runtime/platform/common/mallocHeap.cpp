@@ -1,3 +1,5 @@
+// No build uses this file yet: P34-03 adopts it (docs/bob-security-test-tools-plan-2026-12-31.md).
+//
 // Host heap over the C allocator, so AddressSanitizer's redzones and quarantine cover bob's own blocks
 // (roadmap P34-03). Drop-in for pageHeap.cpp in a host ASan/UBSan build.
 #include "platform.h"

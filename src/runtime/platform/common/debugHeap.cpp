@@ -1,3 +1,5 @@
+// No build uses this file yet: P34-02 adopts it (docs/bob-security-test-tools-plan-2026-12-31.md).
+//
 // A debugging heap for bob's runtime: drop-in for platform/common/pageHeap.cpp in a host/debug build
 // (NOT freestanding — it uses mmap/mprotect). Every object block gets its own pages and ends flush against
 // a PROT_NONE guard page, and a freed block's pages are unmapped (poisoned), never reused. So a read or

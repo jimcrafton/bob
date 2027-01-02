@@ -255,6 +255,45 @@ def bash(checks, command, setup, script, processors=jobs):
     return run
 
 
+# Files that no build uses yet, and the roadmap task that adopts each.
+waitingSources = {
+    "src/runtime/platform/common/debugHeap.cpp": "P34-02",
+    "src/runtime/platform/common/mallocHeap.cpp": "P34-03",
+    "tests/runtimeFuzz/containerFuzz.cpp": "P34-03",
+}
+
+
+def sourcesNamed(folder):
+    """The .cpp files under src/ and tests/ that CMake files name, on any system."""
+    paths = [path for top in ("src", "tests") for path in (folder / top).rglob("*.cpp")]
+    sources = {path.relative_to(folder).as_posix() for path in paths}
+    lists = [path for pattern in ("CMakeLists.txt", "*.cmake") for top in ("src", "tests", "cmake") for path in (folder / top).rglob(pattern)]
+    named = set()
+    for path in [folder / "CMakeLists.txt", *lists]:
+        text = re.sub(r"#.*", "", path.read_text(encoding="utf8"))
+        for name in re.findall(r'[^\s"();=]+\.cpp\b', text):
+            if "${" in name:
+                end = "/" + name.rsplit("}", 1)[1].lstrip("/")
+                named.update(source for source in sources if ("/" + source).endswith(end))
+                continue
+            # A list can be included from, or its names put after, a folder above its own.
+            for above in [path.parent, *path.parent.parents]:
+                named.add(os.path.relpath(above / name, folder).replace(os.sep, "/"))
+                if above == folder:
+                    break
+    return sources, sources & named
+
+
+def checkSourcesBuilt(log, folder=root, waiting=waitingSources):
+    sources, named = sourcesNamed(folder)
+    problems = [f"{source}: no CMake file builds it; add it to one, or to waitingSources in tools/check.py with the task that adopts it"
+                for source in sorted(sources - named - set(waiting))]
+    problems += [f"{source}: a CMake file builds it, so take it off waitingSources" for source in sorted(named & set(waiting))]
+    problems += [f"{source}: in waitingSources, but there's no such file" for source in sorted(set(waiting) - sources)]
+    log.write_text("".join(f"ERROR: {problem}\n" for problem in problems), encoding="utf8")
+    return 1 if problems else 0
+
+
 def windowsPart(checks, linuxRuntimeDone, windowsDone):
     bin = root / "out/build/x64-release/bin"
 
@@ -349,6 +388,7 @@ def main():
         parts.append(threading.Thread(target=linuxPart, args=(checks, linuxRuntimeDone, windowsDone, options.quick), daemon=True))
     else:
         linuxRuntimeDone.set()
+    checks.step("every source file is built", checkSourcesBuilt)
     for thread in parts:
         thread.start()
     try:

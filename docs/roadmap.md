@@ -275,6 +275,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P33-13 ✅ | **Done 2027-01-01.** A set of an enum with a member outside 0 to 63 is an error, `sema.enumSetRange`. The mask stopped at 64 bits without a check, so `count` and `includes:` were wrong, differently at `-O0` and `-O2` | the documentation review |
 | P33-14 ✅ | **Done 2027-01-01.** `s: set;` whose element type comes from `add:` or `remove:` of an enum's member is a bitmask in every message sent to it. Those before the type was known, and the one that decided it, ran the hash set's code on the mask: wrong counts, a leak, or invalid IR | found in P33-13 |
 | P33-15 ✅ | **Done 2027-01-01.** Two cases where a name that two imports (or two `use` lines) declare was the first one's without an error are `sema.ambiguousName`: a constant with no written type whose value is a bare number (`LIMIT := 1`) in an expression, and an enum in a range type (`Mode off to: Mode on`) | the documentation review |
+| P33-16 ✅ | **Done 2027-01-01.** `tools/check.py` fails when a `.cpp` under `src/` or `tests/` is neither named by a CMake file nor on its list of files waiting for a task (`waitingSources`), and when that list is out of date. Waiting: `debugHeap.cpp` for P34-02, `mallocHeap.cpp` and `containerFuzz.cpp` for P34-03; each says so in its first line | the user |
 
 **Done when:** each has a test, and the book's safety chapter mentions the seed and the load rule.
 

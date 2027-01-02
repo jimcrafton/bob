@@ -188,6 +188,7 @@ It prints a line for each step, with its time, and exits with 1 if one failed. T
 
 | Part | Steps |
 |---|---|
+| First | every `.cpp` under `src/` and `tests/` is named in a CMake file, or listed in `waitingSources` in the script with the roadmap task that adopts it |
 | Windows | the `x64-release` build, `bobToolingTests`, the sample modules checked with `--check-targets=windows,linux,macos`, `bobTests` in four processes |
 | macOS | the check of `src/runtime/core` below; the `mac-release` build, the runtime in release and debug and its tests, `bobToolingTests`, the samples checked as on Windows, `bobTests` in four processes |
 | | not in quick mode: `tests/threadSanitizer.sh`, `bobToolingTests` under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and five minutes of [fuzzing](#fuzzing) |
