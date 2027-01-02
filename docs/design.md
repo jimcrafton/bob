@@ -1757,77 +1757,45 @@ import core, 1.0;
   - Selectors are merged across modules at link time, so protocol sends work across the boundary.
 - Compile-time code may use imported declarations. The JIT loads the imported libraries.
 
-### 11.5b Compiling only what depends on a change **[Proposed 2027-01-02, CS-07]**
+### 11.5b Compiling only what depends on a change **[Decided 2027-01-02, building: CS-07]**
 **The problem.** A module records the fingerprint of every interface it reaches, and is out of date when one of them changes. Imports are transitive, so in a program with a module for each class one new message compiles 616 of 1,524 modules again (benchmarks.md, "The files of real projects"). Most of them never use it.
 
-**The aim** is to compile fewer without ever missing one (the user, 2027-01-02). So the dependencies aren't worked out afterwards from what the code looks like: they're what the analyzer had to ask to compile it at all.
+**The aim** is to compile fewer without ever missing one (the user, 2027-01-02). So the dependencies aren't worked out afterwards from what the code looks like: what a compile isn't given, it can't depend on.
 
-**1. One gate.** A parsed interface belongs to one class, and nothing else can hold it or reach its tree. The analyzer, the code generator and compile-time code ask it questions, and asking is what records them. A use that isn't recorded can't be written.
+**1. The selection** (built: `InterfaceSelection`, in bobSemantic). `bobc` gives the analyzer only the parts of other interfaces that the module can use:
 
-| Question | What's recorded with it |
+| Part | When |
 |---|---|
-| What is `Square` in `geometry`? | the fingerprint of that declaration |
-| Does `geometry` declare `Circle`? | the same, or that it doesn't |
-| Who extends `array`? Which classes answer `area`? Who adopts a protocol? | the fingerprint of the whole answer |
-| The module's version, kind (static or DLL) and links | the answer |
+| A declaration | the source names it, or something selected needs it |
+| A class's messages | the source uses that message name |
+| A class's fields, superclasses and subclasses | the class itself is used |
+| Only a class's name | it's just the type of a parameter or field |
+| An `extends` block | its type is used, its messages as a class's are |
+| A generic block | whole, with its line numbers, when its name is used |
+| A module's version, DLL and links | always |
 
-- **"No" is an answer.** Imports are transitive, so a new name in a distant module can make a name ambiguous, or a new `extends` can add a message.
-- **A declaration's fingerprint covers its own text, and not what it mentions.** Whoever goes on to a type it mentions asks again, and that's recorded too. So layouts, constants and generic blocks that come through another module are covered without a rule of their own.
-- **Declarations are read when asked for.** Today every module's are entered at the start, which would be asking for all of them. It should also shorten compiles with many imports: that work is why each interface in a long chain takes longer than the one before (benchmarks.md, "What made it faster").
-- **A class's identity** (`"unit.Class#fingerprint"`) has the module's fingerprint today. It gets the class's own, or every class would change with its module.
+- **The source's names** are every word in it, whatever it means there, and the names the compiler uses by itself (`hash`, `iterate` and the like). A word too many costs a compile and nothing else.
+- **"No" is covered.** A new declaration, or a new `extends`, with a name the source has is in the next selection, so a name that becomes ambiguous is found.
+- **Some classes are selected with all their messages,** as a message's place in the class's table matters: `@[open]` ones, those with a subclass, protocols, and those of a bob DLL. Elsewhere a send is a direct call, so another message can come or go. A subclass also keeps what it overrides or implements, and its `@[abstract]` messages.
 
-**2. The rule.** `--make` asks a module's recorded questions of the interfaces as they are now. If the source, the options, the compiler and every answer are the same, so is everything the compile could have seen, and its output. If one differs, the module is compiled. This needs compiles that give the same output from the same input, which the test below checks as well.
-- A module that was compiled again may have a new interface, and its importers' questions are asked of that one. So a change goes exactly as far as it's seen.
-- The record is outside the interface's own fingerprint, as `built:` is.
+**2. The markers.** What's left out leaves a marker: a name that exists but isn't selected, a class that's only a name. When the analyzer, the code generator or compile-time code reaches one, `bobc` adds that part and starts the analysis again. So the rules above only decide how often that happens. The compile that's kept reached no marker, and used only what was selected.
+
+**3. The rule.** A module's `.bobi` (a program's `.bobp`) records its names, with those the markers added, and the fingerprint of its selection, outside the interface's own fingerprint. `--make` selects again with those names from the interfaces as they are now. If the source, the options, the compiler and the selection are the same, so is all the compile saw, and its output. Otherwise the module is compiled.
+- A module that was compiled again may have a new interface, and its importers' selections are made from that one. So a change goes exactly as far as it's seen.
 - `sema.staleModule` uses the same record, so a library without source still fits when nothing it used has changed.
+- Modules whose code ran at compile time (`runs:`) keep the earlier rule: a change to their code counts.
+- **A class's identity** (`"unit.Class#fingerprint"`) gets the class's own fingerprint. With the module's, every class would change with its module.
 
-**3. The proof.**
-- **A test in `tools/check.py`** makes random programs and random changes to them: bodies, messages, fields, constants, generic blocks, names that become ambiguous, imports. After each one, the incremental build must have the same bytes as a clean build. A hole in the gate shows up here.
-- **The link** asks every module's questions again, so a module that's out of date is an error, whoever built it.
+**4. Everything is still loaded** by the editor's server and the other tools, and by `bobc` once a compile has an error, so the messages are the same as before.
 
-**To settle first:**
-- the list of questions: every place that looks at all modules today, such as `declarationsNamed`, reflection's tables and the compile-time evaluator
-- where the record is kept: in the `.bobi`'s header, or in a file beside it
-- how fine a declaration is: a whole class, or its messages and its layout apart. Apart, a new message leaves those alone that only hold the class
-- what the editor's server and the tools, which share the analyzer, do with the record
+**5. The proof,** in `tools/check.py`:
+- After random changes to random programs (bodies, messages, fields, constants, generic blocks, names that become ambiguous, imports), the incremental build has the same bytes as a clean one.
+- Every test program gives the same code with its selection as with everything.
+- The link checks each module's record again, so one that's out of date is an error, whoever built it.
 
-### 11.5a Namespaces **[Decided 2026-11-30, the user's call: blocks, qualified by default, opened with `use`]**
-A unit can divide its declarations into named namespaces. Outside a namespace its names are written qualified, unless a `use` line opens them, as in C++ (`using namespace`, `using std::string`, `namespace fs = …`) and Python (`from x import a, b`, `import x as y`).
-```
-module io, 1.0.0
-{
-    interface {
-        namespace net {
-            class Socket { … }
-            namespace http {
-                class Request { … }
-            }
-        }
-    }
-}
+**What it gives** on the benchmark's interfaces: a new message compiles 1 module instead of 42 (10,000 lines) and 616 (100,000); a new field 17 and 118, as many as C++ files. By whole classes it would stay at 42 and 616, because classes name each other in their messages.
 
-program app, 1.0.0
-import io, 1.0;
-use io.net;                         # open all of net:        Socket
-use io.net.http { Request };        # open only these names:  Request
-use rpc := io.net.rpc;              # an alias:               rpc.Call
-{ … }
-```
-- **Inside its unit.** A namespace belongs to the unit that declares it: `namespace net` in module `io` is `io.net`. Units never add to each other's namespaces, so there's no question of who owns one.
-- **Blocks.** `namespace a { … }` and `namespace a.b { … }` at unit level, in an `interface` or `implementation` section, or inside another namespace. The same namespace may be opened several times in a unit (for example in both sections). A section can't be inside a namespace.
-- **What goes in one:** classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and nested namespaces. The program's and module's own messages (`msg` at unit level, D6) and `extends Platform` stay at unit level: a namespace isn't a value you send to.
-- **Qualified by default.** Code inside a namespace sees its own names, then those of the namespaces around it, then the unit's top level, inner names shadowing outer ones. Anything else is written qualified: `net.Socket` (relative to where the code is, so `http.Request` inside `net` works), `io.net.Socket` through the module, `kernel.mm.Page` through a dotted module name. An imported module's top-level names stay unqualified as before, so existing code is unchanged.
-- **`use` lines** follow the imports in the unit header, and apply to the whole unit:
-  - `use io.net;` opens every name of the namespace;
-  - `use io.net.http { Request, Response };` opens just those names;
-  - `use rpc := io.net.rpc;` makes `rpc` stand for the namespace.
-
-  A path starts with an imported module's name (the longest that matches, for dotted module names) or one of the unit's own namespaces. `use` is a contextual word, like `import`.
-- **Clashes.** After the code's own namespaces and the unit's top level, names chosen by `use … { … }` come first, then names opened by `use x;` together with imported modules' top-level names. Two different declarations at the same step are `sema.ambiguousName`, which shows the qualified spellings. So naming the one you want in a `use … { … }` list settles a clash.
-- **Names are distinct per namespace.** The same name can be declared in two namespaces of one unit. Symbols, reflection's `qualifiedName` and `Class named:` use the full path: `class.io.net.Socket`, `"io.net.Socket"`.
-- **Interfaces** write each exported declaration inside its namespace block, and every reference fully qualified (`io.net.Socket`).
-- **The rule, stated once (decided 2026-12-12, D8.3, the user's call; built 2026-12-12, P19-06: the hints on `sema.unknownNamespace` and `sema.importNotFound`):** `import` brings a module into the program; `use` only shortens names. `use` never loads anything, and `import` never opens a namespace. The rule goes at the top of the book's modules chapter and next to both productions in grammar.md. Two diagnostics point the other way: `use x;` where no import provides `x` adds "did you mean `import x`?", and `import x;` where `x` is one of the unit's own namespaces adds "namespaces are opened with `use`". Not chosen: renaming `use` to `open` (OCaml, F#), which would give "open" two unrelated meanings next to `@[open]` (D15) and collide with `File open:`.
-- **Rejected:** opening a namespace for one message or block (C++'s block-scoped `using`): lookup that changes from message to message makes it hard to tell where a name comes from, and it can be added later without breaking anything. Reusing `import` to open a namespace: one statement would both load a module and change lookup, and `import kernel.mm` would be ambiguous between a dotted module and a namespace. Open by default (option (b)), which is how imports work: the user preferred C++'s explicit opening.
+**A bug it fixes:** a generic block's line numbers are outside the interface's fingerprint, so when the block only moves to other lines its importers aren't compiled again, and their failure reports give the old line.
 
 ### 11.6 Repository layout
 As of 2027-01-01 (build instructions: `docs/building.md`):
@@ -1942,7 +1910,7 @@ Phases 34 to 49 are planned in `docs/roadmap.md`; of phase 34, P34-07 is built (
 | MX | Hosted macOS arm64 (§11.8) | **Done 2026-12-30**, MX-01 to MX-11 |
 | TG | `Target`, platform folders and build options (§13) | TG-01, TG-02, TG-04, TG-06 and TG-07 are built (2026-12-31); TG-03, TG-05 and TG-08 aren't |
 | DBG | Debugging (`bob-proposal-debugging.md`) | Step 1 is built (`bobc -g`, Natvis), and DWARF for Linux and macOS; DBG-2 to DBG-8 aren't |
-| CS | Compiler speed | CS-01 to CS-03 are built; CS-07 is proposed (§11.5b) and next; CS-04 to CS-06 aren't |
+| CS | Compiler speed | CS-01 to CS-03 are built; CS-07 is being built (§11.5b); CS-04 to CS-06 aren't |
 
 ---
 

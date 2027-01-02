@@ -41,6 +41,7 @@ add_library(bobSemantic STATIC
     analyzerKeptBlocks.cpp
     moduleSearch.cpp
     interfaceChanges.cpp
+    interfaceSelection.cpp
     versionCompare.cpp
     interfaceWriter.cpp
     cHeaderWriter.cpp

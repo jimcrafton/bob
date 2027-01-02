@@ -105,6 +105,7 @@ add_executable(bobTests
     freestandingTests.cpp
     hashSeedTests.cpp
     importTests.cpp
+    interfaceSelectionTests.cpp
     layoutTests.cpp
     lexerTests.cpp
     lintTests.cpp
