@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace bob::driver {
 
@@ -33,6 +34,8 @@ public:
     // the command line tools'.
     static std::optional<std::string> findMacosSdkLibrary(const std::string& fileName, const std::string& sdkLibPath);
     static std::optional<std::string> findSdkLibrary(const std::string& fileName, const std::string& sdkLibPath);
+    // Where `libz.so` … is looked for last: --sdk-lib-path, then this system's own folders, if it's Linux.
+    static std::vector<std::string> linuxLibraryFolders(const std::string& sdkLibPath);
 
 private:
     std::optional<std::string> findLinker() const;

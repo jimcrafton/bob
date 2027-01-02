@@ -174,6 +174,23 @@ std::optional<std::string> Toolchain::findMacosSdkLibrary(const std::string& fil
     return std::nullopt;
 }
 
+std::vector<std::string> Toolchain::linuxLibraryFolders(const std::string& sdkLibPath)
+{
+    std::vector<std::string> folders;
+    if (!sdkLibPath.empty()) {
+        folders.push_back(sdkLibPath);
+    }
+    if (hostSystem == TargetSystem::linuxGnu) {
+        // Debian's first, then Fedora's, whose /usr/lib is for 32 bits.
+        for (const char* folder : {"/usr/local/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/local/lib64", "/usr/lib64", "/usr/local/lib", "/usr/lib"}) {
+            if (llvm::sys::fs::is_directory(folder)) {
+                folders.push_back(folder);
+            }
+        }
+    }
+    return folders;
+}
+
 std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
 {
     std::optional<std::string> linker = findLinker();

@@ -68,7 +68,7 @@ Tracks beside the phases, each with its own section in §2:
 | Track | What | When |
 |---|---|---|
 | TG | Targets and build options | TG-01, TG-02, TG-04, TG-06 and TG-07 are done (2026-12-31). Left: TG-03 and TG-05, any time; TG-08 after LX-23 |
-| LX | Linux x86-64 | Under way: steps 0 to 3 and 6 are done and on main, and LX-12 to LX-14 of step 4; LX-23 is next |
+| LX | Linux x86-64 | Under way: steps 0 to 4 and 6 are done. Left: `bobc` on Linux (step 5) and shared libraries (step 7) |
 | MX | macOS on Apple silicon | Done 2026-12-30: all steps, 0 to 7. Not tried: an Intel Mac, or another macOS than 26 |
 | DBG | Debugging, steps 2–8 | None started. Steps 2 and 4 any time; the rest as listed |
 | CS | Compiler speed | CS-01 and CS-02 are done; CS-03 any time, the rest as listed |
@@ -300,7 +300,7 @@ P33-05 and P33-06 are the core's sort, built 2026-12-29 under the core plan's ol
 | P35-02 | Compile-time code gets no `File`, `unsafe` or `Library` by default; `--compiletime-read=<dir>` allows reading there. `Library load:` is refused already (`sema.reflectorRequired`); `File` and `unsafe` are allowed, and a `@[compiletime]` message wrote a file in a test on 2026-12-29. **Done when:** importing a module whose `@[compiletime]` message writes a file is an error that names the option | RV step 4; S1 (parts 1–2) |
 | P35-03 | A hash of the `.lib` in its `.bobi`, checked on import. The review calls the error `sema.staleModule`, but that code exists already, for a module built against another version of an interface: use it for both or pick a new one | RV step 4; S2 |
 | P35-04 | A protocol from another image is matched by more than its name: `sameProtocol` (`core/objects.cpp`) compares only the qualified name, so a plugin built with an older version of a protocol, with fewer messages, is accepted, and a send reads past its witness table. Compare the messages, best by a fingerprint. **Done when:** loading such a plugin fails and names the protocol | SEC #2, medium; S2 |
-| P35-05 | `@[links:]` names can't leave the folders they're looked for in: no `/`, `\` or `..`, and no `-`, `/` or `@` at the start. `resolveLinks` (`driver/driver.cpp`) joins them to a folder unchecked, on Windows and macOS | SEC #4, low; S1, S2 |
+| P35-05 | `@[links:]` names can't leave the folders they're looked for in: no `/`, `\` or `..`, and no `-`, `/` or `@` at the start. `resolveLinks` (`driver/driver.cpp`) joins them to a folder unchecked, on every system | SEC #4, low; S1, S2 |
 
 ### Phase 36 — the value protocol
 | ID | Task | Source |
@@ -414,7 +414,7 @@ One at a time, each `[Decided]` in `design.md` before code.
 ### Linux port (LX) — hosted Linux x86-64
 From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `porting.md` §3.3. Hosted programs link libc only as the way into the OS (LD1, decided by the user 2026-12-28); freestanding and UEFI don't change. Steps 0–4 go in order, each one starting only when the one before meets its "Done when"; 5, 6 and 7 come after a report, 5 first. Every step ends with both Windows suites passing, debug and release.
 
-**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). Step 6, LX-18 to LX-20, came from the branch `linux-debug` on 2026-12-31 (`ced970b`). LX-12 to LX-14 of step 4 are done; LX-23 is next. R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
+**On main:** steps 0 to 3, LX-01 to LX-11, merged from the branch `linux-port`: steps 0 to 2 on 2026-12-29 (`8b2505e`), step 3 on 2026-12-30 (`19f5782`). Step 6, LX-18 to LX-20, came from the branch `linux-debug` on 2026-12-31 (`ced970b`). Step 4, LX-12 to LX-14 and LX-23, is done (2027-01-01). R31 §3 puts steps 1 to 7 after phase 34; the port has gone ahead of that.
 
 | Step | ID | Task |
 |---|---|---|
@@ -432,7 +432,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 | 4 (M–L) ✅ | LX-12 | **Done 2026-12-31** (`cPassingSystemV`, semantics.md "ABI"). Records GCC and clang pass differently are refused. Tried with a copy of `cSignatureTests`: 40,000 signatures agree, 10,000 each with GCC and clang, without AVX and with it. LX-14 keeps that test. System V record classification, register counting, extension of 8- and 16-bit integers, `byval` (LP §3.5). Then add what `runLinux/externC.bob` leaves out, and take `payloadEnumsManaged` off `notOnLinuxYet` |
 | 4 ✅ | LX-13 | **Done 2027-01-01** (`checkCTypes`, semantics.md "ABI"). Refuse records with bit-fields in a Linux C signature, by value or through a pointer. They were refused already, as unfinished; now for good, with one message for Linux and macOS that names the record with the bit-fields |
 | 4 ✅ | LX-14 | **Done 2027-01-01** (`tests/cSignatureTests.cpp`, building.md "C signatures"). A generated test of random record shapes and signatures, bob and C, both directions, with GCC and clang, without AVX and with it. **Done when:** 10,000 generated signatures agree. **Met:** 10,000 with each of the four. It found one more kind of record that GCC and clang pass differently, now refused: with AVX, one of a 32-byte vector in a variadic function |
-| 4 (S) | LX-23 | `@[links:]` on Linux, by LD6's one rule: `libx.so`, then `libx.a`, in the same folders and order as on Windows and macOS, and last the system's own library folders if this machine has them. `resolveLinks` (`driver/driver.cpp`) has the search already. Like macOS, only a program looks. **Done when:** a program links a C library named in its own `@[links:]` and one named by an imported module, built on Windows from a given folder; a missing library's error lists where it looked; `building.md`, `porting.md` and `semantics.md` say so |
+| 4 (S) ✅ | LX-23 | **Done 2027-01-01** (`resolveLinks` in `driver/driver.cpp`, `buildElfArguments` in `driver/linker.cpp`; semantics.md "Import libraries"). `@[links:]` on Linux, by LD6's one rule: `libx.so`, then `libx.a`, in the same folders and order as on Windows and macOS, and last the system's own library folders if `bobc` runs on Linux, which is untested until LX-15. Like macOS, only a program looks. A program records a library's run-time name, never a folder of the machine that built it, and looks beside itself too. **Done when:** a program links a C library named in its own `@[links:]` and one named by an imported module, built on Windows from a given folder; a missing library's error lists where it looked. **Met** (`tests/linuxLinkTests.cpp`), so step 4 is done |
 | 5 (M) | LX-15 | `bobc` built on Linux with GCC or clang against LLVM's Linux packages; case-sensitive paths |
 | 5 | LX-16 | `hostedRuntime` for Linux: traps return with `setjmp`/`longjmp`, a timeout reports and ends `bobc` |
 | 5 | LX-17 | `bobTests` natively on Linux, in `tools/check.py`. **Done when:** both suites pass on Linux, Windows-only tests listed |

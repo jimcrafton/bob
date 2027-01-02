@@ -1042,16 +1042,28 @@ TEST_F(LinuxTarget, LargeFramesAreProbed)
     }
 }
 
-// ld.lld makes a position-independent executable from a program, the runtime's archive and libc's stub.
-// The runtime here is a stand-in with only what the program calls; the stub is an empty linker script.
-TEST_F(LinuxTarget, LinksAreNotThereYet)
+// `@[links: "x"]`, where libx isn't: the error says where it looked. Only a program looks. linuxLinkTests.cpp has libraries that are there.
+TEST_F(LinuxTarget, MissingLibrariesAreErrors)
 {
-    write("app.bob", "@[links: \"z\"] program app, 1.0.0\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    const std::string body = "{\n    msg main: (args: array) -> int32 { return 0; }\n}\n";
+    write("own.bob", "@[links: \"nowhere\"] program own, 1.0.0\n" + body);
+    write("binding.bob", "@[links: \"gone\"] module binding, 1.0.0\n{\n    interface { msg size -> int32 { return 4; } }\n}\n");
+    write("user.bob", "program user, 1.0.0\nimport binding;\n" + body);
+    const auto configure = [&](bob::driver::DriverOptions& options) {
+        options.modulePaths = {workPath("modules")};
+        options.sdkLibPath = workPath("sdk");
+    };
     std::string output;
-    EXPECT_NE(buildLinux("app.bob", output), 0);
-    EXPECT_NE(output.find("'z' can't be linked: @[links:] isn't supported for --target=linux yet (roadmap LX-23); pass the library's .a file"), std::string::npos) << output;
+    EXPECT_EQ(buildLinux("own.bob", output, configure), 1);
+    EXPECT_NE(output.find("this unit links 'nowhere', but there's no libnowhere.so or .a in "), std::string::npos) << output;
+    EXPECT_NE(output.find(", " + workPath("modules") + ", " + workPath("sdk")), std::string::npos) << output;
+    ASSERT_EQ(buildLinux("binding.bob", output, configure), 0) << output;
+    EXPECT_EQ(buildLinux("user.bob", output, configure), 1);
+    EXPECT_NE(output.find("module 'binding' links 'gone', but there's no libgone.so or .a in "), std::string::npos) << output;
 }
 
+// ld.lld makes a position-independent executable from a program, the runtime's archive and libc's stub.
+// The runtime here is a stand-in with only what the program calls; the stub is an empty linker script.
 TEST_F(LinuxTarget, LinksWithLdLld)
 {
     write("rt.ll", "target triple = \"x86_64-unknown-linux-gnu\"\n"

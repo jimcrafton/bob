@@ -104,7 +104,7 @@ Every main feature, briefly, with a link to where it's explained. Everything her
 |---|---|
 | Windows x64 | complete; `bobc` itself runs here |
 | UEFI, and bare x86-64 | built; no threads (a task runs in place) and no thread-local values |
-| Linux x86-64 | **partly:** programs built on Windows with `--target=linux` run, threads, C calls and `-g` included. `bobc` itself doesn't run on Linux yet, and `--dll`, `Library load:` and `@[links:]` are refused. [Linux port status](porting.md#linux-port-status) |
+| Linux x86-64 | **partly:** programs built on Windows with `--target=linux` run, threads, C calls, C libraries and `-g` included. `bobc` itself doesn't run on Linux yet, and `--dll` and `Library load:` are refused. [Linux port status](porting.md#linux-port-status) |
 | macOS on Apple silicon (arm64, macOS 14.4 or later) | built: `bobc` runs there and makes programs, static libraries, C libraries and bob libraries (`.dylib`), with `-g`. What needs x86-64 or Windows is a compile error. [macOS port status](porting.md#macos-port-status) |
 | Android, ARM and RISC-V boards | not built; [porting.md](porting.md) has sketches |
 
@@ -114,5 +114,5 @@ The ones people ask about first. The book has [the longer list](bob.md#g-whats-n
 - Format specifiers for numbers, and turning strings into numbers
 - Generating code from `meta`
 - Cancelling tasks, and timers
-- On Linux: `bobc` itself, bob and C libraries as `.so` files with `Library load:`, and `@[links:]`
+- On Linux: `bobc` itself, and bob and C libraries made as `.so` files, with `Library load:`
 - Stack overflow as a trap on Windows

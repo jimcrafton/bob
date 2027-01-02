@@ -2405,7 +2405,7 @@ Declare the C function as a message without a body:
 - Calls need an unsafe region: bob can't check what C does.
 - Parameters must be C types: numbers, `bool`, enums, records, pointers, C function pointers and opaque handles. A `string` argument is converted to a NUL-terminated copy for the call (UTF-16 with `@[extern: "C", strings: utf16]`).
 - That copy is gone after the call. When C keeps the text, as a record's field does, write it into a buffer of your own: `"BobHello" utf16Into: nameBuffer;`, with `nameBuffer: array of: uint16 by: [0 to: 63];`. It adds the NUL, and traps if the text doesn't fit.
-- `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file. On macOS `@[links: "z"]` is `libz.tbd`, `libz.dylib` or `libz.a`, and there are no `.def` files. For Linux `@[links:]` isn't built yet: pass the library's `.a` file to `bobc`.
+- `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file. On macOS `@[links: "z"]` is `libz.tbd`, `libz.dylib` or `libz.a`, and there are no `.def` files. For Linux it's `libz.so` or `libz.a`.
 - With a body, the same declaration exports a bob message to C under that name.
 - **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.
 
@@ -2889,4 +2889,4 @@ As of 2027-01-01, after phase 30, generics, sorting, the macOS port, `Target` an
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
 - **Tools:** DWARF for freestanding and UEFI programs, so no source debugging of those; bob expressions in a debugger; trap locations.
 - **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
-- **Platforms:** the rest of the Linux port (`@[links:]`, shared libraries and `Library load:`, `bobc` itself); a `stack overflow` trap on Windows; Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
+- **Platforms:** the rest of the Linux port (shared bob libraries and `Library load:`, `bobc` itself); a `stack overflow` trap on Windows; Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

@@ -4,13 +4,47 @@
 #include "driver/driverOptions.h"
 #include "driver/toolchain.h"
 
+#include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Object/ELFObjectFile.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 
 #include <algorithm>
 
 namespace bob::driver {
+
+namespace {
+
+// What a `.so` is to the linker. Its run-time name (DT_SONAME) is what a program records and the dynamic linker looks for.
+enum class SharedFile {
+    named,
+    unnamed,
+    script,   // a text, as development packages have, that names the libraries
+};
+
+SharedFile sharedFileAt(const std::string& path)
+{
+    llvm::Expected<llvm::object::OwningBinary<llvm::object::ObjectFile>> file = llvm::object::ObjectFile::createObjectFile(path);
+    if (!file) {
+        llvm::consumeError(file.takeError());
+        return SharedFile::script;
+    }
+    const auto* library = llvm::dyn_cast<llvm::object::ELF64LEObjectFile>(file->getBinary());
+    if (library == nullptr) {
+        return SharedFile::named;   // for another processor: the linker says so
+    }
+    auto entries = library->getELFFile().dynamicEntries();
+    if (!entries) {
+        llvm::consumeError(entries.takeError());
+        return SharedFile::named;
+    }
+    const bool isNamed = std::any_of(entries->begin(), entries->end(), [](const auto& entry) { return entry.getTag() == llvm::ELF::DT_SONAME; });
+    return isNamed ? SharedFile::named : SharedFile::unnamed;
+}
+
+}
 
 // Position-independent, with every address resolved at start and then read-only. Its one library is the
 // system's libc, which the stub stands in for here (docs/bob-proposal-linux-port.md §3.1).
@@ -24,7 +58,31 @@ std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths)
     if (!debugInfo) {
         args.push_back("--strip-debug");   // the runtime's own: lld-link leaves it out too, without /debug
     }
-    args.insert(args.end(), objects.begin(), objects.end());
+    bool isShared = false;
+    for (const std::string& object : objects) {
+        if (!llvm::StringRef(object).ends_with(".so")) {
+            args.push_back(object);
+            continue;
+        }
+        isShared = true;
+        const SharedFile kind = sharedFileAt(object);
+        if (kind == SharedFile::unnamed) {
+            // ld.lld records the path of one given by its path, and the file's name of one it looked for. The name here
+            // is all of the path below the root, so that no other folder has it.
+            llvm::SmallString<260> path(object);
+            llvm::sys::fs::make_absolute(path);
+            args.insert(args.end(), {"-L" + std::string(llvm::sys::path::root_path(path)), "-l:" + std::string(llvm::sys::path::relative_path(path))});
+            continue;
+        }
+        if (kind == SharedFile::script) {
+            args.push_back("-L" + std::string(llvm::sys::path::parent_path(object)));   // for those it names, beside it
+        }
+        args.push_back(object);
+    }
+    if (isShared) {
+        // They may be beside the program. And they use more of libc than the stub has.
+        args.insert(args.end(), {"-rpath", "$ORIGIN", "--allow-shlib-undefined"});
+    }
     args.push_back(paths.runtimeLibrary);
     args.push_back(paths.libcStub);
     return args;

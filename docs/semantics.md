@@ -1104,7 +1104,10 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 
   Missing everywhere is an error that lists where it looked. A module checks (and makes) its links but doesn't link them.
   For `--target=macos` there are no `.def` files: it's `libN.tbd`, `libN.dylib` or `libN.a` in the folders of 3, then `libN.tbd` in `--sdk-lib-path=` or the macOS SDK. Only a program looks.
-  For `--target=linux` a link isn't looked for yet (roadmap LX-23; design §11.7, LD6): a module keeps its names, and a program that has one, its own or an imported module's, doesn't build: "@[links:] isn't supported for --target=linux yet". Give `bobc` the library's `.a` file instead.
+  For `--target=linux` it's `libN.so`, then `libN.a`, in the folders of 3, then in `--sdk-lib-path=`, then in the system's own library folders when `bobc` runs on Linux. Only a program looks, and there are no `.def` files.
+  - A program records a `.so` by its run-time name (`libz.so.1`), or by its file's name if it has none. When it starts, that's looked for in `LD_LIBRARY_PATH`, beside the program (`$ORIGIN`), then in the system's folders.
+  - A `.so` that is a linker script is followed: what it names is looked for beside it.
+  - Of libc, bob's stub has only what the runtime uses. An archive that calls more, such as `malloc`, needs `@[links: "c"]` too, with a copy of the target's `libc.so.6` named `libc.so` in one of those folders. A `.so` doesn't need it.
 - **Interfaces** keep a module's links (`@[interface: "…", links: "user32 gdi32"]`). A program links every imported module's libraries, looked for in the module's own directory first (where its build made them), then as above.
 - So a generated binding builds in two steps: `bobc win32.bob` makes the import libraries from the `.def` files beside it, and `bobc hello.bob`, which imports `win32`, links them unasked.
 

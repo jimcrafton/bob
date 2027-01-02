@@ -116,19 +116,6 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     std::string outputDirectory = directoryOf(outputPath);
     std::string sourceDirectory = directoryOf(options.inputPath);
     std::map<std::string, std::string> made;  // library name -> the .lib made this run
-    if (options.target == TargetSystem::linuxGnu) {
-        // Only what gets linked matters: a module records its names for the program that imports it.
-        const std::string* linked = nullptr;
-        if (needs != nullptr && !isModule) {
-            linked = needs->links.empty() ? nullptr : &needs->links.front();
-            for (const LinkNeeds::Module& module : needs->modules) {
-                linked = linked == nullptr && !module.links.empty() ? &module.links.front() : linked;
-            }
-        }
-        return linked == nullptr ? std::nullopt
-                                 : std::optional<std::string>("'" + *linked + "' can't be linked: @[links:] isn't supported for --target=" + targetName(options.target) + " yet (roadmap LX-23); "
-                                                              "pass the library's .a file");
-    }
     auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
         std::string lib = joined(outputDirectory, name + ".lib");
         if (std::optional<std::string> error = writeImportLibrary(def, lib)) {
@@ -159,13 +146,15 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
         }
     }
     const bool isMacos = options.target == TargetSystem::macos;
-    if (needs == nullptr || (isMacos && isModule)) {
+    const bool isLinux = options.target == TargetSystem::linuxGnu;
+    if (needs == nullptr || (isModule && options.target != TargetSystem::windows)) {
         return std::nullopt;   // a module there makes no import library: the program finds what it links
     }
 
-    // What `name` may be called in a folder: on macOS the kinds the system's linker takes, in its order.
+    // What `name` may be called in a folder: the kinds the system's linker takes, in its order.
     auto fileNames = [&](const std::string& name) {
-        return isMacos ? std::vector<std::string>{"lib" + name + ".tbd", "lib" + name + ".dylib", "lib" + name + ".a"} : std::vector<std::string>{name + ".lib"};
+        return isLinux   ? std::vector<std::string>{"lib" + name + ".so", "lib" + name + ".a"}
+               : isMacos ? std::vector<std::string>{"lib" + name + ".tbd", "lib" + name + ".dylib", "lib" + name + ".a"} : std::vector<std::string>{name + ".lib"};
     };
     // A name's library: made this run; a .def beside the source, made fresh; else a .lib in
     // `directories` (an imported module's own directory first), then the Windows SDK.
@@ -175,7 +164,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             return std::nullopt;
         }
         std::string def = joined(sourceDirectory, name + ".def");
-        if (!isMacos && who.empty() && llvm::sys::fs::exists(def)) {
+        if (options.target == TargetSystem::windows && who.empty() && llvm::sys::fs::exists(def)) {
             if (std::optional<std::string> error = make(def, name)) {
                 return error;
             }
@@ -193,6 +182,10 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             }
             searched += (searched.empty() ? "" : ", ") + directory;
         }
+        if (isLinux) {
+            return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no lib" + name + ".so or .a in " + searched +
+                   " (pass the .a, or the library's folder with --sdk-lib-path=)";
+        }
         if (std::optional<std::string> sdk = isMacos ? Toolchain::findMacosSdkLibrary("lib" + name + ".tbd", options.sdkLibPath)
                                                      : Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
             add(*sdk);
@@ -208,6 +201,10 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     };
     std::vector<std::string> directories = {sourceDirectory};
     directories.insert(directories.end(), options.modulePaths.begin(), options.modulePaths.end());
+    if (isLinux) {
+        const std::vector<std::string> last = Toolchain::linuxLibraryFolders(options.sdkLibPath);
+        directories.insert(directories.end(), last.begin(), last.end());
+    }
     for (const std::string& name : needs->links) {
         if (std::optional<std::string> error = find(name, directories, "")) {
             return error;

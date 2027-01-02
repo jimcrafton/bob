@@ -1828,7 +1828,7 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 ---
 
 ### 11.7 Hosted Linux x86-64 **[Decided 2026-12-28, building: `bob-proposal-linux-port.md`, roadmap "Linux port (LX)"]**
-The plan is `bob-proposal-linux-port.md`. **State on 2027-01-01** (roadmap, "Linux port (LX)"): steps 0 to 3 are built (LX-01 to LX-11: the runtime over libc, `--target=linux`, files, threads), and so are C signatures (LX-12 to LX-14: records by value, and a generated test against GCC and clang) and `-g` with DWARF for gdb and lldb (LX-18 to LX-20). Not built: `@[links:]` (LX-23), `bobc` running on Linux (LX-15 to LX-17), and bob libraries as `.so` with `Library load:` (LX-21, LX-22). Its decisions, as the user took them:
+The plan is `bob-proposal-linux-port.md`. **State on 2027-01-01** (roadmap, "Linux port (LX)"): steps 0 to 3 are built (LX-01 to LX-11: the runtime over libc, `--target=linux`, files, threads), and so are C signatures (LX-12 to LX-14: records by value, and a generated test against GCC and clang) and `-g` with DWARF for gdb and lldb (LX-18 to LX-20). `@[links:]` is built too (LX-23). Not built: `bobc` running on Linux (LX-15 to LX-17), and bob libraries as `.so` with `Library load:` (LX-21, LX-22). Its decisions, as the user took them:
 - **LD1 [Decided 2026-12-28, user]:** hosted Linux programs link libc, but only as the way into the OS. bob keeps its own allocator, strings, containers, number formatting and `memcpy`. Freestanding and UEFI stay libc-free and unchanged.
 - **LD2 [Decided 2026-12-28, user]:** the oldest supported glibc is 2.34 (Ubuntu 22.04, Debian 12, RHEL 9). From that version threads and `dlopen` are in `libc.so.6`, so one generated stub is enough. `tools/check.py` runs the runtime's tests in a glibc 2.34 container (AlmaLinux 9), where there's Docker, so nothing newer creeps in.
 - **LD3 [Decided 2026-12-28, user; revised the same day]:** one program supports both systems with a module per system, with the same name and interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on a new built-in name, `Target`. No `#if`. Designed in `bob-proposal-target-and-build-options.md`; `Target`, the `platform/` folder search and build options are built on main (TG-01 to TG-05) and merged into the Linux port, not built on its branch. **Built 2026-12-31:** `Target` (TG-01), conditions decided when compiling (TG-02), the folder search (TG-04, with `platform/macos/` and the families `apple` and `unix`, TD3 in §13) and `--check-targets=` (TG-07). Not built: TG-03 and build options (TG-05).
@@ -1843,7 +1843,7 @@ The plan is `bob-proposal-linux-port.md`. **State on 2027-01-01** (roadmap, "Lin
   3. `--sdk-lib-path=`
   4. the target system's own libraries, if this machine has them
 
-  Only the file's name belongs to the system: `x.lib` on Windows; `libx.tbd`, `.dylib` or `.a` on macOS; `libx.so` or `.a` on Linux. So nothing is special about building for Linux from Windows: that machine just has no Linux libraries of its own. Windows and macOS work this way already; Linux is LX-23. `.def` files, which only Windows has today, are to work for all three (TG-08).
+  Only the file's name belongs to the system: `x.lib` on Windows; `libx.tbd`, `.dylib` or `.a` on macOS; `libx.so` or `.a` on Linux. So nothing is special about building for Linux from Windows: that machine just has no Linux libraries of its own. All three work this way (Linux since LX-23, 2027-01-01). `.def` files, which only Windows has today, are to work for all three (TG-08).
 
 ### 11.8 Hosted macOS arm64 **[Decided 2026-12-30, built: `bob-proposal-macos-port.md`, roadmap "macOS port (MX)"]**
 The plan is `bob-proposal-macos-port.md`. All its steps are built (MX-01 to MX-11, 2026-12-30, on main since 2026-12-31): the runtime over `libSystem`, `bobc` running on a Mac, `--target=macos`, compile-time code, C calls by Apple's arm64 rules (§6.6), `-g` with DWARF in a `.dSYM` and a display script for lldb, and bob libraries as `.dylib` with `Library load:`. Its decisions, as the user took them:
@@ -1904,7 +1904,7 @@ Phases 34 to 49 are planned in `docs/roadmap.md`; of phase 34, P34-07 is built (
 
 | Track | What | State on 2027-01-01 |
 |---|---|---|
-| LX | Hosted Linux x86-64 (§11.7) | Steps 0 to 3, LX-12 and LX-18 to LX-20 are built; the rest isn't |
+| LX | Hosted Linux x86-64 (§11.7) | Steps 0 to 4 and 6 are built (LX-01 to LX-14, LX-18 to LX-20, LX-23); the rest isn't |
 | MX | Hosted macOS arm64 (§11.8) | **Done 2026-12-30**, MX-01 to MX-11 |
 | TG | `Target`, platform folders and build options (§13) | TG-01, TG-02, TG-04, TG-06 and TG-07 are built (2026-12-31); TG-03, TG-05 and TG-08 aren't |
 | DBG | Debugging (`bob-proposal-debugging.md`) | Step 1 is built (`bobc -g`, Natvis), and DWARF for Linux and macOS; DBG-2 to DBG-8 aren't |

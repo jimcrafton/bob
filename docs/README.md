@@ -66,8 +66,7 @@ No LLVM yet? The `x64-tooling-release` preset builds and tests the parser, the a
 
 | | |
 |---|---|
-| **Works** | the language and its runtime, threads, files, console input, clocks, static libraries of modules, calls to C with records by value and small integers, `-g` for gdb and lldb |
-| **Next** | `@[links:]`, which finds C libraries by name |
+| **Works** | the language and its runtime, threads, files, console input, clocks, static libraries of modules, calls to C with records by value and small integers, `@[links:]`, `-g` for gdb and lldb |
 | **Later** | `bobc` on Linux, shared libraries and `Library load:` |
 
 [porting.md](porting.md#linux-port-status) has the details, and [building.md](building.md#linux) the commands.

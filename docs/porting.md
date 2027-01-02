@@ -5,7 +5,7 @@ bob runs on Windows x64 (hosted) and on bare x86-64 (`--profile=freestanding|uef
 The code samples for platforms that don't exist yet are sketches of the shape, not code in the tree.
 
 ## Linux port status
-As of 2027-01-01. Steps 0 to 3 of the plan's 8 are done, and so are step 6, debugging, and the first task of step 4, calls to C. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
+As of 2027-01-01. Steps 0 to 4 of the plan's 8 are done, and so is step 6, debugging. The plan is [bob-proposal-linux-port.md](bob-proposal-linux-port.md), its decisions are in [design.md](design.md) §11.7, and each task is in [roadmap.md](roadmap.md) under "Linux port (LX)".
 
 **In one sentence:** `bobc` on Windows makes Linux programs that run on glibc 2.34 or later, threads included; `bobc` doesn't run on Linux yet.
 
@@ -14,7 +14,7 @@ flowchart LR
     S0["0: shared code<br/>builds with clang"]:::done --> S1["1: programs<br/>from Windows"]:::done
     S1 --> S2["2: files,<br/>clocks"]:::done
     S2 --> S3["3: threads"]:::done
-    S3 --> S4["4: C calls"]:::next
+    S3 --> S4["4: C calls"]:::done
     S4 --> S5["5: bobc<br/>on Linux"]
     S5 --> S6["6: debugging"]:::done
     S5 --> S7["7: shared<br/>libraries"]
@@ -28,7 +28,7 @@ flowchart LR
 | 1. Linux programs made on Windows | LX-03 to LX-06 | ✅ |
 | 2. Files, console input, clocks | LX-07 | ✅ |
 | 3. Threads: tasks, pools, executors, locks | LX-08 to LX-11 | ✅ |
-| 4. C calls: records by value, small integers, `@[links:]` | LX-12 to LX-14, LX-23 | LX-12 to LX-14 ✅, LX-23 **next** |
+| 4. C calls: records by value, small integers, `@[links:]` | LX-12 to LX-14, LX-23 | ✅ |
 | 5. `bobc` and its tests on Linux | LX-15 to LX-17 | not started |
 | 6. Debugging with DWARF, `gdb` and `lldb` | LX-18 to LX-20 | ✅ LX-20, DWARF for freestanding programs, was tried and not built ([debugging.md](debugging.md#freestanding-programs-under-qemu-an-experiment)) |
 | 7. bob libraries as `.so`, `Library load:` | LX-21, LX-22 | not started |
@@ -44,7 +44,8 @@ flowchart LR
 | `Task` and everything on it, threads that C starts | works; [semantics.md](semantics.md) lists the differences in thread priorities and native handles |
 | Calls to C | works, records by value included. Records with bit-fields are refused (`sema.unsupported`), and so are a few that GCC and clang pass differently ([semantics.md](semantics.md)) |
 | `-g` | works: lines, names and variables in gdb and lldb, with strings, containers and objects in bob's terms once the debugger is told of the script ([debugging.md](debugging.md#on-linux-and-macos)) |
-| `@[links:]`, `--dll`, `Library load:` | refused by `bobc`, which names the roadmap entry that brings them. The rule for `@[links:]` is decided (LD6) and not built (LX-23); until then a C library's `.a` file can be given to `bobc` |
+| `@[links:]` | works, with `.so` and `.a` files. Building on Windows, give `bobc` a folder that has them ([semantics.md](semantics.md), "Import libraries") |
+| `--dll`, `Library load:` | refused by `bobc`, which names the roadmap entry that brings them |
 | Windows-only features, such as COM apartments | refused when compiling (`sema.notOnTarget`, `Analyzer::refuseWindowsOnly`); `platformApartmentOpen` answers false |
 
 **How it's tested.** `bobTests` on Windows also compiles the `run` programs for Linux and runs them through WSL. All of them are meant to pass. A program that calls Windows has a Linux version in `tests/programs/runLinux`. Without WSL those tests are skipped. `python tools/check.py --linux` runs the port's own checks ([building.md](building.md#checks-before-pushing)).

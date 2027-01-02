@@ -232,9 +232,9 @@ What `bobimport` writes is for Windows, whatever system it runs on (it's built o
 - It binds each function from a DLL, and writes a `.def` file for it. `bobc` refuses a `.def` file for `--target=linux` and `--target=macos`, as it lists a Windows DLL's exports. `.def` files for those systems are planned (roadmap TG-08).
 - The Win32 metadata is downloaded only when bob is configured on Windows, unless `-DBOB_FETCH_WIN32_METADATA=ON` asks for it.
 
-For a C library on Linux or macOS, write the `@[extern: "C"]` messages yourself, as `tests/programs/runLinux/externC.bob` does for libc (docs/semantics.md "ABI" has how values are passed there). How its library is found differs for now:
+For a C library on Linux or macOS, write the `@[extern: "C"]` messages yourself, as `tests/programs/runLinux/externC.bob` does for libc (docs/semantics.md "ABI" has how values are passed there). Its library is found by one rule (semantics.md, "Import libraries"), and only its file's name differs:
 - **macOS:** `@[links: "z"]` finds `libz.tbd`, `libz.dylib` or `libz.a` beside the source or in a `--module-path=` folder, then `libz.tbd` in `--sdk-lib-path=` or the macOS SDK.
-- **Linux:** `@[links:]` isn't built yet, and a program that has one doesn't link (roadmap LX-23; its rule is decided, design.md §11.7, LD6). Give `bobc` the library's `.a` file.
+- **Linux:** `@[links: "z"]` finds `libz.so` or `libz.a` in the same folders, `--sdk-lib-path=` included. On Windows, copy the library from a Linux system into one of them.
 
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use, with `"BobHello" utf16Into: buffer` (as `examples/win32/hello.bob` does for its class name).

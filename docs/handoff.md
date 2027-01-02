@@ -1,6 +1,6 @@
 # Where the work stands
 
-Written 2026-12-30 to carry on from another machine, and brought up to date on 2027-01-01, after LX-14 and the macOS catch-up. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
+Written 2026-12-30 to carry on from another machine, and brought up to date on 2027-01-01, after LX-23. The roadmap (`roadmap.md`), the tracker (`project-tracker.xlsx`) and `design.md` stay the record; this file holds only what they don't say. Update or delete it once it's out of date.
 
 ## State
 - Nothing is half done.
@@ -20,8 +20,9 @@ Written 2026-12-30 to carry on from another machine, and brought up to date on 2
 - **LX-12 is done** (2026-12-31): records by value and small integers to and from C on Linux (`semantics.md`, "ABI"; `cPassingSystemV`). GCC and clang pass some records differently, which `Analyzer::checkCTypes` refuses.
 - **LX-13 is done** (2027-01-01): records with bit-fields are refused for good in C signatures on Linux and macOS, with one message for both (`reachedBitFields`). On a Mac, run `MacosTarget.CSignaturesThatCantAgreeAreRefused`: its messages changed.
 - **LX-14 is done** (2027-01-01): `LinuxCSignatures` in `tests/cSignatureTests.cpp`. Its generator leaves out the records that bob refuses, and its C code can only call what's in the libc stub. The macOS test shares the generator and should make the same signatures as before, with identical files for 10,000 of them when compared on Windows; run `*AgreeWithClang*` on a Mac all the same.
+- **LX-23 is done** (2027-01-01), and with it step 4 of the Linux port: `@[links:]` on Linux (`semantics.md`, "Import libraries"). The search in the system's own folders (`Toolchain::linuxLibraryFolders`) is untested, as `bobc` doesn't run on Linux yet: try it with LX-15.
 - **`linux-debug` is merged into `main`** (`16135eb`, 2026-12-31): LX-18 to LX-20 and the rest of LX-07. MX-10 had done the same for macOS, so the two are one now: `codegen/debugInfo.h` asks the target, and `src/shared/bobDebug.py` serves gdb and lldb on both systems. Confirmed on macOS: all 15 tests of `tests/lldbTests.cpp` pass, debug and release.
-- Last checks on Windows and Linux (2027-01-01, after P33-16): bobTests has 1635 tests in release and 1619 in debug, where the C signature test has fewer batches. With gdb and lldb in WSL, 1615 and 1599 pass and 20 are skipped; without lldb, its 9 are skipped too. The 20: 5 for want of QEMU and the bundled Python, 15 that need macOS or an LLVM with arm64. bobToolingTests 159/159 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 77 programs, once each, no reports.
+- Last checks on Windows and Linux (2027-01-01, after LX-23): bobTests has 1639 tests in release and 1623 in debug, where the C signature test has fewer batches. With gdb and lldb in WSL, 1619 and 1603 pass and 20 are skipped; without lldb, its 9 are skipped too. The 20: 5 for want of QEMU and the bundled Python, 15 that need macOS or an LLVM with arm64. bobToolingTests 159/159 on Windows and Linux. All of `tools/check.py` passes, sanitizers and fuzzing included, except the glibc 2.34 check, skipped as there was no Docker in WSL. `tests/threadSanitizer.sh`: 77 programs, once each, no reports.
 - **Last checks on macOS** (2027-01-01, `mac-catchup`): bobTests has 1151 tests there, debug and release: 1127 pass and 24 are skipped. The 24: 8 need the freestanding runtime, 6 the Win32 metadata, 3 the Windows SDK, 3 the Linux runtime, 1 the bundled Python, and 3 are about Windows only. The 14 that are skipped elsewhere all pass. The runtime's 32 checks pass, debug and release, and bobToolingTests 159/159. All of `tools/check.py` passes, sanitizers and fuzzing included. `tests/threadSanitizer.sh`: 77 programs, once each, no reports.
 
 ## What comes next, in the user's order
@@ -29,10 +30,11 @@ Decided 2026-12-30; LX-23 was added on 2027-01-01, with LD6. One task at a time;
 
 TD2 to TD6 are decided (2026-12-31, `design.md` §13), and `mac-port` and `linux-debug` are merged, and TG-01, TG-02, TG-04, TG-06 and TG-07 are done.
 
-Five steps were put before the rest on 2027-01-01, and all are done: step 1, the merged Mac branches checked on Windows and Linux; step 2, the messages that the documentation review found wrong (P33-12); step 3, a set of an enum with a member outside 0 to 63 is refused (P33-13); and, added the same day, `s: set;` whose element type comes from an enum's member (P33-14); step 4, an unqualified constant or enum that two imports declare is always `sema.ambiguousName` (P33-15); step 5, `tools/check.py` fails for a `.cpp` that no build names, unless it's on the list of files waiting for a task (P33-16). LX-23 is next.
+Five steps were put before the rest on 2027-01-01, and all are done: step 1, the merged Mac branches checked on Windows and Linux; step 2, the messages that the documentation review found wrong (P33-12); step 3, a set of an enum with a member outside 0 to 63 is refused (P33-13); and, added the same day, `s: set;` whose element type comes from an enum's member (P33-14); step 4, an unqualified constant or enum that two imports declare is always `sema.ambiguousName` (P33-15); step 5, `tools/check.py` fails for a `.cpp` that no build names, unless it's on the list of files waiting for a task (P33-16). LX-23, which came after them, is done too.
 
-1. **LX-23**: `@[links:]` on Linux, by the one rule of LD6 (decided 2027-01-01, `design.md` §11.7). TG-08, `.def` files for Linux and macOS, comes later and has no place in the order yet.
-2. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+1. **CS-03**: the fairer C++ benchmark: a `.cpp` for each class, the headers real code includes, more generics on bob's side. CS-04 isn't to be started unasked.
+
+TG-08, `.def` files for Linux and macOS, has no place in the order yet.
 
 ## Rules that came up in conversation
 `CLAUDE.md` has the main ones. **It isn't in git**, so a fresh clone lacks it. Neither are `.claude/`, `.codetools/` and `.mcp.json`, which belong to each machine. Besides what it says:
